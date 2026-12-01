@@ -49,6 +49,28 @@ fn catch_expected_panic(f: impl FnOnce()) -> bool {
     outcome.is_err()
 }
 
+/// Runs `f`, returning the panic message when it unwinds.
+///
+/// Same hook silencing as [`catch_expected_panic`], but hands the message
+/// back so a test can pin the contract it documents. Unlike `#[should_panic]`,
+/// the test keeps its bindings afterwards, so a block allocated before the
+/// deliberate panic can still be freed instead of leaking a live block into
+/// the backend's process-global pools, where the next test's exact-count
+/// assertions would observe it.
+fn catch_expected_panic_message(f: impl FnOnce()) -> Option<std::string::String> {
+    let previous = std::panic::take_hook();
+    std::panic::set_hook(std::boxed::Box::new(|_| {}));
+    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f));
+    std::panic::set_hook(previous);
+    outcome.err().map(|payload| {
+        payload
+            .downcast_ref::<std::string::String>()
+            .cloned()
+            .or_else(|| payload.downcast_ref::<&str>().map(|s| (*s).into()))
+            .unwrap_or_else(|| std::string::String::from("<non-string panic payload>"))
+    })
+}
+
 #[derive(Debug)]
 struct ZstDrop;
 
