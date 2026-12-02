@@ -15,7 +15,7 @@ mod options;
 pub mod scratch;
 mod stats;
 
-pub use allocator::{Mnemosyne, MnemosyneAllocator};
+pub use allocator::{Mnemosyne, MnemosyneAllocator, warm_current_thread};
 pub use mnemosyne_arena::aligned_vec;
 pub use mnemosyne_backend::{
     CudaDeviceBackend, CudaGddrBackend, CudaHbmBackend, CudaHostPinnedBackend, CudaUnifiedBackend,
@@ -59,32 +59,3 @@ pub use stats::{
     policy_summary, purge, purge_generic, purge_lazy, purge_standard, reset, reset_generic,
     top_n_classes,
 };
-
-/// Forces the Mnemosyne thread-local allocator to initialize for the current
-/// thread by performing a minimal allocation and deallocation through the
-/// `Mnemosyne` allocator.
-///
-/// Call this before starting any measurement window (e.g., a
-/// [`counting::measure`]) to flush thread-local-state initialization traffic
-/// — options parsing, arena segment acquisition, per-thread allocator setup —
-/// out of the window so that only the actual code under test is measured.
-///
-/// # Example
-///
-/// ```rust,no_run
-/// # use mnemosyne::warm_current_thread;
-/// warm_current_thread();
-/// // ... zero-allocation work; the warm call is outside the measure window
-/// ```
-pub fn warm_current_thread() {
-    use core::alloc::{GlobalAlloc, Layout};
-    let layout = Layout::new::<[u8; 8]>();
-    // SAFETY: `layout` is a valid non-zero `Layout` for eight bytes; the
-    // returned pointer is null-checked before deallocation.
-    let ptr = unsafe { Mnemosyne.alloc(layout) };
-    if !ptr.is_null() {
-        // SAFETY: `ptr` is a valid allocation from the `Mnemosyne` allocator
-        // with `layout`, and is freed exactly once immediately here.
-        unsafe { Mnemosyne.dealloc(ptr, layout) };
-    }
-}
