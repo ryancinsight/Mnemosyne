@@ -161,6 +161,15 @@
   **Next step:** add the job gated on `code=true`; `cargo check` proves compilation, not link-safety (no host `getenv` import), which needs a linked artifact and is outside this item.
   basis: origin/main 9dc65dd0263f00bc8fb7ee7dcfde2d06e51feb78.
 
+<a id="MN-MODULE-ROOT-BODIES"></a>
+### MN-MODULE-ROOT-BODIES — move the bodies of three module roots into leaf modules — todo
+  priority: tightening; milestone: M-core-allocation; needs: none; scope: `crates/mnemosyne-arena/src/segment/pool.rs`, `crates/mnemosyne-backend/src/backends/cuda.rs`, `crates/mnemosyne-core/src/types/page.rs` and the leaves beside them.
+  **Outcome:** each of the three module roots is a manifest (module tree, curated re-exports, docs), not an implementation. Each held its body as `mod.rs` before the flat-module rename and was counted as implementation-bearing; it is still a module root with a child directory, but the scan keys on `mod.rs` and no longer counts it (`gap_audit.md`, implementation-bearing row).
+  **Acceptance:** `manifest_body_lines` of `scripts/atlas-conformance.py` (Atlas) returns at most 20 for each file (53, 63 and 104 now), run from the Atlas root:
+  `python -I -c "import sys;sys.path.insert(0,'scripts');import importlib.util as u;s=u.spec_from_file_location('c','scripts/atlas-conformance.py');m=u.module_from_spec(s);sys.modules['c']=m;s.loader.exec_module(m);[print(f,m.manifest_body_lines(open(f,encoding='utf-8').read())) for f in sys.argv[1:]]" <the three paths>`;
+  `cargo nextest list -p mnemosyne-memory-core -p mnemosyne-arena -p mnemosyne-backend` names the same tests before and after; no `pub` item changes path (`cargo semver-checks` clean).
+  **Next step:** one leaf per operation family: `pool.rs` the `BackendPools` type and the `HasSegmentPool` impls, `cuda.rs` the `CudaAllocOps` trait and the two tier macros, `page.rs` the `Page` constructors and `impl` blocks beside `init`, `occupancy` and `reclaim`; one PR each, at most 400 changed lines.
+
 ## Blocked
 
 <a id="atlas-mnemosyne-stage-d1"></a>
