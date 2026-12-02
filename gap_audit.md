@@ -4,7 +4,7 @@
 
 Reviewed [mnemosyne-memory 0.10.2](crates/mnemosyne/Cargo.toml) at [2326baa3ff15](https://github.com/ryancinsight/Mnemosyne/tree/2326baa3ff1523b7015a77e011ef6c0fd1884986). The exact version appears in the [registry](https://crates.io/crates/mnemosyne-memory/0.10.2).
 
-The next [minor] checkpoint uses [huge pool concurrency](crates/mnemosyne-arena/tests/huge_pool_concurrency.rs). [Target version and acceptance criteria](checklist.md#stable-release-checklist).
+The next [minor] checkpoint uses [huge pool concurrency](crates/mnemosyne-arena/tests/huge_pool_concurrency.rs). [Target version and acceptance criteria](backlog.md#mnemosyne-stable-qualification).
 
 ## MN-EUNOMIA-010-COHORT [major] — published, receipts verified
 

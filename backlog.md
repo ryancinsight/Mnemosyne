@@ -4,7 +4,9 @@
 ## MNEMOSYNE-STABLE-QUALIFICATION — mnemosyne stable-release qualification [patch] — todo
 - priority: verification; milestone: M-core-allocation; basis: `2326baa3ff15`.
 - Outcome: Resolve the allocator rescue queue against the current released source. Follow the [release scope](docs/adr/0014-release-scope-1-0.md) and [milestone exits](backlog/milestones.md). Planning targets for `mnemosyne-memory` are 0.11.0, then 0.12.0, then 1.0.0. Verification alone can advance the current version.
-- Acceptance and sequence: [stable-release checklist](checklist.md#stable-release-checklist).
+- Acceptance, in order: (1) MN-RESCUE-QUEUE resolved. (2) For 0.11.0, allocation layout, alignment and reclamation are verified across `mnemosyne-local`, `mnemosyne-arena` and the facade under contention, with the owned safety and performance gates run on real allocations and on a downstream Moirai workload.
+- (3) For 0.12.0, M-policies-backends is closed with the facade API review and the support status of the independently versioned packages and the registry-only memory consumer recorded; policy and backend selection run under the same allocation pattern, peak live bytes and reclamation are compared, and unsupported host features are reported as explicit capability outcomes.
+- (4) For 1.0.0 (release authority): the supported surface is frozen at beta, the applicable exits are repeated on the exact release candidate, and reviewed exact-revision evidence is attached for this member's qualification criteria in Atlas (`docs/parity/repositories.json`).
 
 ## Ready
 
