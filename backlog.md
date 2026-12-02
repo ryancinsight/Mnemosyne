@@ -19,7 +19,7 @@
   Unported: build-util tests split
   with `emit_nightly_tls_cfg()` -> `nightly_tls_directives() -> Vec<&'static str>` and its three `build.rs` callers (public
   break of published `mnemosyne-build-util` 0.2.1: [major] ADR first); `warm_current_thread` into `allocator.rs` with
-  reshaped `pub use`; `#![deny(missing_docs)]` on `mnemosyne-benchmarks`; `mod.rs` to flat-module renames (10 of 11; prof `tls.rs` is flat, 7a1723db); `DefaultBackend` leaf renames and README text (classify by cargo-semver-checks; the leaf modules are private, so no public path changes); delete `checklist.md` after folding its open entries (MN-SCRATCH-RELEASE-2026-09-03 :62-68, the Apollo retention and warm-pass boxes; MN-436 :70-81; packed tagged pool :83-88) into item blocks.
+  reshaped `pub use`; `#![deny(missing_docs)]` on `mnemosyne-benchmarks`; `DefaultBackend` leaf renames and README text (classify by cargo-semver-checks; the leaf modules are private, so no public path changes); delete `checklist.md` after folding its open entries (MN-SCRATCH-RELEASE-2026-09-03 :62-68, the Apollo retention and warm-pass boxes; MN-436 :70-81; packed tagged pool :83-88) into item blocks.
   Obsolete, reject with this reason: #190's rustfmt-only hunks, already on main or in files main removed or rewrote (`tls/os_helpers.rs`, `tls/native.rs`).
   basis: origin/main d9ddf96d.
 
@@ -160,6 +160,15 @@
   `git grep -n "backlog.md#mn-wasm" -- docs` prints nothing (`docs/adr/0011-wasm-memory-backend.md:7` at the basis) and ADR 0011's Verification section names the job.
   **Next step:** add the job gated on `code=true`; `cargo check` proves compilation, not link-safety (no host `getenv` import), which needs a linked artifact and is outside this item.
   basis: origin/main 9dc65dd0263f00bc8fb7ee7dcfde2d06e51feb78.
+
+<a id="MN-MODULE-ROOT-BODIES"></a>
+### MN-MODULE-ROOT-BODIES — move the bodies of three module roots into leaf modules — todo
+  priority: tightening; milestone: M-core-allocation; needs: none; scope: `crates/mnemosyne-arena/src/segment/pool.rs`, `crates/mnemosyne-backend/src/backends/cuda.rs`, `crates/mnemosyne-core/src/types/page.rs` and the leaves beside them.
+  **Outcome:** each of the three module roots is a manifest (module tree, curated re-exports, docs), not an implementation. Each held its body as `mod.rs` before the flat-module rename and was counted as implementation-bearing; it is still a module root with a child directory, but the scan keys on `mod.rs` and no longer counts it (`gap_audit.md`, implementation-bearing row).
+  **Acceptance:** `manifest_body_lines` of `scripts/atlas-conformance.py` (Atlas) returns at most 20 for each file (53, 63 and 104 now), run from the Atlas root:
+  `python -I -c "import sys;sys.path.insert(0,'scripts');import importlib.util as u;s=u.spec_from_file_location('c','scripts/atlas-conformance.py');m=u.module_from_spec(s);sys.modules['c']=m;s.loader.exec_module(m);[print(f,m.manifest_body_lines(open(f,encoding='utf-8').read())) for f in sys.argv[1:]]" <the three paths>`;
+  `cargo nextest list -p mnemosyne-memory-core -p mnemosyne-arena -p mnemosyne-backend` names the same tests before and after; no `pub` item changes path (`cargo semver-checks` clean).
+  **Next step:** one leaf per operation family: `pool.rs` the `BackendPools` type and the `HasSegmentPool` impls, `cuda.rs` the `CudaAllocOps` trait and the two tier macros, `page.rs` the `Page` constructors and `impl` blocks beside `init`, `occupancy` and `reclaim`; one PR each, at most 400 changed lines.
 
 ## Blocked
 
