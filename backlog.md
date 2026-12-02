@@ -160,14 +160,23 @@
   **Next step:** add the job gated on `code=true`; `cargo check` proves compilation, not link-safety (no host `getenv` import), which needs a linked artifact and is outside this item.
   basis: origin/main 9dc65dd0263f00bc8fb7ee7dcfde2d06e51feb78.
 
+<a id="MN-WARM-THREAD-TEST"></a>
+### MN-WARM-THREAD-TEST — make a test fail when `warm_current_thread` does no warming — todo
+  priority: verification; milestone: M-core-allocation; needs: none; scope: `crates/mnemosyne/src/allocator.rs`, `crates/mnemosyne/tests/`.
+  **Outcome:** a test fails under each mutant below. `tests/counting_allocator.rs` calls `warm_current_thread` only to move initialization out of its window; with the `CountingAllocator` wrapping `Mnemosyne`, the call's own allocation bypasses the wrapper, so no assertion depends on it.
+  **Acceptance:** `cargo nextest run -p mnemosyne-memory` passes unmutated and fails for each mutant, applied alone to `warm_current_thread`: M1 the `Mnemosyne.alloc(layout)` call replaced by a null pointer, M2 the `Mnemosyne.dealloc(ptr, layout)` call removed; the killing test is named in the closing PR. At present both mutants pass all 44 tests.
+  **Next step:** find what a warmed thread makes observable (first-allocation bin counters through `mnemosyne::total_alloc_count` after `flush_tls_stats`, or the per-thread slot state) and assert it on a fresh thread with and without the call; do not weaken the existing window tests.
+
 <a id="MN-MODULE-ROOT-BODIES"></a>
 ### MN-MODULE-ROOT-BODIES — move the bodies of three module roots into leaf modules — todo
   priority: tightening; milestone: M-core-allocation; needs: none; scope: `crates/mnemosyne-arena/src/segment/pool.rs`, `crates/mnemosyne-backend/src/backends/cuda.rs`, `crates/mnemosyne-core/src/types/page.rs` and the leaves beside them.
   **Outcome:** each of the three module roots is a manifest (module tree, curated re-exports, docs), not an implementation. Each held its body as `mod.rs` before the flat-module rename and was counted as implementation-bearing; it is still a module root with a child directory, but the scan keys on `mod.rs` and no longer counts it (`gap_audit.md`, implementation-bearing row).
-  **Acceptance:** `manifest_body_lines` of `scripts/atlas-conformance.py` (Atlas) returns at most 20 for each file (53, 63 and 104 now), run from the Atlas root:
-  `python -I -c "import sys;sys.path.insert(0,'scripts');import importlib.util as u;s=u.spec_from_file_location('c','scripts/atlas-conformance.py');m=u.module_from_spec(s);sys.modules['c']=m;s.loader.exec_module(m);[print(f,m.manifest_body_lines(open(f,encoding='utf-8').read())) for f in sys.argv[1:]]" <the three paths>`;
+  **Acceptance:** `manifest_body_lines` of `scripts/atlas-conformance.py` (Atlas) returns at most 20 for each file (53, 63 and 104 now), run from the Atlas root, where this checkout is `repos/mnemosyne`:
+  `python -I -c "import sys;sys.path.insert(0,'scripts');import importlib.util as u;s=u.spec_from_file_location('c','scripts/atlas-conformance.py');m=u.module_from_spec(s);sys.modules['c']=m;s.loader.exec_module(m);[print(f,m.manifest_body_lines(open(f,encoding='utf-8').read())) for f in sys.argv[1:]]" repos/mnemosyne/crates/mnemosyne-arena/src/segment/pool.rs repos/mnemosyne/crates/mnemosyne-backend/src/backends/cuda.rs repos/mnemosyne/crates/mnemosyne-core/src/types/page.rs`;
+  `git grep -nE 'include!|#\[path|^[a-z_]+!(\(|\[|\{)' -- <the three paths relative to this repository>` prints nothing (seven `impl_has_segment_pool!` lines of `pool.rs` today), so a body cannot hide behind `include!`, a `#[path]` module or a one-line macro call;
   `cargo nextest list -p mnemosyne-memory-core -p mnemosyne-arena -p mnemosyne-backend` names the same tests before and after; no `pub` item changes path (`cargo semver-checks` clean).
-  **Next step:** one leaf per operation family: `pool.rs` the `BackendPools` type and the `HasSegmentPool` impls, `cuda.rs` the `CudaAllocOps` trait and the two tier macros, `page.rs` the `Page` constructors and `impl` blocks beside `init`, `occupancy` and `reclaim`; one PR each, at most 400 changed lines.
+  **Next step:** one leaf per operation family: `pool.rs` the `BackendPools` type and the `HasSegmentPool` impls, `cuda.rs` the `CudaAllocOps` trait and the `impl_device_tier_backend` and `impl_cuda_memory_backend` macros, `page.rs` the `Page` constructors and `impl` blocks beside `init`, `occupancy` and `reclaim`; one PR each, at most 400 changed lines.
+  basis: origin/main 656a6c105ef49beaa962d06f379cf1014ae438eb.
 
 ## Blocked
 
