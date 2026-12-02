@@ -163,7 +163,6 @@ fn test_branded_cell_multi_mutable_borrow() {
 }
 
 #[test]
-#[should_panic(expected = "borrow_mut_2: cells must be distinct")]
 fn test_branded_cell_multi_mutable_borrow_panic() {
     scope::<StandardPolicy, MemoryBackendWrapper, _, _>(|heap, mut token| {
         let b = heap
@@ -171,8 +170,19 @@ fn test_branded_cell_multi_mutable_borrow_panic() {
             .expect("branded cell panic-test allocation failed");
         let c = unsafe { BrandedCell::from_block(b) };
 
-        // This must panic since c and c point to the same block
-        let _ = BrandedCell::borrow_mut_2(&c, &c, &mut token);
+        // This must panic since c and c point to the same block. Caught
+        // rather than `#[should_panic]` so the block is freed below instead
+        // of leaking a live block into the backend's process-global pools.
+        let message = catch_expected_panic_message(|| {
+            let _ = BrandedCell::borrow_mut_2(&c, &c, &mut token);
+        })
+        .expect("borrowing the same cell twice must panic");
+        assert!(
+            message.contains("borrow_mut_2: cells must be distinct"),
+            "unexpected panic message: {message}"
+        );
+
+        heap.free(&mut token, unsafe { c.into_block() });
     });
 }
 
