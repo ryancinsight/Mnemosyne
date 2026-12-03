@@ -78,7 +78,7 @@
 <a id="MN-LOOM-STACK-MODEL"></a>
 - [ ] [verification] **MN-LOOM-STACK-MODEL — state in the loom model's doc that it over-approximates the locked stack.**
   priority: verification; milestone: M-core-allocation; status: todo; needs: none; scope:
-  `crates/mnemosyne-arena/tests/loom_tagged_stack.rs`, `crates/mnemosyne-arena/src/segment/pool/tagged_stack/tests.rs`.
+  `verification/loom/tests/loom_tagged_stack.rs`, `crates/mnemosyne-arena/src/segment/pool/tagged_stack/tests.rs`.
   **Outcome:** the module doc says what the model is. Every shipped mutator holds `mutation_lock`
   (`tagged_stack.rs:144,162,178,233`), so no two overlap; the model's `pop` and both tests
   (`a_popped_node_carries_the_link_its_pusher_published`, `concurrent_pops_never_hand_out_the_same_node`) run unlocked
@@ -86,7 +86,7 @@
   The doc calls pop "the lock-free part" (`loom_tagged_stack.rs:10`), which reads as a claim about the shipped stack.
   **Acceptance:** the module doc states that every shipped mutator holds `mutation_lock`, that the model drops the lock on purpose,
   and that a pass therefore covers the locked stack; `len` (`tagged_stack.rs:53`) is named as the one unlocked reader;
-  `RUSTFLAGS="--cfg loom" cargo test -p mnemosyne-arena --test loom_tagged_stack --release` passes; `tagged_stack/tests.rs:178-179` stays true.
+  `cargo test --locked --manifest-path verification/loom/Cargo.toml --release --test loom_tagged_stack` passes; `tagged_stack/tests.rs:178-179` stays true.
   **Next step:** reword the module doc; no model change.
   basis: origin/main 315eab70b0c863abb1c6e1d36bafa1768bdd6783.
 

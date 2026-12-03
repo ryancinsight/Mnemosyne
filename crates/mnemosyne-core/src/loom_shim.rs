@@ -8,10 +8,9 @@
 //! # Why a cfg and not a feature
 //!
 //! Loom replaces the atomic types with instrumented ones that only work inside
-//! `loom::model`. A cargo feature is additive and unifies across a build, so a
-//! feature would risk linking loom atomics into a normal build. `cfg(loom)` is
-//! set only by `RUSTFLAGS="--cfg loom"` for the dedicated model runs, which
-//! cannot leak into an ordinary `cargo build`.
+//! `loom::model`. The isolated `verification/loom` workspace compiles this
+//! library source and sets `cfg(loom)` for its model package. The allocator
+//! workspace and published allocator crates resolve only the native atomics.
 //!
 //! # Scope
 //!

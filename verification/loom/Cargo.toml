@@ -1,0 +1,23 @@
+[workspace]
+resolver = "3"
+
+[package]
+name = "mnemosyne-loom-models"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.95"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[lib]
+name = "mnemosyne_core"
+path = "../../crates/mnemosyne-core/src/lib.rs"
+test = false
+doctest = false
+
+[features]
+default = ["std"]
+std = []
+
+[dependencies]
+loom = "0.7"
