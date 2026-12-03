@@ -24,12 +24,13 @@ versions](backlog.md#mnemosyne-stable-qualification) carry the scope and orderin
   alloc/zeroed/realloc/free traffic over size-class boundaries, zero-size API
   cases, over-alignment, OOM, panic/drop, reentrancy, cross-thread free and owner
   exit. Validate data preservation and ownership on failure and count
-  alloc/free/orphan/retained outcomes. Pass real-facade Tree Borrows coverage,
-  applicable TSan and Loom, and Moirai task churn with measured reclamation.
+  alloc/free/orphan/retained outcomes. Pass real-facade Tree Borrows coverage
+  including the profiler frame path, applicable TSan and Loom, and Moirai task
+  churn with measured reclamation.
 - [ ] **0.11.1 reclamation patch.** Exercise scratch bank/pool reset and release,
   bounded/geometric growth and the live/orphan/huge-pool handoff. Strengthened
-  scratch tests detect each listed mutant. Validate frame lifetime and profiler
-  totals during TLS teardown. Apollo's warmed repeat pass adds zero allocations,
+  scratch tests detect each listed mutant. Validate profiler totals during TLS
+  teardown. Apollo's warmed repeat pass adds zero allocations,
   and retained bytes fall to the documented bound after explicit release.
 - [ ] **0.11.2 dependency and consumer patch.** Prove archive-normalized
   provider and optional feature resolution with fresh, pinned consumer locks.
