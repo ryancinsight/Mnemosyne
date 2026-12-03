@@ -24,6 +24,14 @@ struct BorrowGuard<'a> {
     original: u8,
 }
 
+impl<'a> BorrowGuard<'a> {
+    #[inline]
+    fn enter(depth: &'a Cell<u8>, original: u8) -> Self {
+        depth.set(original + 1);
+        Self { depth, original }
+    }
+}
+
 impl Drop for BorrowGuard<'_> {
     #[inline(always)]
     fn drop(&mut self) {
@@ -78,11 +86,7 @@ impl<T: ScratchElement> ScratchPool<T> {
     ) -> R {
         let depth = self.borrow_depth.get();
         if depth < MAX_POOL_SLOTS as u8 {
-            self.borrow_depth.set(depth + 1);
-            let _guard = BorrowGuard {
-                depth: &self.borrow_depth,
-                original: depth,
-            };
+            let _guard = BorrowGuard::enter(&self.borrow_depth, depth);
             let idx = depth as usize;
             if PROVISION {
                 // Record this depth's high-water request so `release` can
@@ -129,33 +133,28 @@ impl<T: ScratchElement> ScratchPool<T> {
     }
 
     /// Like [`with_scratch`][Self::with_scratch] but provides uninitialized
-    /// memory via a raw pointer. The caller must initialize all elements.
+    /// memory via a raw pointer. Growth reserves capacity without zeroing
+    /// the newly exposed range.
     ///
     /// # Safety
     ///
-    /// Every element of the returned slice must be initialized before any
-    /// safe read on the same allocation.
+    /// The callback must initialize every element before returning normally.
+    /// Reads require an initialized element. The pointer is valid only
+    /// during the callback.
     pub unsafe fn with_scratch_uninit<R>(&self, n: usize, f: impl FnOnce(*mut [T]) -> R) -> R {
         let depth = self.borrow_depth.get();
         if depth < MAX_POOL_SLOTS as u8 {
-            self.borrow_depth.set(depth + 1);
-            let _guard = BorrowGuard {
-                depth: &self.borrow_depth,
-                original: depth,
-            };
+            let _guard = BorrowGuard::enter(&self.borrow_depth, depth);
+            let idx = depth as usize;
             // SAFETY: borrow_depth tracking ensures exclusive access to this slot.
-            let vec = unsafe { &mut *self.slots[depth as usize].get() };
+            let vec = unsafe { &mut *self.slots[idx].get() };
             if vec.capacity() < n {
-                vec.ensure_len(n);
-                self.slot_capacities[depth as usize].set(vec.capacity());
+                vec.reserve_capacity(n);
+                self.slot_capacities[idx].set(vec.capacity());
             }
             let raw = core::ptr::slice_from_raw_parts_mut(vec.as_mut_ptr(), n);
-            // The length is published only after `f` returns normally. When the
-            // slot already has spare capacity no `ensure_len` runs, so
-            // `[len, n)` is uninitialized while `f` executes; publishing `n`
-            // first would leave that length behind on an unwind, and the next
-            // safe `with_scratch(n, ..)` — seeing `n <= len` — would skip
-            // `ensure_len` and hand out a slice over uninitialized elements.
+            // Preserve the old initialized length if `f` unwinds so the next
+            // safe borrow zeroes any newly exposed elements.
             let result = f(raw);
             // SAFETY: `f` returned normally, discharging the caller's contract
             // to initialize `[0, n)`; capacity >= n was established above.
@@ -163,8 +162,6 @@ impl<T: ScratchElement> ScratchPool<T> {
             result
         } else {
             let mut owned = AlignedVec::with_capacity(n);
-            // SAFETY: caller initializes before safe reads.
-            unsafe { owned.set_len_unchecked(n) };
             let raw = core::ptr::slice_from_raw_parts_mut(owned.as_mut_ptr(), n);
             f(raw)
         }
