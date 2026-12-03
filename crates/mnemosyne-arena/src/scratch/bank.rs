@@ -145,8 +145,8 @@ impl<T: ScratchElement, const N: usize> ScratchBank<T, N> {
     ///
     /// # Safety
     ///
-    /// Every element of the returned `*mut [T]` slice must be initialized
-    /// before any safe read through `as_slice`, `Deref`, or similar.
+    /// The callback inherits the initialization and pointer lifetime
+    /// requirements of [`ScratchPool::with_scratch_uninit`].
     ///
     /// # Panics
     ///

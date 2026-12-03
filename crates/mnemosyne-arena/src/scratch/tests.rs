@@ -625,16 +625,18 @@ fn scratch_pool_shrink_all_slots_releases_memory() {
 #[test]
 fn scratch_pool_with_scratch_uninit_initialises_before_read() {
     let pool = ScratchPool::<u32>::new();
+    // SAFETY: write every element through the raw pointer before reading it.
     let result = unsafe {
         pool.with_scratch_uninit(4, |raw| {
-            let slice = &mut *raw;
-            for (i, elem) in slice.iter_mut().enumerate() {
-                core::ptr::write(elem, i as u32 * 10);
+            let data = raw.cast::<u32>();
+            for (index, value) in [0, 10, 20, 30].into_iter().enumerate() {
+                data.add(index).write(value);
             }
-            (*raw)[3]
+            data.add(3).read()
         })
     };
     assert_eq!(result, 30);
+    pool.with_scratch(4, |scratch| assert_eq!(scratch, [0, 10, 20, 30]));
 }
 
 #[test]
@@ -702,13 +704,14 @@ fn aligned_vec_growth_stays_geometric() {
 fn pool_release_reclaims_above_provision() {
     let pool = ScratchPool::<f64>::new();
     let mut max_seen = 0usize;
-    for n in [128usize, 16_384, 512] {
+    for n in [128usize, 10_000, 16_384] {
         pool.with_scratch_bounded(n, |s| {
             assert_eq!(s.len(), n);
             s[0] = 1.0;
             max_seen = max_seen.max(n);
         });
     }
+    assert_eq!(pool.capacity(), 20_000, "geometric growth leaves headroom");
     let caps = pool.release();
     assert_eq!(caps[0], 16_384, "kept exactly the working set");
     // The capacity mirror (the reentrant accessor) is unchanged by a warm pass:
@@ -722,6 +725,33 @@ fn pool_release_reclaims_above_provision() {
         before,
         "post-release warm pass must not grow (allocate)"
     );
+}
+
+#[test]
+fn bank_release_reclaims_every_pool_above_provision() {
+    let bank = ScratchBank::<u32, 2>::new();
+    bank.with_scratch_bounded::<0, _>(8, |_| {});
+    bank.with_scratch::<0, _>(64, |_| {});
+    bank.with_scratch_bounded::<1, _>(16, |_| {
+        bank.with_scratch::<1, _>(32, |_| {});
+    });
+    assert_eq!(bank.capacity::<0>(), 64);
+    assert_eq!(bank.slot_capacity::<1>(1), 32);
+    assert_eq!(bank.release(), [[8, 0, 0, 0], [16, 0, 0, 0]]);
+    assert_eq!(bank.total_capacity_bytes::<0>(), size_of::<[u32; 8]>());
+    assert_eq!(bank.total_capacity_bytes::<1>(), size_of::<[u32; 16]>());
+}
+
+#[test]
+fn bank_reset_makes_release_reclaim_every_pool() {
+    let bank = ScratchBank::<u32, 2>::new();
+    bank.with_scratch_bounded::<0, _>(8, |_| {});
+    bank.with_scratch_bounded::<1, _>(16, |_| {});
+    assert_eq!(bank.release(), [[8, 0, 0, 0], [16, 0, 0, 0]]);
+    bank.reset();
+    assert_eq!(bank.release(), [[0; MAX_POOL_SLOTS]; 2]);
+    assert_eq!(bank.total_capacity_bytes::<0>(), 0);
+    assert_eq!(bank.total_capacity_bytes::<1>(), 0);
 }
 
 #[test]
@@ -818,37 +848,32 @@ fn total_capacity_counts_slots_grown_by_nested_borrows() {
 
 #[test]
 fn uninit_callback_panic_leaves_no_uninitialized_length_behind() {
-    // Spare capacity with a shorter initialized length is the case that makes
-    // this reachable: `with_scratch_uninit` skips `ensure_len`, so `[len, n)`
-    // stays uninitialized while the callback runs.
-    let pool: ScratchPool<u64> = ScratchPool::with_slot_capacity(1024);
-    assert!(pool.capacity() >= 1024);
-
-    let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        // SAFETY: the callback is required to initialize the range, and it
-        // deliberately does not — it unwinds first, which is the case under
-        // test. Nothing reads the buffer through this call.
-        unsafe {
-            pool.with_scratch_uninit(512, |_raw| {
-                panic!("callback unwinds before initializing anything");
-            })
-        }
-    }));
-    let payload = panicked.expect_err("the callback must have unwound");
-    let reason = payload
-        .downcast_ref::<&str>()
-        .copied()
-        .expect("invariant: a `panic!` with a literal carries a &str payload");
-    assert_eq!(reason, "callback unwinds before initializing anything");
-
-    // The safe path must not inherit a length covering memory the unwound
-    // callback never wrote. Under Miri this read is the assertion: an
-    // uninitialized element here is undefined behaviour, not a wrong value.
-    pool.with_scratch(512, |scratch| {
-        assert_eq!(scratch.len(), 512);
-        let observed = scratch.iter().fold(0u64, |acc, value| acc ^ *value);
-        assert_eq!(observed, 0, "reused scratch must be zeroed, not stale");
-    });
+    // Exercise both existing spare capacity and geometric growth.
+    for (initial_capacity, capacity_after_borrow) in [(16, 16), (4, 8)] {
+        let pool = ScratchPool::<u64>::with_slot_capacity(initial_capacity);
+        pool.with_scratch(4, |scratch| scratch.fill(7));
+        let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            // SAFETY: the raw write is in bounds. The callback unwinds
+            // rather than returning with a partially initialized range.
+            unsafe {
+                pool.with_scratch_uninit(6, |raw| {
+                    assert_eq!(pool.capacity(), capacity_after_borrow);
+                    raw.cast::<u64>().add(4).write(9);
+                    panic!("callback unwinds after a partial write");
+                })
+            }
+        }));
+        let payload = panicked.expect_err("the callback must have unwound");
+        assert_eq!(
+            payload.downcast_ref::<&str>(),
+            Some(&"callback unwinds after a partial write")
+        );
+        assert_eq!(pool.borrow_depth(), 0);
+        assert_eq!(pool.capacity(), capacity_after_borrow);
+        pool.with_scratch(6, |scratch| {
+            assert_eq!(scratch, [7, 7, 7, 7, 0, 0]);
+        });
+    }
 }
 // ---- Phase 17: resize_with / fill_with -------------------------------------
 
@@ -1135,8 +1160,7 @@ fn scratch_pool_preload_sets_capacity() {
 fn scratch_pool_bounded_path_release_trims_to_provision() {
     let pool = ScratchPool::<f32>::new();
 
-    // Warm the slot to a capacity that is not a power of two so doubling
-    // lands on a value different from the target request.
+    // The next request is smaller than double the current capacity.
     pool.with_scratch_bounded(8192, |_| {});
     assert_eq!(pool.slot_capacity(0), 8192);
 
@@ -1145,10 +1169,10 @@ fn scratch_pool_bounded_path_release_trims_to_provision() {
     pool.with_scratch_bounded(12288, |scratch| {
         assert_eq!(scratch.len(), 12288);
     });
-    assert!(
-        pool.slot_capacity(0) >= 12288,
-        "bounded growth must satisfy the request; got {}",
-        pool.slot_capacity(0)
+    assert_eq!(
+        pool.slot_capacity(0),
+        16384,
+        "bounded growth doubles capacity"
     );
 
     // Release always clamps back to the recorded provision (12288), whether

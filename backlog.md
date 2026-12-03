@@ -208,7 +208,7 @@ route before its first candidate bump in 0.11.2 and repeat the check in 0.12.2.
   basis: origin/main 9dc65dd0263f00bc8fb7ee7dcfde2d06e51feb78.
 
 <a id="MN-SCRATCH-TEST-STRENGTH"></a>
-### MN-SCRATCH-TEST-STRENGTH — make the scratch release and growth tests fail under the defects they name — todo
+### MN-SCRATCH-TEST-STRENGTH — make the scratch release and growth tests fail under the defects they name — done
   priority: verification; milestone: M-core-allocation; needs: none; scope: `crates/mnemosyne-arena/src/scratch/tests.rs`.
   **Outcome:** each mutant below fails the named test. At the basis `ScratchBank::release` and `reset` (`bank.rs:80,91`) have no test caller (the `.release()`/`.reset()` callers in `tests.rs` are `ScratchPool`s, `:712-814`, `:1156`);
   `tests.rs:1148-1152` asserts `>= 12288`; `tests.rs:713` expects 16_384, which growth from 128 to 16_384 already yields (`grow_geometric`, `storage.rs:216`, doubles only when the request is smaller).
@@ -217,7 +217,7 @@ route before its first candidate bump in 0.11.2 and repeat the check in 0.12.2.
   M2 `ScratchBank::reset` has an empty body -> new `bank_reset_makes_release_reclaim_every_pool`;
   M3 the bounded path's growth call (`pool/borrow.rs:103`) grows to exactly `n` -> `scratch_pool_bounded_path_release_trims_to_provision`, once `:1148` asserts `slot_capacity(0) == 16384` (from 8192, `max(12288, 2*8192)`);
   M4 `ScratchPool::release` skips `shrink_to(provision)` (`pool/manage.rs:48`) and reports live capacities -> `pool_release_reclaims_above_provision`, once its sizes are `[128, 10_000, 16_384]` (capacity 20_000 against provision 16_384; a release returning `[0; MAX_POOL_SLOTS]` is already killed by `tests.rs:713`, `:734-735`). Each kill is recorded in the closing PR.
-  **Next step:** add the two bank tests and change the two assertions.
+  **Result:** added the two bank checks and tightened geometric growth and reclaimed capacity assertions. All four isolated mutants fail their intended tests. The raw growth regression also fails on the prior main implementation and passes with shared capacity-only growth.
   basis: origin/main 9dc65dd0263f00bc8fb7ee7dcfde2d06e51feb78.
 
 <a id="MN-PROCESS-TAG-CITES"></a>

@@ -95,7 +95,12 @@ impl<T: ScratchElement> AlignedVec<T> {
     /// reallocation. Leaves `len` and the buffer contents alone.
     #[inline]
     pub(super) fn reserve(&mut self, additional: usize) {
-        let needed = self.len.saturating_add(additional);
+        self.reserve_capacity(self.len.saturating_add(additional));
+    }
+
+    /// Ensures a total capacity without initializing elements or changing length.
+    #[inline]
+    pub(in crate::scratch) fn reserve_capacity(&mut self, needed: usize) {
         if needed > self.capacity {
             self.grow_geometric(needed);
         }
