@@ -2,22 +2,126 @@
 
 [Atlas v1 dependency backlog and release checklist](docs/atlas-v1-handoffs.md)
 
-
 ## Stable release checklist
 
-Basis `2326baa3ff15`, representative manifest `mnemosyne-memory 0.10.2`. Target 1.0.0. [Backlog item](backlog.md#mnemosyne-stable-qualification).
+Review basis `b7efed9`. Start with published Memory 0.10.2 and Arena 0.7.2,
+then take the next applicable patch. The [sprint backlog and per-crate candidate
+versions](backlog.md#mnemosyne-stable-qualification) carry the scope and ordering.
 
-- [ ] [patch] Triage MN-RESCUE-QUEUE one hunk at a time against the 0.10.2 memory and 0.7.2 arena source. Retain a reproducing input for each live defect and a source reference for each obsolete change.
-- [ ] [patch] Verify allocation layout, alignment and reclamation across the local allocator, arena and facade. Run the owned safety and performance gates on real allocations and a downstream Moirai workload.
-- [ ] [major] Close M-policies-backends and the facade API review, including the support status of independently versioned packages and the registry-only memory consumer.
-- [ ] [minor] **0.11.0.** Classify each rescue-queue change against a reproducible allocation or release defect. Check live allocation counts, alignment and reclamation through the real allocator under contention. [Source and baseline](gap_audit.md#incremental-release-baseline).
-- [ ] [minor] **0.12.0.** Exercise policy and backend selection under the same allocation pattern. Compare peak live bytes and reclamation, and record unsupported host features as explicit capability outcomes.
-- [ ] [major] **1.0.0-beta.1 → 1.0.0-rc.1 → 1.0.0.** Freeze the supported surface at beta. A fresh allocation consumer respects alignment, lifetime and reclamation guarantees on the supported platforms. Repeat the applicable exits on the exact RC before stable promotion. Run the [release scope](docs/adr/0014-release-scope-1-0.md) exits and attach reviewed, exact-revision evidence for this member’s [Atlas qualification criteria](https://github.com/ryancinsight/atlas/blob/17b0124a7548ad81e817284afc5cb115c1d1bc78/docs/parity/repositories.json).
+### Sprint acceptance
 
-Active target: Arena 0.7.2 and Memory 0.10.2 [patch].
+- [ ] **0.10.2 baseline.** Record archive checksum, VCS source, normalized graph,
+  non-yanked status and clean resolution for Memory/Arena. Verify Eunomia
+  0.10/0.11/0.12 in separate locked consumers with actual typed scratch
+  growth, reuse and release. Compare workspace and packaged provider sources.
+- [ ] **0.10.3 patch, if needed.** Recheck rescue PRs and refs against main and
+  the affected archive. Record disposition per hunk and preserve existing
+  review ownership. Reproduce every retained defect before the fix. Verify
+  changes to the Loom graph by running all three model suites and checking both
+  allocator and fuzz locks plus the isolated lock if #291 lands.
+- [ ] **0.11.0 core allocation.** Run the core, arena, local, heap and facade
+  [milestone exits](backlog/milestones.md#M-core-allocation). Drive real
+  alloc/zeroed/realloc/free traffic over size-class boundaries, zero-size API
+  cases, over-alignment, OOM, panic/drop, reentrancy, cross-thread free and owner
+  exit. Validate data preservation and ownership on failure and count
+  alloc/free/orphan/retained outcomes. Pass real-facade Tree Borrows coverage
+  including the profiler frame path, applicable TSan and Loom, and Moirai task
+  churn with measured reclamation.
+- [ ] **0.11.1 reclamation patch.** Exercise scratch bank/pool reset and release,
+  bounded/geometric growth and the live/orphan/huge-pool handoff. Strengthened
+  scratch tests detect each listed mutant. Validate profiler totals during TLS
+  teardown. Apollo's warmed repeat pass adds zero allocations,
+  and retained bytes fall to the documented bound after explicit release.
+- [ ] **0.11.2 dependency and consumer patch.** Prove archive-normalized
+  provider and optional feature resolution with fresh, pinned consumer locks.
+  Exercise Themis fallback, Melinoe branded partitions and Eunomia scalar
+  identity on the actual paths. Run the cross-repo handoffs below and attach
+  runtime evidence before advancing the applicable pins.
+- [ ] **0.12.0 policies and backends.** Run the [policy/backend milestone
+  exits](backlog/milestones.md#M-policies-backends) and extend the same
+  allocation trace to supported host backends and policy variants. Record
+  peak live/mapped/retained bytes, returned bytes and capability/failure
+  outcomes. Review build-util and C ABI compatibility and direct-package
+  support against the per-crate version targets.
+- [ ] **0.12.1 platform patch.** Record native Linux, Windows and macOS
+  execution on claimed targets. Exercise guard geometry and telemetry at
+  native page sizes, using a pure geometry fixture for additional page sizes.
+  Link a wasm32 consumer and inspect its imports. Exercise real CUDA
+  allocations, release and completion where claimed, and verify a deterministic
+  unavailable-device outcome on a host without CUDA.
+- [ ] **0.12.2 distribution and performance patch.** Check normalized archives,
+  the publisher's allowlist and trusted-publisher route for all selected
+  packages, including build-util. Run clean C and Rust consumers against the
+  packaged closure and repeat the quiet-host benchmark/memory measurements.
+  A test-only sprint records evidence against the existing exact artifacts.
+- [ ] **1.0.0-beta.1.** Approve support and SemVer contracts per publishable
+  crate, including defaults, no-default/TLS variants and any supported
+  no-std target where applicable. Freeze public types, ownership/ABI and
+  platform tiers, pin the release closure and document migration from 0.12.x.
+  Record independently reviewed scope for any preview or deferred capability.
+- [ ] **1.0.0-rc.1.** Repeat the required gates on the exact candidate commit,
+  then exercise consumers against its archives. Run the [Atlas qualification
+  criteria](https://github.com/ryancinsight/atlas/blob/17b0124a7548ad81e817284afc5cb115c1d1bc78/docs/parity/repositories.json)
+  on the declared scope and record any new RC after a candidate change.
+- [ ] **1.0.0.** Meet the [stable milestone exits](backlog/milestones.md#M-1.0)
+  and [release scope](docs/adr/0014-release-scope-1-0.md), verify the final
+  source/lock diff against the accepted RC, and get approval for the release.
+  Run applicable final-source gates, publish upstream first, verify registry
+  receipts and test clean consumers with the stable artifacts before advancing
+  Atlas pins. Link the releases and migration notes.
+- [ ] **1.0.1 maintenance, conditional.** Reproduce any reported 1.0.0
+  regression on the original stable graph, ship a compatible fix if needed and
+  rerun API/ABI, native and fresh-consumer checks for the affected packages.
 
-- [ ] [patch] Verify Eunomia 0.10, 0.11, and 0.12 scratch compatibility.
-- [ ] [patch] Verify the package archives, SemVer, native CI, and fresh registry resolution.
+### Evidence for each candidate
+
+- [ ] **Source and compatibility.** Record the candidate commit, package
+  versions, targets/features, `Cargo.lock` graphs, MSRV (1.95 at the review
+  basis), CI links and independent review. Run `cargo fmt --all -- --check`,
+  locked strict Clippy, native nextest, doctests and warning-denied rustdoc on
+  the supported feature matrix. Compare public APIs against the actual last
+  published archive per package. Review C symbol signatures, return values,
+  alignment, errno and self-consistent ownership/free behavior via a native
+  program and every advertised interposition mode.
+- [ ] **Concurrency and safety.** Run the existing required Miri, Loom, TSan,
+  SAFETY ratchet and applicable fuzz/property/differential checks. A
+  differential trace compares layout/data/failure properties with an
+  independent host oracle and checks allocation conservation and zero live-byte
+  drift after supported cleanup. Record exact tools, targets, seeds, fuzz
+  corpus and results. Record skips and tooling limits separately with their
+  alternative evidence, review and remaining risk. Test the shipped path
+  whenever the claim is about real allocation.
+- [ ] **Performance and memory.** Pair candidate and baseline on the same
+  quiet host, toolchain, features and workload. Check small/medium/large cycle
+  latency, burst retention, cross-thread handoff, saturated cycles and cache
+  eviction with the existing `benchmark_summary --enforce-thresholds` gate
+  and repeat-agreement output. Attach raw Criterion data and record peak
+  live/mapped/retained bytes, resident memory and reclaimed bytes when the
+  workload permits. Investigate missing or unstable rows before judging a
+  regression. Use [the baseline metadata](benchmarks/allocator_baseline_metadata.md).
+- [ ] **Archives and release.** For changed packages, check `cargo package
+  --list`, inspect normalized manifests and rehearse `cargo publish --dry-run`
+  in dependency order on the declared graph. Confirm both explicit and pending
+  publish routes in the [workflow](.github/workflows/rust-release.yml) before a
+  version bump merges, because a main-branch bump can trigger publication.
+  Retain version, tag/commit, crate checksum and registry/feature resolution
+  from a fresh consumer with no local path override or mixed sources for
+  exchanged types. Repeat from the declared Git source for Git consumers.
+
+### Atlas consumer handoffs
+
+Record each consumer commit, lock, target, selected Mnemosyne package/source
+and feature set alongside the measured result. Start from the
+[Atlas dependency inventory and F01/F03 contracts](docs/atlas-v1-handoffs.md).
+
+| Consumer | Release acceptance |
+| --- | --- |
+| Moirai | Task spawn/run/cancel/drain exercises runtime allocation and direct core wherever enabled. Verify alignment, bounded retention and reclamation after drain. |
+| Apollo | Repeated transforms exercise Eunomia scratch reuse, then explicit release. Record output agreement, warmed allocation count and retained bytes. |
+| Coeus | Tensor buffers and staging use the declared host/device path. Verify disjoint ownership, alignment and rollback under failure. Route device completion qualification through the active Atlas/Hephaestus owner. |
+| Kwavers | Registry facade and direct core/arena/heap/backend edges resolve coherently. Run the actual pooled buffer workload with allocation/release accounting. |
+| RITK | Run the registry-backed pool workload and, where supported, the wasm linked-artifact path. Verify required imports and aligned ownership through normal execution. |
+| Other inventory edges | Check each activated integration for Helios, Gaia, Hermes, Leto and other listed consumers at the changed boundary. Retain direct- and optional-dependency feature/source receipts. |
 
 ## MN-EUNOMIA-010-COHORT [major] — current slice
 
