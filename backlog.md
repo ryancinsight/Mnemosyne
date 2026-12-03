@@ -2,7 +2,6 @@
 
 [Atlas v1 dependency backlog and release checklist](docs/atlas-v1-handoffs.md)
 
-
 <a id="mnemosyne-stable-qualification"></a>
 ## MNEMOSYNE-STABLE-QUALIFICATION — mnemosyne stable-release qualification [patch] — todo
 - priority: verification; milestone: M-core-allocation; basis: `2326baa3ff15`.
