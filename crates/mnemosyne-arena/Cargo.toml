@@ -37,10 +37,3 @@ workspace = true
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", optional = true, features = ["Win32_System_SystemInformation"] }
-
-# Loom is pulled in only under `cfg(loom)`, which is set exclusively by the
-# dedicated model runs (`RUSTFLAGS="--cfg loom"`). A cargo feature would be
-# additive and could unify instrumented atomics into an ordinary build; a cfg
-# cannot.
-[target.'cfg(loom)'.dependencies]
-loom = "0.7"

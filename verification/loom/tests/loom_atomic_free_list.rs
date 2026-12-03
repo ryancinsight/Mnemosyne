@@ -13,12 +13,9 @@
 //! Run with:
 //!
 //! ```text
-//! RUSTFLAGS="--cfg loom" cargo test -p mnemosyne-memory-core --test loom_atomic_free_list --release
+//! cargo test --locked --manifest-path verification/loom/Cargo.toml --release --test loom_atomic_free_list
 //! ```
 //!
-//! The whole file is `cfg(loom)`-gated: without that flag the shim yields real
-//! atomics, `loom::model` does not exist, and there is nothing to run.
-#![cfg(loom)]
 
 use loom::sync::Arc;
 use mnemosyne_core::loom_shim::{AtomicUsize, Ordering};

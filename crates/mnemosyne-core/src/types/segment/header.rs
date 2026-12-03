@@ -83,7 +83,7 @@ pub struct Segment {
     /// the node pointer and can read this field while the winner writes it. As a
     /// plain `*mut`, that is a data race and undefined behaviour, benign as the
     /// generated code may be; loom reports it as a causality violation
-    /// (`mnemosyne-arena`'s `loom_tagged_stack`, MN-455).
+    /// (`verification/loom/tests/loom_tagged_stack.rs`, MN-455).
     ///
     /// `Relaxed` everywhere is sufficient and is what every site uses. This link
     /// carries no happens-before obligation of its own: publication is the head

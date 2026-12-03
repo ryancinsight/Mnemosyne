@@ -25,9 +25,8 @@
 //! Run with:
 //!
 //! ```text
-//! RUSTFLAGS="--cfg loom" cargo test -p mnemosyne-arena --test loom_tagged_stack --release
+//! cargo test --locked --manifest-path verification/loom/Cargo.toml --release --test loom_tagged_stack
 //! ```
-#![cfg(loom)]
 
 use loom::sync::Arc;
 use loom::sync::atomic::{AtomicUsize, Ordering};

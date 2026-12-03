@@ -90,6 +90,8 @@ fn normalize_path(path: &Path) -> String {
         }
         normalized.push_str(&component.as_os_str().to_string_lossy());
     }
+    // Criterion directory names retain display case on some hosts.
+    normalized.make_ascii_lowercase();
     normalized
 }
 
@@ -98,9 +100,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn normalize_path_joins_components_without_intermediate_vec() {
-        let path = Path::new("allocator cycle latency")
-            .join("mnemosyne")
+    fn normalize_path_matches_baseline_names() {
+        let path = Path::new("Allocator cycle latency")
+            .join("Mnemosyne")
             .join("large_8192");
 
         assert_eq!(
@@ -114,8 +116,8 @@ mod tests {
     /// per-run roots the repeat check compares.
     #[test]
     fn benchmark_name_is_relative_to_the_scanned_root() {
-        let estimates = Path::new("allocator cycle latency")
-            .join("mnemosyne")
+        let estimates = Path::new("Allocator cycle latency")
+            .join("Mnemosyne")
             .join("small_32")
             .join("new")
             .join("estimates.json");
