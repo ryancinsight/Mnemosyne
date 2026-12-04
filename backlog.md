@@ -8,6 +8,7 @@
 - Priority: correctness and verification. Milestones: [M-core-allocation, M-policies-backends and M-1.0](backlog/milestones.md), per [ADR 0014](docs/adr/0014-release-scope-1-0.md).
 - Review basis: [default `b7efed9`](https://github.com/ryancinsight/Mnemosyne/tree/b7efed9ccb1d0046354fbe688c9cccf85f592ca2). The registry baseline for Memory 0.10.2 and Arena 0.7.2 is [published source `b81d685`](https://github.com/ryancinsight/Mnemosyne/releases/tag/crate-mnemosyne-memory-v0.10.2). The [Atlas handoff](docs/atlas-v1-handoffs.md) records the separate audited pin `789168ac`. Use all three references when comparing candidate source, published packages and Atlas integration.
 - Next slice: qualify the 0.10.2/0.7.2 archives, compare each remaining rescue hunk against default and the affected released package, and pick the first reproduced caller defect. Record its intended package and version before implementation. Coordinate the ownership of overlapping hunks with [#287](https://github.com/ryancinsight/Mnemosyne/pull/287), [#288](https://github.com/ryancinsight/Mnemosyne/pull/288) and [#291](https://github.com/ryancinsight/Mnemosyne/pull/291).
+- Arena 0.7.3 candidate: correct scratch alignment for wide POD records and empty borrows, and reuse compatible allocations at owned conversion boundaries. The wide-record regression reproduces at `e84201ee`. Qualify the archived package and run the exact-version Eunomia consumer before promotion.
 
 ### Repository sprint backlog
 

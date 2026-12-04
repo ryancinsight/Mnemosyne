@@ -2,6 +2,34 @@
 
 use super::AlignedVec;
 use super::ScratchElement;
+use alloc::vec::Vec;
+use core::mem::{ManuallyDrop, align_of, size_of};
+
+impl<T: ScratchElement> AlignedVec<T> {
+    /// Consumes this buffer and returns its initialized data as a `Vec<T>`.
+    ///
+    /// Transfers ownership when the layouts match and the allocation holds
+    /// exactly the initialized elements. Otherwise, copies the elements.
+    #[inline]
+    pub fn into_vec(self) -> Vec<T> {
+        if !Self::can_transfer(self.len, self.capacity) {
+            return self.as_slice().to_vec();
+        }
+        let buffer = ManuallyDrop::new(self);
+        // SAFETY: can_transfer establishes that the nonzero allocation uses the
+        // global Vec<T> layout for this capacity. Its entire prefix is initialized
+        // and ManuallyDrop transfers exclusive ownership to the returned Vec.
+        unsafe { Vec::from_raw_parts(buffer.ptr, buffer.len, buffer.capacity) }
+    }
+
+    #[inline]
+    fn can_transfer(len: usize, capacity: usize) -> bool {
+        size_of::<T>() != 0
+            && Self::ALLOCATION_ALIGNMENT == align_of::<T>()
+            && len != 0
+            && len == capacity
+    }
+}
 
 impl<T: ScratchElement> From<&[T]> for AlignedVec<T> {
     /// Creates an `AlignedVec<T>` by copying elements from a slice.
@@ -15,23 +43,28 @@ impl<T: ScratchElement> From<&[T]> for AlignedVec<T> {
     }
 }
 
-impl<T: ScratchElement> From<alloc::vec::Vec<T>> for AlignedVec<T> {
-    /// Converts a `Vec<T>` into an `AlignedVec<T>` by copying the elements.
+impl<T: ScratchElement> From<Vec<T>> for AlignedVec<T> {
+    /// Converts a `Vec<T>` into an exactly sized `AlignedVec<T>`.
     ///
-    /// The source `Vec` is dropped after the copy. A true zero-copy
-    /// conversion is not possible in general because `Vec` uses the global
-    /// allocator while `AlignedVec` requires a specific alignment guarantee
-    /// that the global allocator does not provide. When Mnemosyne is the
-    /// global allocator the performance difference is one copy operation;
-    /// use [`AlignedVec::from_slice`] directly when you already have a slice.
+    /// Transfers an exactly sized allocation if its element alignment
+    /// provides the required scratch alignment. Otherwise, copies the data.
     #[inline]
-    fn from(v: alloc::vec::Vec<T>) -> Self {
-        Self::from_slice(&v)
+    fn from(v: Vec<T>) -> Self {
+        if !Self::can_transfer(v.len(), v.capacity()) {
+            return Self::from_slice(&v);
+        }
+        let (ptr, len, capacity) = v.into_raw_parts();
+        Self {
+            ptr,
+            len,
+            capacity,
+            _phantom: core::marker::PhantomData,
+        }
     }
 }
 
-impl<T: ScratchElement> From<AlignedVec<T>> for alloc::vec::Vec<T> {
-    /// Converts an `AlignedVec<T>` into a `Vec<T>` by copying the elements.
+impl<T: ScratchElement> From<AlignedVec<T>> for Vec<T> {
+    /// Converts an `AlignedVec<T>` into a `Vec<T>` of initialized elements.
     ///
     /// Delegates to [`AlignedVec::into_vec`].
     #[inline]
@@ -121,9 +154,7 @@ impl<'a, T: ScratchElement> Extend<&'a T> for AlignedVec<T> {
 impl<T: ScratchElement> From<AlignedVec<T>> for alloc::boxed::Box<[T]> {
     /// Converts an `AlignedVec<T>` into a boxed slice.
     ///
-    /// Copies the initialized elements into a heap allocation managed by the
-    /// global allocator. This is a data copy because `AlignedVec` and `Box<[T]>`
-    /// use different allocators (and possibly different alignments).
+    /// Uses the same layout check as [`AlignedVec::into_vec`].
     #[inline]
     fn from(v: AlignedVec<T>) -> alloc::boxed::Box<[T]> {
         v.into_vec().into_boxed_slice()
@@ -131,9 +162,77 @@ impl<T: ScratchElement> From<AlignedVec<T>> for alloc::boxed::Box<[T]> {
 }
 
 impl<T: ScratchElement> From<alloc::boxed::Box<[T]>> for AlignedVec<T> {
-    /// Converts a boxed slice into an `AlignedVec<T>` by copying.
+    /// Converts a boxed slice into an `AlignedVec<T>` using the same layout
+    /// check as conversion from a `Vec<T>`.
     #[inline]
     fn from(b: alloc::boxed::Box<[T]>) -> Self {
-        Self::from_slice(&b)
+        Self::from(b.into_vec())
+    }
+}
+
+#[cfg(all(test, feature = "bytemuck"))]
+mod tests {
+    use super::*;
+    use alloc::boxed::Box;
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, bytemuck::Zeroable)]
+    #[repr(C)]
+    struct Wide([u32; 24]);
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, bytemuck::Zeroable)]
+    #[repr(C, align(64))]
+    struct CacheLine([u64; 8]);
+
+    #[test]
+    fn wide_element_layout_survives_growth_and_shrink() {
+        let mut aligned = AlignedVec::from_slice(&[Wide([7; 24]); 3]);
+        aligned.ensure_len(9);
+        assert_eq!(aligned.as_ptr().addr() % 64, 0);
+        assert_eq!(&aligned.as_slice()[..3], &[Wide([7; 24]); 3]);
+        assert_eq!(&aligned.as_slice()[3..], &[Wide([0; 24]); 6]);
+        aligned.shrink_to(4);
+        assert_eq!(aligned.capacity(), 4);
+        assert_eq!(aligned.as_slice()[3], Wide([0; 24]));
+    }
+
+    #[test]
+    fn matching_vec_and_box_transfers_keep_the_allocation() {
+        let value = CacheLine([17; 8]);
+        let vec = alloc::vec![value; 4];
+        let ptr = vec.as_ptr();
+        let aligned = AlignedVec::from(vec);
+        assert_eq!(aligned.as_ptr(), ptr);
+        let boxed: Box<[CacheLine]> = aligned.into();
+        assert_eq!(boxed.as_ptr(), ptr);
+        let aligned = AlignedVec::from(boxed);
+        assert_eq!(aligned.as_ptr(), ptr);
+        let vec = aligned.into_vec();
+        assert_eq!(vec.as_ptr(), ptr);
+        assert_eq!(vec, [value; 4]);
+    }
+
+    #[test]
+    fn spare_capacity_and_incompatible_layouts_use_exact_copies() {
+        let value = CacheLine([21; 8]);
+        let mut spare = Vec::with_capacity(12);
+        spare.extend([value; 4]);
+        let ptr = spare.as_ptr();
+        let aligned = AlignedVec::from(spare);
+        assert_ne!(aligned.as_ptr(), ptr);
+        assert_eq!(aligned.capacity(), 4);
+        let mut spare = AlignedVec::with_capacity(12);
+        spare.extend_from_slice(&[value; 4]);
+        let ptr = spare.as_ptr();
+        let vec = spare.into_vec();
+        assert_ne!(vec.as_ptr(), ptr);
+        assert_eq!(vec.capacity(), 4);
+        assert_eq!(vec, [value; 4]);
+
+        let vec = alloc::vec![17u32; 4];
+        let ptr = vec.as_ptr();
+        let aligned = AlignedVec::from(vec);
+        assert_ne!(aligned.as_ptr(), ptr);
+        assert_eq!(aligned.as_ptr().addr() % 64, 0);
+        assert_eq!(aligned.into_vec(), [17; 4]);
     }
 }

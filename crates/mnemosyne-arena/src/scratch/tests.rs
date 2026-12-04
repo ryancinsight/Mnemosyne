@@ -31,6 +31,11 @@ fn aligned_vec_zero_capacity_is_valid() {
     assert_eq!(v.len(), 0);
     assert!(v.is_empty());
     assert_eq!(v.capacity(), 0);
+    assert_eq!(v.as_ptr().addr() % DEFAULT_SCRATCH_ALIGN, 0);
+    ScratchPool::<f32>::new().with_scratch(0, |slice| {
+        assert!(slice.is_empty());
+        assert_eq!(slice.as_ptr().addr() % DEFAULT_SCRATCH_ALIGN, 0);
+    });
 }
 
 #[test]
