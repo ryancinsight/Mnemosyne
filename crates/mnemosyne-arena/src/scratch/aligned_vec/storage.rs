@@ -5,7 +5,6 @@
 //! `pub(super)` so those siblings reach them through the parent.
 
 use super::ScratchElement;
-use alloc::vec::Vec;
 use core::marker::PhantomData;
 
 /// A growable buffer with guaranteed byte alignment for SIMD operations.
@@ -17,11 +16,20 @@ pub struct AlignedVec<T: ScratchElement> {
 }
 
 impl<T: ScratchElement> AlignedVec<T> {
-    /// Creates a dangling sentinel with zero capacity.
+    pub(super) const ALLOCATION_ALIGNMENT: usize = {
+        let natural = core::mem::align_of::<T>();
+        if natural > T::ALIGN_BYTES {
+            natural
+        } else {
+            T::ALIGN_BYTES
+        }
+    };
+
+    /// Creates an aligned dangling sentinel with zero capacity.
     #[inline]
     pub const fn dangling() -> Self {
         Self {
-            ptr: core::ptr::NonNull::dangling().as_ptr(),
+            ptr: core::ptr::without_provenance_mut(Self::ALLOCATION_ALIGNMENT),
             len: 0,
             capacity: 0,
             _phantom: PhantomData,
@@ -165,24 +173,6 @@ impl<T: ScratchElement> AlignedVec<T> {
         start..end
     }
 
-    /// Consumes self and returns a `Vec<T>` with the initialized data.
-    #[inline]
-    pub fn into_vec(self) -> Vec<T> {
-        let mut v = Vec::with_capacity(self.len);
-        // SAFETY: `v` was reserved with capacity `self.len`, so its buffer holds
-        // `self.len` elements and is a distinct allocation that cannot overlap
-        // `self.ptr`. `[0, self.len)` of `self.ptr` is initialized POD `T`, and
-        // `T: Copy` makes the bytewise copy valid. `set_len(self.len)` matches
-        // exactly the number of elements copied. The source retains ownership
-        // of its distinct allocation and is released by its normal `Drop`
-        // after this method returns.
-        unsafe {
-            core::ptr::copy_nonoverlapping(self.ptr, v.as_mut_ptr(), self.len);
-            v.set_len(self.len);
-        }
-        v
-    }
-
     #[cold]
     #[inline(never)]
     pub(super) fn grow_to(&mut self, new_capacity: usize) {
@@ -282,9 +272,8 @@ impl<T: ScratchElement> AlignedVec<T> {
 
     #[inline]
     pub(super) fn layout_for(capacity: usize) -> core::alloc::Layout {
-        let elem_size = core::mem::size_of::<T>();
-        let size = capacity.saturating_mul(elem_size).max(1);
-        let align = T::ALIGN_BYTES.max(elem_size);
-        core::alloc::Layout::from_size_align(size, align).expect("AlignedVec: invalid layout")
+        let size = capacity.saturating_mul(core::mem::size_of::<T>()).max(1);
+        core::alloc::Layout::from_size_align(size, Self::ALLOCATION_ALIGNMENT)
+            .expect("AlignedVec: invalid layout")
     }
 }
