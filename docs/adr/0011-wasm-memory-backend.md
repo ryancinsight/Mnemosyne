@@ -16,7 +16,8 @@ OS mapping, protection, reset, or decommit operation.
 
 ## Decision
 
-Select a dedicated `WasmBackend` for `target_arch = "wasm32"`. It allocates
+Select a dedicated wasm leaf, whose backend is named `DefaultBackend`, for
+`target_arch = "wasm32"`. It allocates
 and deallocates page-aligned blocks through `alloc::alloc` and reports the
 unsupported page operations through the `MemoryBackend` capability constants.
 Derive the segment key mask from `usize::MAX` so the same repeated bit pattern
@@ -35,6 +36,13 @@ The allocator's environment-option reader now excludes host `getenv` FFI on
 explicit `configure` API for runtime settings. This keeps the complete
 allocator path linkable for `wasm32-unknown-unknown` without weakening native
 environment-backed tuning.
+
+### Revision 2026-12-04
+
+The wasm leaf names its backend `DefaultBackend`, as the Unix and Windows leaves
+do, so `backends` re-exports it without an alias. The decision is unchanged;
+the `backends` module and the wasm32 `cargo check` in the Verification section
+show the rename compiles.
 
 ## Alternatives rejected
 
