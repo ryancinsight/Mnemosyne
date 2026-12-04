@@ -73,7 +73,7 @@ jobs:
           while IFS= read -r path; do
             [[ -z "$path" ]] && continue
             case "$path" in
-              crates/*|fuzz/*|Cargo.toml|Cargo.lock|rust-toolchain.toml|deny.toml|scripts/*|.github/workflows/*)
+              crates/*|fuzz/*|verification/loom/*|Cargo.toml|Cargo.lock|rust-toolchain.toml|deny.toml|scripts/*|.github/workflows/*)
                 code=true
                 ;;
             esac
@@ -230,6 +230,8 @@ jobs:
           tool: cargo-deny,cargo-machete
       - name: cargo deny check (advisories bans licenses sources)
         run: cargo deny check advisories bans licenses sources
+      - name: Audit the isolated Loom workspace
+        run: cargo deny --locked --manifest-path verification/loom/Cargo.toml --config deny.toml check advisories bans licenses sources
       - name: cargo machete (unused dependencies)
         run: cargo machete
 
@@ -238,9 +240,7 @@ jobs:
   # happens-before edges Miri does not check: Miri validates aliasing and leaks
   # on the schedule it happens to run.
   #
-  # `cfg(loom)` is set only here. It is deliberately not a cargo feature —
-  # features are additive and could unify loom's instrumented atomics into an
-  # ordinary build of the shipped allocator; a cfg cannot.
+  # The isolated model package enables instrumented atomics for its own build.
   loom:
     name: Loom (bounded-exhaustive interleavings)
     needs: changes
@@ -263,36 +263,9 @@ jobs:
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
-      # Release profile: loom explores a large state space and a debug build
-      # makes that needlessly slow. The models assert behaviour, not timing, so
-      # the profile does not affect what they prove.
-      - name: Loom models — free-list head protocol
-        env:
-          RUSTFLAGS: "--cfg loom"
-        run: >-
-          cargo test --locked -p mnemosyne-memory-core
-          --test loom_atomic_free_list --release
-
-      # The ownership pair, added under MN-433. Both edge models fail if the
-      # publishing store is weakened to Relaxed, so they test the
-      # Release/Acquire edge rather than merely exercising it.
-      - name: Loom models — segment ownership protocol
-        env:
-          RUSTFLAGS: "--cfg loom"
-        run: >-
-          cargo test --locked -p mnemosyne-memory-core
-          --test loom_segment_ownership --release
-
-      # The pool stack's pop protocol. One model is `#[ignore]`d: it reproduces
-      # the MN-455 data race between a popper clearing a node's link and another
-      # popper still reading it, and stays runnable so the fix can be checked
-      # against it.
-      - name: Loom models — pool stack pop protocol
-        env:
-          RUSTFLAGS: "--cfg loom"
-        run: >-
-          cargo test --locked -p mnemosyne-arena
-          --test loom_tagged_stack --release
+      # Release builds explore the interleavings faster.
+      - name: Run free-list, segment ownership, and tagged-stack models
+        run: cargo test --locked --manifest-path verification/loom/Cargo.toml --release
 
   # Miri has repeatedly been the tool that found real defects here — the
   # 2026-07-13 page-metadata aliasing violation and the AlignedVec::into_vec

@@ -16,12 +16,9 @@
 //! Run with:
 //!
 //! ```text
-//! RUSTFLAGS="--cfg loom" cargo test -p mnemosyne-memory-core --test loom_segment_ownership --release
+//! cargo test --locked --manifest-path verification/loom/Cargo.toml --release --test loom_segment_ownership
 //! ```
 //!
-//! The whole file is `cfg(loom)`-gated: without that flag the shim yields real
-//! atomics and `loom::model` does not exist.
-#![cfg(loom)]
 
 use loom::sync::Arc;
 use mnemosyne_core::types::{SegmentOwner, SegmentOwnership};

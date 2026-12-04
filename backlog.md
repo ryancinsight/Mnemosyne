@@ -1,12 +1,90 @@
 # Backlog
 
+[Atlas v1 dependency backlog and release checklist](docs/atlas-v1-handoffs.md)
+
 <a id="mnemosyne-stable-qualification"></a>
 ## MNEMOSYNE-STABLE-QUALIFICATION — mnemosyne stable-release qualification [patch] — todo
-- priority: verification; milestone: M-core-allocation; basis: `2326baa3ff15`.
-- Outcome: Resolve the allocator rescue queue against the current released source. Follow the [release scope](docs/adr/0014-release-scope-1-0.md) and [milestone exits](backlog/milestones.md). Planning targets for `mnemosyne-memory` are 0.11.0, then 0.12.0, then 1.0.0. Verification alone can advance the current version.
-- Acceptance, in order: (1) MN-RESCUE-QUEUE resolved. (2) For 0.11.0, allocation layout, alignment and reclamation are verified across `mnemosyne-local`, `mnemosyne-arena` and the facade under contention, with the owned safety and performance gates run on real allocations and on a downstream Moirai workload.
-- (3) For 0.12.0, M-policies-backends is closed with the facade API review and the support status of the independently versioned packages and the registry-only memory consumer recorded; policy and backend selection run under the same allocation pattern, peak live bytes and reclamation are compared, and unsupported host features are reported as explicit capability outcomes.
-- (4) For 1.0.0 (release authority): the supported surface is frozen at beta, the applicable exits are repeated on the exact release candidate, and reviewed exact-revision evidence is attached for this member's qualification criteria in Atlas (`docs/parity/repositories.json`).
+
+- Priority: correctness and verification. Milestones: [M-core-allocation, M-policies-backends and M-1.0](backlog/milestones.md), per [ADR 0014](docs/adr/0014-release-scope-1-0.md).
+- Review basis: [default `b7efed9`](https://github.com/ryancinsight/Mnemosyne/tree/b7efed9ccb1d0046354fbe688c9cccf85f592ca2). The registry baseline for Memory 0.10.2 and Arena 0.7.2 is [published source `b81d685`](https://github.com/ryancinsight/Mnemosyne/releases/tag/crate-mnemosyne-memory-v0.10.2). The [Atlas handoff](docs/atlas-v1-handoffs.md) records the separate audited pin `789168ac`. Use all three references when comparing candidate source, published packages and Atlas integration.
+- Next slice: qualify the 0.10.2/0.7.2 archives, compare each remaining rescue hunk against default and the affected released package, and pick the first reproduced caller defect. Record its intended package and version before implementation. Coordinate the ownership of overlapping hunks with [#287](https://github.com/ryancinsight/Mnemosyne/pull/287), [#288](https://github.com/ryancinsight/Mnemosyne/pull/288) and [#291](https://github.com/ryancinsight/Mnemosyne/pull/291). Carry the [release checklist](checklist.md#stable-release-checklist) and links forward if #288 moves that file to the board.
+
+### Repository sprint backlog
+
+Sprint versions are `mnemosyne-memory` targets. Components have their own version
+sequences below. A patch sprint can qualify an existing artifact or ship a
+compatible correction. Reserve a new patch only for a releasable change, including
+a dependency-floor fix needed by fresh consumers. Move a breaking 0.x change
+to the affected package's next minor, with an API diff and migration note. When
+a candidate is dropped, retarget any dependent version floor to a real artifact
+and record the next unused patch on that line. Finish each sprint with its
+[checklist evidence](checklist.md#stable-release-checklist).
+Close known correctness defects before the milestone they affect. Patch slots
+after a milestone carry follow-on hardening or defects discovered after it closes.
+
+| Sprint | Work in dependency order | Exit |
+| --- | --- | --- |
+| **0.10.2** [baseline] | Recover the Memory and Arena publication receipts, check the normalized package graph and rerun the exact-version Eunomia scratch consumer. Classify [MNEM-PROVIDER-PUBLISH-1](#mnem-provider-publish-1) against the actual archives. | Published source SHA, checksum, non-yanked status, archive API baseline and fresh graph are recorded. Open work is assigned to the package that owns the defect. |
+| **0.10.3** [patch, if needed] | Classify [MN-RESCUE-QUEUE](#MN-RESCUE-QUEUE), [MN-RESCUE-REFS](#MN-RESCUE-REFS) and [MN-RESCUE-PRS](#MN-RESCUE-PRS) hunk by hunk. Take reproduced, compatible layout, provenance or reclamation fixes first. Resolve the Loom test-graph and benchmark naming changes through #291 if accepted. | Each hunk has a regression, landed-source receipt or retirement rationale. A compatible fix passes the focused native and applicable safety tests and preserves the public API. |
+| **0.11.0** [minor] | Close **M-core-allocation**. Specify valid layout, zero-size handling by API, allocation failure, alignment, ownership and realloc rollback across core, arena, local, explicit/branded heap and the facade. Plan a compatible allocator cohort across decay and the C shim so pool owners resolve together. Resolve [MN-LOCAL-MIRI-TREE](#MN-LOCAL-MIRI-TREE) and [MN-PROF-MIRI-FRAMES](#MN-PROF-MIRI-FRAMES) on the real facade and classify [MN-LOCAL-MIRI-UB](#MN-LOCAL-MIRI-UB) against current tooling. | Small/large/huge and over-aligned paths, remote frees and thread exit pass conservation and failure-oracle checks. The real Moirai task workload returns allocations to baseline after drain. |
+| **0.11.1** [patch] | Harden scratch growth/reset/release, queued frees, decay and telemetry. Finish [MN-SCRATCH-TEST-STRENGTH](#MN-SCRATCH-TEST-STRENGTH), the [Apollo scratch item](checklist.md#mn-scratch-release-2026-09-03-owner-unclaimed) and profiler accounting across TLS teardown. | Scratch warm reuse allocates zero additional bytes, explicit reclamation meets the documented provision, and before/after ownership and profiler accounting agree. |
+| **0.11.2** [patch] | Stabilize the 0.11 consumer closure. Qualify one resolved or public type identity per scenario, including registry-normalized Themis/Melinoe and the Eunomia 0.10/0.11/0.12 boundary. Verify build helpers and the build-util release route, plus C-shim dependency fixes where needed. | Fresh registry facade and direct-component consumers pass. Replay Apollo, Coeus, Moirai, Kwavers and RITK paths on the locked closure. Route any public type break to the component minor sprint. |
+| **0.12.0** [minor] | Close **M-policies-backends**. Review policy, backend, TLS, guard, placement, profiling, decay and C ABI contracts. Assign an owner and support level per platform/feature. Approve migration for any API break, including a possible build-util TLS helper change. | A common allocation trace checks alignment, failure, reclamation and peak live bytes under each supported policy/backend. Publish a capability matrix and the proposed per-crate stable surface. |
+| **0.12.1** [patch] | Correct native guard-page geometry, placement/fallback, profiling/decay accounting and hardening behavior if qualification finds regressions. Resolve [MN-CI-WASM-CHECK](#MN-CI-WASM-CHECK) and record a real wasm link probe. | Native Linux, Windows and macOS evidence covers the declared support matrix and real page sizes. WASM compile/link evidence is labeled separately from runtime evidence. Device claims have real runs or an explicit unsupported/preview disposition. |
+| **0.12.2** [patch] | Rehearse release packaging, TLS helper and C ABI consumers. Finish quiet-host performance and retained-memory comparisons. Qualify direct Atlas package consumers and the facade's full optional/default dependency closure. | Packaged consumers resolve cleanly, C callers validate ABI behavior, toolchains match declarations, and selected Criterion rows pass with complete, repeatable data. |
+| **1.0.0-beta.1** [major prerelease] | Freeze supported Rust API, C ABI where retained, features, MSRV, tier matrix, unsafe contracts, ownership/rollback behavior and migration notes. Confirm independent release or pre-1.0 disposition for each publishable component. | API/ABI inventory, exception owners and compatibility decisions are reviewed. Prerelease packages use an explicit prerelease dependency graph where needed. |
+| **1.0.0-rc.1** [major prerelease] | Rehearse the provider-first publish graph and rerun native, applicable safety, benchmark and Atlas consumer exits against exact candidate artifacts on a clean checkout. Increment RC on a code or contract change. | Unskipped required gates, independent review and all applicable Atlas evidence are attached to the candidate. Review any version-only tree delta required for stable packaging. |
+| **1.0.0** [major] | Close **M-1.0** under ADR 0014, publish approved components upstream first and then Memory, and verify receipts in fresh consumers. Offer the release artifacts and lock evidence to Atlas consumers before their pin updates. | Stable registry archives, source tags, resolved feature graphs, installation, execution and release notes agree. |
+| **1.0.1** [maintenance, conditional] | Triage stable installation, allocation and ABI regressions with the exact 1.0.0 artifact. Release a compatible patch only for a confirmed change. | The original regression and an unchanged 1.0.0 consumer pass on the patched graph. Follow-on breaking work needs a major version. |
+
+### Per-crate version targets
+
+The versions below are candidates tied to the sprint scopes above, in release
+order where packages share a sprint. Publish each changed package only after its
+declared dependency path is available. The proposed 1.0.0 dispositions require
+review at beta, including packages used as implementation dependencies. A
+pre-1.0 exception must name the owner, compatibility commitment and next exit.
+
+| Package | Reviewed version | Planned patch and minor candidates | Proposed 1.0 disposition and owner scope |
+| --- | --- | --- | --- |
+| `mnemosyne-memory-core` | 0.3.0 | 0.3.1 in 0.10.3 → 0.4.0 in 0.12.0 | 1.0.0 candidate for layout, size classes, unsafe primitives and sealed policy contracts. Inventory public representation commitments. |
+| `mnemosyne-build-util` | 0.2.1 | 0.2.2 in 0.11.2 → 0.3.0 in 0.12.0 if the ADR approves a breaking API → 0.3.1 in 0.12.2 | 1.0.0 candidate for the build-script directive contract. Exercise stable and nightly callers of the TLS probe and keep a compatibility entry point where viable. |
+| `mnemosyne-backend` | 0.6.0 | 0.6.1 in 0.10.3 → 0.7.0 in 0.12.0 → 0.7.1 in 0.12.1 | 1.0.0 candidate for host mapping, alignment, reset, guard and capability reporting. Verify CUDA support independently on hardware before declaring it stable. |
+| `mnemosyne-prof` | 0.2.1 | 0.2.2 in 0.11.0 → 0.2.3 in 0.11.1 → 0.3.0 in 0.12.0 → 0.3.1 in 0.12.1 | 1.0.0 candidate for sampled allocation/leak reporting, recursion and TLS teardown. Establish bounded overhead and frame provenance. |
+| `mnemosyne-hardened` | 0.2.1 | 0.2.2 in 0.11.2 → 0.3.0 in 0.12.0 → 0.3.1 in 0.12.1 | 1.0.0 candidate for the published policy surface. Compare its guarantees and type identities with the core/facade policies before freezing its API. |
+| `mnemosyne-arena` | 0.7.2 | 0.7.3 in 0.10.3 → 0.8.0 in 0.11.0 → 0.8.1 in 0.11.1 → 0.8.2 in 0.11.2 → 0.9.0 in 0.12.0 → 0.9.1 in 0.12.1 | 1.0.0 candidate for segment ownership, orphan/huge pools, scratch capacity and typed buffer behavior, including direct Atlas consumers. |
+| `mnemosyne-decay` | 0.3.3 | 0.4.0 in 0.11.0 → 0.4.1 in 0.11.1 → 0.5.0 in 0.12.0 → 0.5.1 in 0.12.1 | 1.0.0 candidate for reset/decommit timing, accounting and eventual reclaim, including outstanding-memory safety. |
+| `mnemosyne-local` | 0.7.0 | 0.7.1 in 0.10.3 → 0.8.0 in 0.11.0 → 0.8.1 in 0.11.1 → 0.8.2 in 0.11.2 → 0.9.0 in 0.12.0 → 0.9.1 in 0.12.1 | 1.0.0 candidate for TLS lifecycle, local and remote free, reentrancy and handoff under contention. |
+| `mnemosyne-heap` | 0.7.0 | 0.7.1 in 0.10.3 → 0.8.0 in 0.11.0 → 0.8.1 in 0.11.1 → 0.9.0 in 0.12.0 → 0.9.1 in 0.12.2 | 1.0.0 candidate for explicit, branded and tiered heap ownership, orphan/drop cleanup and realloc rollback. |
+| `mnemosyne-c-shim` | 0.3.3 | 0.4.0 in 0.11.0 → 0.4.1 in 0.11.2 → 0.5.0 in 0.12.0 → 0.5.1 in 0.12.2 | 1.0.0 candidate for documented C symbols, layout/errno semantics and supported interposition modes. Gate per C runtime and platform. |
+| `mnemosyne-memory` (Rust `mnemosyne`) | 0.10.2 | 0.10.3 → 0.11.0 → 0.11.1 → 0.11.2 → 0.12.0 → 0.12.1 → 0.12.2 | Required 1.0.0 facade. Own global allocation, warmup, options, public re-exports and the installed consumer contract. |
+| `mnemosyne-benchmarks` | 0.2.0 | 0.10.3 row collection → 0.11.1 allocator/scratch baselines → 0.12.2 release comparisons | Private harness on the repository train. Own selected row completeness, repeatability, comparator linkage and memory reports. |
+| `mnemosyne-fuzz` | 0.0.0 | 0.11.0 allocation/layout corpus → 0.12.2 C ABI and regression replay | Private workspace on the repository train. Own frozen corpus, exact lockfile and repeatable campaign results. |
+| Loom models (in core/arena on reviewed main) | Embedded | 0.10.3 review [#291](https://github.com/ryancinsight/Mnemosyne/pull/291) → 0.11.0 run model exits | Private verification. If #291 lands, track `mnemosyne-loom-models` at 0.0.0 with its independent lock and preserved coverage. |
+
+Keep the feature-aware normal/build graph topological. Start with core and
+build-util, then backend/prof/hardened, arena, decay, local, and heap/C shim.
+Memory follows its required closure, including the optional heap edge activated
+by default. The other packages can release as their own providers become
+available. Move an ownership or type-identity change as a cohort when older
+compatible requirements would otherwise combine distinct allocator state or
+public types. Test the prior supported consumer graph and the candidate graph.
+Verify the actual graph from normalized archives because published dependencies
+can differ from workspace Git/path resolution. Match the Melinoe
+brand and Themis topology types across any public seam. Keep RITK's wasm
+link test and native device evidence scoped to the support matrix.
+
+**Release blockers.** Known allocator correctness defects and unexplained required
+safety failures block promotion. Track the upstream Stacked Borrows limit in
+[MN-LOCAL-MIRI-UB](#MN-LOCAL-MIRI-UB) and distinguish any proved tooling limit
+from allocator behavior through reviewed, independently applicable coverage.
+Keep packed pool state and asynchronous branded device work in their existing
+blocked items until the corresponding hardware or provider seam exists. Resolve
+any interaction between their missing evidence and the declared Atlas exit
+before freezing scope. Classify a quiet-host benchmark failure before changing
+thresholds or publishing. The [explicit release SemVer allowlist](.github/workflows/rust-release.yml)
+omits `mnemosyne-build-util` at the review basis. Prove its SemVer and publishing
+route before its first candidate bump in 0.11.2 and repeat the check in 0.12.2.
 
 ## Ready
 
@@ -78,7 +156,7 @@
 <a id="MN-LOOM-STACK-MODEL"></a>
 - [ ] [verification] **MN-LOOM-STACK-MODEL — state in the loom model's doc that it over-approximates the locked stack.**
   priority: verification; milestone: M-core-allocation; status: todo; needs: none; scope:
-  `crates/mnemosyne-arena/tests/loom_tagged_stack.rs`, `crates/mnemosyne-arena/src/segment/pool/tagged_stack/tests.rs`.
+  `verification/loom/tests/loom_tagged_stack.rs`, `crates/mnemosyne-arena/src/segment/pool/tagged_stack/tests.rs`.
   **Outcome:** the module doc says what the model is. Every shipped mutator holds `mutation_lock`
   (`tagged_stack.rs:144,162,178,233`), so no two overlap; the model's `pop` and both tests
   (`a_popped_node_carries_the_link_its_pusher_published`, `concurrent_pops_never_hand_out_the_same_node`) run unlocked
@@ -86,7 +164,7 @@
   The doc calls pop "the lock-free part" (`loom_tagged_stack.rs:10`), which reads as a claim about the shipped stack.
   **Acceptance:** the module doc states that every shipped mutator holds `mutation_lock`, that the model drops the lock on purpose,
   and that a pass therefore covers the locked stack; `len` (`tagged_stack.rs:53`) is named as the one unlocked reader;
-  `RUSTFLAGS="--cfg loom" cargo test -p mnemosyne-arena --test loom_tagged_stack --release` passes; `tagged_stack/tests.rs:178-179` stays true.
+  `cargo test --locked --manifest-path verification/loom/Cargo.toml --release --test loom_tagged_stack` passes; `tagged_stack/tests.rs:178-179` stays true.
   **Next step:** reword the module doc; no model change.
   basis: origin/main 315eab70b0c863abb1c6e1d36bafa1768bdd6783.
 
@@ -130,7 +208,7 @@
   basis: origin/main 9dc65dd0263f00bc8fb7ee7dcfde2d06e51feb78.
 
 <a id="MN-SCRATCH-TEST-STRENGTH"></a>
-### MN-SCRATCH-TEST-STRENGTH — make the scratch release and growth tests fail under the defects they name — todo
+### MN-SCRATCH-TEST-STRENGTH — make the scratch release and growth tests fail under the defects they name — done
   priority: verification; milestone: M-core-allocation; needs: none; scope: `crates/mnemosyne-arena/src/scratch/tests.rs`.
   **Outcome:** each mutant below fails the named test. At the basis `ScratchBank::release` and `reset` (`bank.rs:80,91`) have no test caller (the `.release()`/`.reset()` callers in `tests.rs` are `ScratchPool`s, `:712-814`, `:1156`);
   `tests.rs:1148-1152` asserts `>= 12288`; `tests.rs:713` expects 16_384, which growth from 128 to 16_384 already yields (`grow_geometric`, `storage.rs:216`, doubles only when the request is smaller).
@@ -139,7 +217,7 @@
   M2 `ScratchBank::reset` has an empty body -> new `bank_reset_makes_release_reclaim_every_pool`;
   M3 the bounded path's growth call (`pool/borrow.rs:103`) grows to exactly `n` -> `scratch_pool_bounded_path_release_trims_to_provision`, once `:1148` asserts `slot_capacity(0) == 16384` (from 8192, `max(12288, 2*8192)`);
   M4 `ScratchPool::release` skips `shrink_to(provision)` (`pool/manage.rs:48`) and reports live capacities -> `pool_release_reclaims_above_provision`, once its sizes are `[128, 10_000, 16_384]` (capacity 20_000 against provision 16_384; a release returning `[0; MAX_POOL_SLOTS]` is already killed by `tests.rs:713`, `:734-735`). Each kill is recorded in the closing PR.
-  **Next step:** add the two bank tests and change the two assertions.
+  **Result:** added the two bank checks and tightened geometric growth and reclaimed capacity assertions. All four isolated mutants fail their intended tests. The raw growth regression also fails on the prior main implementation and passes with shared capacity-only growth.
   basis: origin/main 9dc65dd0263f00bc8fb7ee7dcfde2d06e51feb78.
 
 <a id="MN-PROCESS-TAG-CITES"></a>

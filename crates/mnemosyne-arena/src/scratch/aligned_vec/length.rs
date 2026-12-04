@@ -37,9 +37,7 @@ impl<T: ScratchElement> AlignedVec<T> {
         if min_len <= self.len {
             return;
         }
-        if min_len > self.capacity {
-            self.grow_geometric(min_len);
-        }
+        self.reserve_capacity(min_len);
         // SAFETY: capacity >= min_len after grow; `[self.len, min_len)` is
         // inside the allocation; all-zero is valid for every `ScratchElement`.
         unsafe { self.extend_with_zeros(min_len) };

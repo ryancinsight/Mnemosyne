@@ -32,7 +32,7 @@ nightly_tls = ["mnemosyne/nightly_tls"]
 mimalloc = { version = "0.1", features = ["extended"] }
 rpmalloc = "0.2.2"
 snmalloc-rs = { version = "0.7.5", features = ["win8compat"], optional = true }
-criterion = { version = "0.5", features = ["html_reports"] }
+criterion = { version = "0.5", default-features = false, features = ["cargo_bench_support", "html_reports", "rayon"] }
 serde_json = "1"
 mnemosyne = { package = "mnemosyne-memory", path = "../mnemosyne", version = "0.10.0", default-features = false }
 mnemosyne-arena = { path = "../mnemosyne-arena", version = "0.7.0" }

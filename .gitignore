@@ -1,4 +1,5 @@
 /target/
+/verification/loom/target/
 
 # Rust build metadata
 **/*.rs.bk

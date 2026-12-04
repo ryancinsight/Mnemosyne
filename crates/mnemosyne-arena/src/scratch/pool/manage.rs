@@ -23,9 +23,9 @@ impl<T: ScratchElement> ScratchPool<T> {
     /// set needs [`reset`](Self::reset).
     ///
     /// Returns the per-slot capacities after reclamation. A slot that is
-    /// currently borrowed reports its provision instead: its live capacity is
-    /// not observable without deriving a reference under an existing exclusive
-    /// borrow, the same aliasing [`capacity`](Self::capacity) exists to avoid.
+    /// currently borrowed reports its provision because this call skips
+    /// reclamation for that slot. [`slot_capacity`](Self::slot_capacity) can
+    /// report the live capacity during the borrow.
     pub fn release(&self) -> [usize; MAX_POOL_SLOTS] {
         let mut capacities = [0usize; MAX_POOL_SLOTS];
         for (idx, slot) in self.slots.iter().enumerate() {
@@ -38,13 +38,7 @@ impl<T: ScratchElement> ScratchPool<T> {
             // slot's nesting level is not on the stack, so no borrow of the
             // slot can be live.
             let vec = unsafe { &mut *slot.get() };
-            if provision == 0 {
-                if vec.capacity() != 0 {
-                    // Drop returns the allocation, then the sentinel lands.
-                    *vec = AlignedVec::dangling();
-                    self.slot_capacities[idx].set(0);
-                }
-            } else if vec.capacity() > provision {
+            if vec.capacity() > provision {
                 vec.shrink_to(provision);
                 // No `clear`: reuse is explicitly not re-zeroed (see
                 // `with_scratch`), and zeroing here would put an O(n)

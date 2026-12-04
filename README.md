@@ -335,6 +335,9 @@ cargo run -p mnemosyne-benchmarks --bin benchmark_summary --release -- --enforce
 
 The `Threaded small allocation cycles` group preserves the historical four-worker measurement with one bounded-channel command per Criterion sample. The `Threaded medium allocation cycles` group repeats that topology with 1024-byte allocations. The `Threaded saturated small allocation cycles` group uses the same workers with a larger per-command allocation count, reducing benchmark coordination overhead relative to allocator work.
 Only the saturated threaded row is included in the selected threshold baseline; the small and medium threaded rows remain visible in comparison tables as continuity and size-class disparity signals.
+Install Gnuplot to generate Criterion HTML charts. Timing JSON and the benchmark
+summary work without it.
+
 The source-controlled baseline is `benchmarks/allocator_baseline_excerpt.csv`; it changes only when `benchmark_summary` is run with `--refresh-baseline`. Current-run generated outputs live under `target/criterion/` (`benchmark_summary.csv`, `allocator_current_excerpt.csv`, `benchmark_baseline_comparison.csv`, `benchmark_variance.csv`, and `benchmark_metadata.json`) and are refreshed by normal summary runs. Threshold enforcement fails if any selected baseline row is missing from the current Criterion data. Threaded and cross-thread variance rows use the scheduler-aware `0.25` relative-width threshold; scalar latency rows use `0.15`.
 
 `branded_access` measures the Melinoe `ThreadLocalToken` and `SyncRegionToken` read paths with allocation and reclamation outside the timed region. Its host-preparation line records the affinity and power-throttling state used for the paired measurement.

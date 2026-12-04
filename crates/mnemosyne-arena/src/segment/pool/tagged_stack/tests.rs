@@ -176,7 +176,7 @@ fn take_all_detaches_chain_and_count() {
 /// seeds at 100 pairs and at 250, but on 1 of 12 at 5 pairs, so 250 sits 2.5x
 /// above the point where detection saturates. Four workers stay: two detect
 /// it on 9 of 12 seeds at 250. Exhaustive interleavings are
-/// `tests/loom_tagged_stack.rs`'s job, not this test's.
+/// `verification/loom/tests/loom_tagged_stack.rs`'s job, not this test's.
 const STRESS_PAIRS_PER_WORKER: usize = if cfg!(miri) { 250 } else { 20_000 };
 
 #[test]
