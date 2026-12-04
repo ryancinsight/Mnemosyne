@@ -98,8 +98,7 @@ route before its first candidate bump in 0.11.2 and repeat the check in 0.12.2.
   **Next step:** one slice per PR, at most 400 changed lines; move main's files, never copy #190's older bodies.
   Unported: build-util tests split
   with `emit_nightly_tls_cfg()` -> `nightly_tls_directives() -> Vec<&'static str>` and its three `build.rs` callers (public
-  break of published `mnemosyne-build-util` 0.2.1: [major] ADR first); `warm_current_thread` into `allocator.rs` with
-  reshaped `pub use`; `#![deny(missing_docs)]` on `mnemosyne-benchmarks`; `DefaultBackend` leaf renames and README text (classify by cargo-semver-checks; the leaf modules are private, so no public path changes); delete `checklist.md` after folding its open entries (MN-SCRATCH-RELEASE-2026-09-03 :62-68, the Apollo retention and warm-pass boxes; MN-436 :70-81; packed tagged pool :83-88) into item blocks.
+  break of published `mnemosyne-build-util` 0.2.1: [major] ADR first); `#![deny(missing_docs)]` on `mnemosyne-benchmarks`; `DefaultBackend` leaf renames and README text (classify by cargo-semver-checks; the leaf modules are private, so no public path changes); delete `checklist.md` after folding its open entries (MN-SCRATCH-RELEASE-2026-09-03 :62-68, the Apollo retention and warm-pass boxes; MN-436 :70-81; packed tagged pool :83-88) into item blocks.
   Obsolete, reject with this reason: #190's rustfmt-only hunks, already on main or in files main removed or rewrote (`tls/os_helpers.rs`, `tls/native.rs`).
   basis: origin/main d9ddf96d.
 
@@ -228,14 +227,24 @@ route before its first candidate bump in 0.11.2 and repeat the check in 0.12.2.
   **Next step:** add the job gated on `code=true`; `cargo check` proves compilation, not link-safety (no host `getenv` import), which needs a linked artifact and is outside this item.
   basis: origin/main 9dc65dd0263f00bc8fb7ee7dcfde2d06e51feb78.
 
+<a id="MN-WARM-THREAD-TEST"></a>
+### MN-WARM-THREAD-TEST — assert the one allocation and one free `warm_current_thread` records — todo
+  priority: verification; milestone: M-core-allocation; needs: none; scope: `crates/mnemosyne/src/allocator.rs`, `crates/mnemosyne/tests/`.
+  **Outcome:** a test fails under each mutant below. `tests/counting_allocator.rs` calls `warm_current_thread` only to move initialization out of its window; with the `CountingAllocator` wrapping `Mnemosyne`, the call's own allocation bypasses the wrapper, so no assertion depends on it. The function performs one `Mnemosyne.alloc` and, for a non-null pointer, one `Mnemosyne.dealloc`; both land in the per-class counters, whose live estimate is allocations minus deallocations (`crates/mnemosyne-local/src/bin_stats/api.rs:39`, `total_live_bytes` at `:74-79`).
+  **Acceptance:** `cargo nextest run -p mnemosyne-memory` passes unmutated and fails for each mutant, applied alone to `warm_current_thread`: M1 the `Mnemosyne.alloc(layout)` call replaced by a null pointer, M2 the `Mnemosyne.dealloc(ptr, layout)` call removed; the killing test is named in the closing PR. At present both mutants pass all 44 tests.
+  **Next step:** on a fresh thread, `flush_tls_stats`, read `total_alloc_count` and `total_live_bytes`, call `warm_current_thread`, flush, and assert the allocation count rose and the live bytes did not: M1 leaves the allocation count unchanged (derived from `api.rs:39`; unrun), M2 raises the live bytes by one 8-byte-class block. The counters are process-wide statics, so the test needs its own test binary or serialization against other allocating tests. Whether the call warms anything is not claimed; do not weaken the existing window tests.
+  basis: origin/main c0b9b181dcbb6442b77797c1e12e6477640193ec.
+
 <a id="MN-MODULE-ROOT-BODIES"></a>
 ### MN-MODULE-ROOT-BODIES — move the bodies of three module roots into leaf modules — todo
   priority: tightening; milestone: M-core-allocation; needs: none; scope: `crates/mnemosyne-arena/src/segment/pool.rs`, `crates/mnemosyne-backend/src/backends/cuda.rs`, `crates/mnemosyne-core/src/types/page.rs` and the leaves beside them.
   **Outcome:** each of the three module roots is a manifest (module tree, curated re-exports, docs), not an implementation. Each held its body as `mod.rs` before the flat-module rename and was counted as implementation-bearing; it is still a module root with a child directory, but the scan keys on `mod.rs` and no longer counts it (`gap_audit.md`, implementation-bearing row).
-  **Acceptance:** `manifest_body_lines` of `scripts/atlas-conformance.py` (Atlas) returns at most 20 for each file (53, 63 and 104 now), run from the Atlas root:
-  `python -I -c "import sys;sys.path.insert(0,'scripts');import importlib.util as u;s=u.spec_from_file_location('c','scripts/atlas-conformance.py');m=u.module_from_spec(s);sys.modules['c']=m;s.loader.exec_module(m);[print(f,m.manifest_body_lines(open(f,encoding='utf-8').read())) for f in sys.argv[1:]]" <the three paths>`;
+  **Acceptance:** `manifest_body_lines` of `scripts/atlas-conformance.py` (Atlas) returns at most 20 for each file (53, 63 and 104 now), run from the Atlas root, where this checkout is `repos/mnemosyne`:
+  `python -I -c "import sys;sys.path.insert(0,'scripts');import importlib.util as u;s=u.spec_from_file_location('c','scripts/atlas-conformance.py');m=u.module_from_spec(s);sys.modules['c']=m;s.loader.exec_module(m);[print(f,m.manifest_body_lines(open(f,encoding='utf-8').read())) for f in sys.argv[1:]]" repos/mnemosyne/crates/mnemosyne-arena/src/segment/pool.rs repos/mnemosyne/crates/mnemosyne-backend/src/backends/cuda.rs repos/mnemosyne/crates/mnemosyne-core/src/types/page.rs`;
+  `git grep -nE 'include!|#\[path|^[a-z_]+!(\(|\[|\{)' -- <the three paths relative to this repository>` prints nothing (seven `impl_has_segment_pool!` lines of `pool.rs` today), so a body cannot hide behind `include!`, a `#[path]` module or a line-leading, lowercase-and-underscore macro call; the pattern misses path-qualified (`crate::m!(`), indented and digit-named calls, and prints nothing when a path is missing, so run it at a checkout of the judged revision and confirm the three files exist;
   `cargo nextest list -p mnemosyne-memory-core -p mnemosyne-arena -p mnemosyne-backend` names the same tests before and after; no `pub` item changes path (`cargo semver-checks` clean).
-  **Next step:** one leaf per operation family: `pool.rs` the `BackendPools` type and the `HasSegmentPool` impls, `cuda.rs` the `CudaAllocOps` trait and the two tier macros, `page.rs` the `Page` constructors and `impl` blocks beside `init`, `occupancy` and `reclaim`; one PR each, at most 400 changed lines.
+  **Next step:** one leaf per operation family: `pool.rs` the `BackendPools` type and the `HasSegmentPool` impls, `cuda.rs` the `CudaAllocOps` trait and the `impl_device_tier_backend` and `impl_cuda_memory_backend` macros, `page.rs` the `Page` constructors and `impl` blocks beside `init`, `occupancy` and `reclaim`; one PR each, at most 400 changed lines.
+  basis: origin/main 656a6c105ef49beaa962d06f379cf1014ae438eb.
 
 ## Blocked
 

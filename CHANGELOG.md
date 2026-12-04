@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- Scratch tests: `ScratchBank::release`/`reset` gain direct tests and the growth
+  and reclaimed-capacity assertions are tightened, so each of the four named
+  mutants fails its test (closes MN-SCRATCH-TEST-STRENGTH).
+
 ## Arena 0.7.2 and Memory 0.10.2
 
 ### Changed
