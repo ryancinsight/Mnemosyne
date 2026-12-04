@@ -342,7 +342,7 @@ dependencies = [
 [[package]]
 name = "melinoe"
 version = "0.10.2"
-source = "git+https://github.com/ryancinsight/melinoe.git#002c7b841440120e21c447cc3435b200aa21a0ac"
+source = "git+https://github.com/ryancinsight/melinoe.git#aa54fb9d198581b84a0b778c7447a0f44de7ccde"
 
 [[package]]
 name = "memchr"
@@ -729,8 +729,8 @@ dependencies = [
 
 [[package]]
 name = "themis-topology"
-version = "0.11.5"
-source = "git+https://github.com/ryancinsight/themis#ec424230050b25ae8150de200c169c28f14363d2"
+version = "0.11.6"
+source = "git+https://github.com/ryancinsight/themis#53e5245927a8385708f1796d4a2e46fd3bdcbe00"
 dependencies = [
  "libc",
  "melinoe",
