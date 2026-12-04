@@ -98,7 +98,7 @@ route before its first candidate bump in 0.11.2 and repeat the check in 0.12.2.
   **Next step:** one slice per PR, at most 400 changed lines; move main's files, never copy #190's older bodies.
   Unported: build-util tests split
   with `emit_nightly_tls_cfg()` -> `nightly_tls_directives() -> Vec<&'static str>` and its three `build.rs` callers (public
-  break of published `mnemosyne-build-util` 0.2.1: [major] ADR first); `DefaultBackend` leaf renames and README text (classify by cargo-semver-checks; the leaf modules are private, so no public path changes); delete `checklist.md` after folding its open entries (the `MN-SCRATCH-RELEASE-2026-09-03` section, the Apollo retention and warm-pass boxes; the `MN-436` section; the `Blocked — packed tagged pool state` section) into item blocks.
+  break of published `mnemosyne-build-util` 0.2.1: [major] ADR first); delete `checklist.md` after folding its open entries (the `MN-SCRATCH-RELEASE-2026-09-03` section, the Apollo retention and warm-pass boxes; the `MN-436` section; the `Blocked — packed tagged pool state` section) into item blocks.
   Obsolete, reject with this reason: #190's rustfmt-only hunks, already on main or in files main removed or rewrote (`tls/os_helpers.rs`, `tls/native.rs`).
   basis: origin/main d9ddf96d.
 

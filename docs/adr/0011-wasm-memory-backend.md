@@ -16,7 +16,8 @@ OS mapping, protection, reset, or decommit operation.
 
 ## Decision
 
-Select a dedicated `WasmBackend` for `target_arch = "wasm32"`. It allocates
+Select a dedicated wasm leaf, whose backend is named `DefaultBackend`, for
+`target_arch = "wasm32"`. It allocates
 and deallocates page-aligned blocks through `alloc::alloc` and reports the
 unsupported page operations through the `MemoryBackend` capability constants.
 Derive the segment key mask from `usize::MAX` so the same repeated bit pattern
@@ -35,6 +36,10 @@ The allocator's environment-option reader now excludes host `getenv` FFI on
 explicit `configure` API for runtime settings. This keeps the complete
 allocator path linkable for `wasm32-unknown-unknown` without weakening native
 environment-backed tuning.
+
+### Revision 2026-12-04
+
+The wasm leaf names its backend `DefaultBackend` like the other leaves so `backends` re-exports it without an alias; the decision is unchanged, and the last paragraph of Verification records the check.
 
 ## Alternatives rejected
 
@@ -56,3 +61,9 @@ are exercised on wasm32. The shared main checkout still carries unrelated peer
 WIP; this branch does not claim to verify those uncommitted edits. The remaining
 browser execution trace belongs to the Moirai browser reactor and Metis
 integration items; this ADR only establishes the portable memory substrate.
+
+The rename of the wasm leaf to `DefaultBackend` was checked with `cargo check`
+and `cargo clippy --all-targets -- -D warnings` of `mnemosyne-backend` for
+`wasm32-unknown-unknown`; both exit 0. They ran overlay-free against the
+committed lock on an export of the tree of the pull request that delivers the
+rename, and its description records the commands and results.

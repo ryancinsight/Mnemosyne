@@ -70,9 +70,13 @@ fn vm_args_valid(ptr: *mut u8, size: usize) -> bool {
 }
 
 /// Windows virtual memory backend using `VirtualAlloc`/`VirtualFree`.
-pub struct WindowsBackend;
+///
+/// Named for its role, not its OS: this module is compiled only under
+/// `target_family = "windows"`, so `DefaultBackend` is the Windows backend
+/// on this target and the `backends` module re-exports it without an alias.
+pub struct DefaultBackend;
 
-impl mnemosyne_core::MemoryBackend for WindowsBackend {
+impl mnemosyne_core::MemoryBackend for DefaultBackend {
     const SUPPORTS_PAGE_RESET: bool = !cfg!(miri);
     const SUPPORTS_MAKE_GUARD: bool = !cfg!(miri);
     const SUPPORTS_DECOMMIT: bool = !cfg!(miri);

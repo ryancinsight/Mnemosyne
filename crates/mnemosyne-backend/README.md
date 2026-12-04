@@ -23,10 +23,11 @@ mnemosyne-backend = "0.6"
   backing while keeping the virtual mapping committed.
 - `recorders` — telemetry counter statics and the `BackendMemoryStats` snapshot,
   reachable publicly through `backend_memory_stats()`.
-- `backends` — `UnixBackend`, `WindowsBackend`, the CUDA backends
-  (`CudaUnifiedBackend`, `CudaDeviceBackend`, tier-keyed `CudaHbmBackend` and
-  `CudaGddrBackend`, `CudaHostPinnedBackend`), and `DefaultBackend`, which
-  selects the OS-conditional backing at compile time.
+- `backends` — the platform `DefaultBackend` (each of the Windows, Unix and
+  wasm leaves names its backend `DefaultBackend` and compiles under its own
+  target gate) and the CUDA backends (`CudaUnifiedBackend`,
+  `CudaDeviceBackend`, tier-keyed `CudaHbmBackend` and `CudaGddrBackend`,
+  `CudaHostPinnedBackend`).
 
 ## Release accounting
 
