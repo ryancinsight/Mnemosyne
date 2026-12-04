@@ -10,6 +10,10 @@ use mnemosyne_core::MemoryBackend;
 /// primitives through the portable target ABI. Allocations therefore use the
 /// process global allocator with the allocator's page alignment contract, and
 /// unsupported page operations report `false` through the trait defaults.
+///
+/// Named for its role, not its target: this module is compiled only under
+/// `target_arch = "wasm32"`, so `DefaultBackend` is the wasm backend on this
+/// target and the `backends` module re-exports it without an alias.
 pub struct DefaultBackend;
 
 impl MemoryBackend for DefaultBackend {
