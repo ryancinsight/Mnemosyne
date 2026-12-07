@@ -116,17 +116,15 @@ impl<'a, T: ScratchElement, const N: usize> IntoIterator for &'a mut AlignedBuf<
 }
 
 impl<T: ScratchElement, const N: usize> core::iter::FromIterator<T> for AlignedBuf<T, N> {
-    /// Collects up to `N` elements; any beyond `N` are silently dropped.
+    /// Collects up to `N` elements, leaving any remaining iterator items unread.
     ///
     /// This mirrors [`from_slice_truncating`][AlignedBuf::from_slice_truncating]:
     /// the buffer's fixed capacity cannot grow.
     #[inline]
     fn from_iter<I: IntoIterator<Item = T>>(iter: I) -> Self {
         let mut buf = Self::new();
-        for item in iter {
-            if !buf.try_push(item) {
-                break;
-            }
+        for item in iter.into_iter().take(N) {
+            buf.push(item);
         }
         buf
     }

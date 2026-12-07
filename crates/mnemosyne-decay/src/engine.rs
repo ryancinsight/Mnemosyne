@@ -39,15 +39,10 @@ fn os_returned_bytes() -> usize {
 /// interval, then calls `decay_step` and adjusts the next interval based on
 /// how many bytes were freed.
 pub(super) fn decay_thread_loop(initial_cadence: usize, worker_generation: usize) {
-    let mut current_interval = initial_cadence as u64;
+    let mut cadence = initial_cadence;
+    let mut current_interval = cadence as u64;
 
     loop {
-        wait_for_decay_interval(current_interval);
-
-        let before = os_returned_bytes();
-        decay_step();
-        let freed = os_returned_bytes().wrapping_sub(before);
-
         let base = PURGE_CADENCE_MS.load(Ordering::Acquire);
         if base == 0 {
             // Shutdown handshake: release the SPAWNED claim, then re-check
@@ -57,17 +52,27 @@ pub(super) fn decay_thread_loop(initial_cadence: usize, worker_generation: usize
                 was_spawned,
                 "decay purger exiting without holding the SPAWNED claim"
             );
-            let cadence = PURGE_CADENCE_MS.load(Ordering::Acquire);
-            if cadence != 0
+            if PURGE_CADENCE_MS.load(Ordering::Acquire) != 0
                 && SPAWNED
                     .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
                     .is_ok()
             {
-                current_interval = cadence as u64;
+                cadence = 0;
                 continue;
             }
             break;
         }
+        if base != cadence {
+            cadence = base;
+            current_interval = base as u64;
+        }
+        if !wait_for_decay_interval(current_interval, cadence) {
+            continue;
+        }
+
+        let before = os_returned_bytes();
+        decay_step();
+        let freed = os_returned_bytes().wrapping_sub(before);
 
         // Adaptive interval update (four-sided clamp within one decade of base).
         let base_u64 = base as u64;

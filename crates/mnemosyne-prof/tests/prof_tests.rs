@@ -1,4 +1,4 @@
-use core::sync::atomic::{AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicPtr, AtomicUsize, Ordering};
 use mnemosyne::{
     StandardPolicy, disable_profiling, dump_profile, enable_profiling, register_alloc_hook,
     register_free_hook,
@@ -255,4 +255,127 @@ fn test_leak_detector_and_dump_leaks() {
     );
 
     let _ = std::fs::remove_file(leak_path);
+}
+
+fn report_path(name: &str) -> std::path::PathBuf {
+    std::env::temp_dir().join(format!("mnemosyne_{name}_{}.txt", std::process::id()))
+}
+
+fn read_leak_count(path: &std::path::Path) -> usize {
+    mnemosyne_prof::dump_leaks(path.to_str().expect("UTF-8 temporary path"))
+        .expect("write leak snapshot")
+}
+
+static NESTED_FREE: AtomicPtr<u8> = AtomicPtr::new(core::ptr::null_mut());
+static NESTED_HOOK_CALLS: AtomicUsize = AtomicUsize::new(0);
+
+unsafe extern "C" fn free_tracked_from_callback(_: *mut core::ffi::c_void, _: usize) {
+    NESTED_HOOK_CALLS.fetch_add(1, Ordering::Relaxed);
+    let ptr = NESTED_FREE.swap(core::ptr::null_mut(), Ordering::Relaxed);
+    if !ptr.is_null() {
+        // SAFETY: The test transferred ownership of this live block to the hook.
+        unsafe { thread_free::<StandardPolicy, Backend>(ptr) };
+    }
+}
+
+#[test]
+fn nested_free_retires_a_tracked_block_without_calling_the_hook_again() {
+    let _lock = TEST_LOCK.lock().expect("profiler test lock");
+    let _reset = ProfilerResetGuard::new();
+    mnemosyne_prof::enable_leak_detector();
+    let path = report_path("nested_free");
+    // SAFETY: These are supported sizes and alignments, with a free below.
+    let (outer, mut nested) =
+        unsafe { (ThreadAllocation::new(32, 16), ThreadAllocation::new(32, 16)) };
+    assert_eq!(read_leak_count(&path), 2);
+    NESTED_FREE.store(
+        core::mem::replace(&mut nested.ptr, core::ptr::null_mut()),
+        Ordering::Relaxed,
+    );
+    NESTED_HOOK_CALLS.store(0, Ordering::Relaxed);
+    register_free_hook(Some(free_tracked_from_callback));
+    // SAFETY: The wrapper owns the outer allocation.
+    unsafe { outer.free_now() };
+    register_free_hook(None);
+    assert_eq!(NESTED_HOOK_CALLS.load(Ordering::Relaxed), 1);
+    assert_eq!(read_leak_count(&path), 0);
+    std::fs::remove_file(path).expect("clean up leak snapshot");
+}
+
+#[test]
+fn empty_dump_replaces_previous_records_and_reports_path_errors() {
+    let _lock = TEST_LOCK.lock().expect("profiler test lock");
+    let _reset = ProfilerResetGuard::new();
+    mnemosyne_prof::enable_leak_detector();
+    let path = report_path("overwritten_leaks");
+    // SAFETY: This is a supported size and alignment, with a free below.
+    let allocation = unsafe { ThreadAllocation::new(32, 16) };
+    assert_eq!(read_leak_count(&path), 1);
+    // SAFETY: The wrapper owns the allocation.
+    unsafe { allocation.free_now() };
+    assert_eq!(read_leak_count(&path), 0);
+    let content = std::fs::read_to_string(&path).expect("read empty snapshot");
+    assert!(!content.contains("Leak of"));
+    let invalid = path.join("child");
+    assert!(mnemosyne_prof::dump_leaks(invalid.to_str().expect("UTF-8 temporary path")).is_err());
+    std::fs::remove_file(path).expect("clean up leak snapshot");
+}
+
+#[test]
+fn interval_changes_replace_a_warm_budget_on_the_allocating_thread() {
+    let _lock = TEST_LOCK.lock().expect("profiler test lock");
+    let _reset = ProfilerResetGuard::new();
+    let path = report_path("new_sampling_epoch");
+    for remote in [false, true] {
+        enable_profiling(1 << 30);
+        std::thread::scope(|scope| {
+            let (warm_send, warm_recv) = std::sync::mpsc::sync_channel(0);
+            let (resume_send, resume_recv) = std::sync::mpsc::sync_channel(0);
+            let path = &path;
+            let worker = scope.spawn(move || {
+                // SAFETY: Both allocations have valid layouts and are freed here.
+                unsafe { ThreadAllocation::new(64, 16).free_now() };
+                warm_send.send(()).expect("signal warm sampling budget");
+                resume_recv.recv().expect("resume after reconfiguration");
+                if !remote {
+                    enable_profiling(1);
+                }
+                let probe = unsafe { ThreadAllocation::new(64, 16) };
+                assert_eq!(read_leak_count(path), 1);
+                unsafe { probe.free_now() };
+            });
+            warm_recv.recv().expect("wait for warm sampling budget");
+            if remote {
+                enable_profiling(1);
+            }
+            resume_send.send(()).expect("release sampling worker");
+            worker.join().expect("sampling worker passed");
+        });
+    }
+    std::fs::remove_file(path).expect("clean up leak snapshot");
+}
+
+#[test]
+fn a_sampled_allocation_does_not_debit_the_replacement_interval() {
+    let _lock = TEST_LOCK.lock().expect("profiler test lock");
+    let _reset = ProfilerResetGuard::new();
+    let path = report_path("fresh_sample_budget");
+    std::thread::scope(|scope| {
+        scope
+            .spawn(|| {
+                // A fresh thread's first draw at this mean is 733,775 bytes.
+                enable_profiling(512 * 1024);
+                let mut a = vec![0_u8; 400_000];
+                let mut b = vec![0_u8; 400_000];
+                let (a_ptr, b_ptr) = (a.as_mut_ptr(), b.as_mut_ptr());
+                mnemosyne_prof::on_alloc(a_ptr, a.len());
+                mnemosyne_prof::on_alloc(b_ptr, b.len());
+                assert_eq!(read_leak_count(&path), 1);
+                mnemosyne_prof::on_free(b_ptr, b.len());
+                mnemosyne_prof::on_free(a_ptr, a.len());
+            })
+            .join()
+            .expect("sampling worker passed");
+    });
+    std::fs::remove_file(path).expect("clean up leak snapshot");
 }

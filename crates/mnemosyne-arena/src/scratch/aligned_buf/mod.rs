@@ -168,6 +168,16 @@ mod tests {
     }
 
     #[test]
+    fn from_iter_leaves_uncollected_items_unread() {
+        let mut input = 0u32..5;
+        let empty: AlignedBuf<u32, 0> = input.by_ref().collect();
+        assert!(empty.is_empty());
+        let first: AlignedBuf<u32, 2> = input.by_ref().collect();
+        assert_eq!(first.as_slice(), &[0, 1]);
+        assert_eq!(input.next(), Some(2));
+    }
+
+    #[test]
     fn const_new_in_static() {
         static BUF: AlignedBuf<u32, 8> = AlignedBuf::new();
         assert!(BUF.is_empty());

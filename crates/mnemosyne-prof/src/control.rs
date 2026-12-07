@@ -14,6 +14,7 @@ pub(crate) static PROFILING_ACTIVE: AtomicBool = AtomicBool::new(false);
 pub(crate) static LEAK_DETECTOR_ACTIVE: AtomicBool = AtomicBool::new(false);
 pub(crate) static PROFILING_OR_HOOKS_ACTIVE: AtomicBool = AtomicBool::new(false);
 pub(crate) static SAMPLE_INTERVAL: AtomicUsize = AtomicUsize::new(512 * 1024); // Default 512 KB
+pub(crate) static SAMPLING_EPOCH: AtomicUsize = AtomicUsize::new(0);
 
 /// Serializes control-plane updates (hook registration, sampler and
 /// leak-detector enable/disable) with the recompute of
@@ -65,7 +66,8 @@ pub fn register_free_hook(hook: Option<unsafe extern "C" fn(*mut core::ffi::c_vo
 /// Enables the built-in Poisson heap sampler.
 pub fn enable_profiling(sample_interval: usize) {
     store_flags_then_update_active(|| {
-        SAMPLE_INTERVAL.store(sample_interval, Ordering::Release);
+        SAMPLE_INTERVAL.store(sample_interval, Ordering::Relaxed);
+        SAMPLING_EPOCH.fetch_add(1, Ordering::Release);
         PROFILING_ACTIVE.store(true, Ordering::Release);
     });
 }
@@ -87,10 +89,12 @@ pub fn reset_profiler_for_testing() {
         LEAK_DETECTOR_ACTIVE.store(false, Ordering::Release);
         ALLOC_HOOK.store(core::ptr::null_mut(), Ordering::Release);
         FREE_HOOK.store(core::ptr::null_mut(), Ordering::Release);
-        SAMPLE_INTERVAL.store(512 * 1024, Ordering::Release);
+        SAMPLE_INTERVAL.store(512 * 1024, Ordering::Relaxed);
+        SAMPLING_EPOCH.fetch_add(1, Ordering::Release);
     });
     // Sampler-internal locks are taken outside `UPDATE_LOCK` to keep the
     // control-plane lock leaf-level (no nested acquisition order to maintain).
+    let _guard = crate::tls::HookGuard::internal();
     sampler::reset_sampler_state();
 }
 

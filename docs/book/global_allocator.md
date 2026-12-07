@@ -76,9 +76,9 @@ between those individual reads.
 | `enable_hugepage_hint` | `true` | Enables the Linux huge-page mapping hint |
 
 Setting a non-zero `purge_cadence_ms` starts the background decay worker when
-one is not already running. The worker is bounded by the same retained-segment
-limit; setting the cadence to zero stops future automatic starts but does not
-retroactively undo a worker that has already been initialized.
+one is not already running. A running worker reschedules its wait on cadence
+changes. Setting the cadence to zero wakes the worker for shutdown. A sweep
+already in progress can finish.
 
 Use [`purge`] when all retained free segments must be released, [`reset`] when
 their virtual ranges should remain reusable while physical backing is dropped,

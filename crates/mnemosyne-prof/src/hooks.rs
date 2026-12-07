@@ -6,7 +6,8 @@ use core::sync::atomic::Ordering;
 use crate::control::{
     ALLOC_HOOK, FREE_HOOK, LEAK_DETECTOR_ACTIVE, PROFILING_ACTIVE, PROFILING_OR_HOOKS_ACTIVE,
 };
-use crate::{enter_hook, exit_hook, sampler, should_skip_alloc_fast_path};
+use crate::sampler;
+use crate::tls::{HookGuard, should_skip_alloc_fast_path};
 
 /// Entry point invoked on every successful memory allocation.
 ///
@@ -19,9 +20,6 @@ pub fn on_alloc(ptr: *mut u8, size: usize) {
     }
 
     let hook_ptr = ALLOC_HOOK.load(Ordering::Relaxed);
-    // The budgeted fast skip is only sound when the allocation needs no leak
-    // tracking: pass the INACTIVE sense of the flag (a prior inversion here
-    // let a stale sampling budget hide allocations from the leak detector).
     let leak_inactive = !LEAK_DETECTOR_ACTIVE.load(Ordering::Relaxed);
     if should_skip_alloc_fast_path(size, hook_ptr.is_null(), leak_inactive) {
         return;
@@ -43,10 +41,9 @@ fn on_alloc_cold(ptr: *mut u8, size: usize) {
         return;
     }
 
-    let in_hook = enter_hook();
-    if in_hook {
+    let Some(guard) = HookGuard::enter(false) else {
         return;
-    }
+    };
 
     if !hook_ptr.is_null() {
         // SAFETY: `hook_ptr` is non-null (just checked) and was published by
@@ -58,14 +55,12 @@ fn on_alloc_cold(ptr: *mut u8, size: usize) {
             unsafe { core::mem::transmute(hook_ptr) };
         // SAFETY: `ptr`/`size` are the just-completed allocation's address and
         // size; the registered hook upholds its own `extern "C"` contract.
-        unsafe { hook(ptr.cast::<core::ffi::c_void>(), size) };
+        guard.user_callback(|| unsafe { hook(ptr.cast::<core::ffi::c_void>(), size) });
     }
 
     if active || leak_active {
         sampler::sample_alloc_inner(ptr, size, leak_active);
     }
-
-    exit_hook();
 }
 
 /// Entry point invoked on every successful memory deallocation.
@@ -106,12 +101,13 @@ fn on_free_cold(ptr: *mut u8, size: usize) {
         return;
     }
 
-    let in_hook = enter_hook();
-    if in_hook {
+    // A user callback runs without profiler locks. Nested frees can evict
+    // existing samples there, while internal allocator reentry stays blocked.
+    let Some(guard) = HookGuard::enter(true) else {
         return;
-    }
+    };
 
-    if !hook_ptr.is_null() {
+    if !guard.is_nested() && !hook_ptr.is_null() {
         // SAFETY: `hook_ptr` is non-null and was published by
         // `register_free_hook` via `cast::hook_slot_pointer` from a real
         // `unsafe extern "C" fn(*mut c_void, usize)`, so transmuting it back to
@@ -120,12 +116,10 @@ fn on_free_cold(ptr: *mut u8, size: usize) {
             unsafe { core::mem::transmute(hook_ptr) };
         // SAFETY: `ptr`/`size` describe the allocation being freed; the
         // registered hook upholds its own `extern "C"` contract.
-        unsafe { hook(ptr.cast::<core::ffi::c_void>(), size) };
+        guard.user_callback(|| unsafe { hook(ptr.cast::<core::ffi::c_void>(), size) });
     }
 
     if samples_resident {
         sampler::sample_free_inner(ptr);
     }
-
-    exit_hook();
 }
