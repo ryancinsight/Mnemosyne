@@ -70,6 +70,16 @@ impl<T: ScratchElement> AlignedVec<T> {
         buffer
     }
 
+    /// Creates a buffer of `len` elements where element `i` is produced by
+    /// `f(i)`. Reserves the full length before calling `f`.
+    #[must_use]
+    #[inline]
+    pub fn from_fn<F: FnMut(usize) -> T>(len: usize, f: F) -> Self {
+        let mut buffer = Self::with_capacity(len);
+        buffer.resize_with_index(len, f);
+        buffer
+    }
+
     /// Creates a buffer holding a copy of `slice`.
     #[inline]
     #[must_use]
@@ -118,21 +128,7 @@ impl<T: ScratchElement> AlignedVec<T> {
     /// dropped tail needs no destructor run.
     #[inline]
     pub fn resize(&mut self, new_len: usize, value: T) {
-        if new_len > self.len {
-            let additional = new_len - self.len;
-            self.reserve(additional);
-            // SAFETY: `reserve(additional)` leaves `capacity >= new_len`. Each
-            // write targets a distinct index in `[len, new_len)`, inside the
-            // allocation and past the initialized prefix; `T: Copy`, so each
-            // write fully initializes its element.
-            unsafe {
-                let base = self.ptr.add(self.len);
-                for offset in 0..additional {
-                    core::ptr::write(base.add(offset), value);
-                }
-            }
-        }
-        self.len = new_len;
+        self.resize_with_index(new_len, |_| value);
     }
 
     /// Sets the length to `new_len`, filling any new elements using `f`.
@@ -141,17 +137,19 @@ impl<T: ScratchElement> AlignedVec<T> {
     /// Shrinking keeps the allocation.
     #[inline]
     pub fn resize_with<F: FnMut() -> T>(&mut self, new_len: usize, mut f: F) {
+        self.resize_with_index(new_len, |_| f());
+    }
+
+    #[inline]
+    fn resize_with_index(&mut self, new_len: usize, mut f: impl FnMut(usize) -> T) {
         if new_len > self.len {
-            let additional = new_len - self.len;
-            self.reserve(additional);
-            // SAFETY: `reserve(additional)` leaves `capacity >= new_len`. Each
+            self.reserve_capacity(new_len);
+            // SAFETY: reserve_capacity leaves `capacity >= new_len`. Each
             // write targets a distinct index in `[len, new_len)` inside the
-            // allocation; `T: Copy`, so each write fully initializes its element.
-            unsafe {
-                let base = self.ptr.add(self.len);
-                for offset in 0..additional {
-                    core::ptr::write(base.add(offset), f());
-                }
+            // allocation. T is Copy, so an unwind can leave partially written
+            // elements outside the initialized prefix without a destructor.
+            for index in self.len..new_len {
+                unsafe { self.ptr.add(index).write(f(index)) };
             }
         }
         self.len = new_len;

@@ -1,7 +1,7 @@
 //! The standard traits [`AlignedVec`] implements.
 //!
 //! Derives cannot produce these: the buffer is a raw owning pointer, so
-//! `Clone` reallocates and copies, `PartialEq` compares the initialized
+//! `Clone` copies the initialized elements, `PartialEq` compares the initialized
 //! prefix, and `Debug` prints that prefix rather than the pointer.
 
 use super::AlignedVec;
@@ -31,9 +31,16 @@ impl<T: ScratchElement + core::fmt::Debug> core::fmt::Debug for AlignedVec<T> {
 
 impl<T: ScratchElement> Clone for AlignedVec<T> {
     fn clone(&self) -> Self {
-        let mut v = Self::with_capacity(self.len);
-        v.extend_from_slice(self.as_slice());
-        v
+        Self::from_slice(self.as_slice())
+    }
+
+    fn clone_from(&mut self, source: &Self) {
+        if self.capacity == source.len {
+            self.clear();
+            self.extend_from_slice(source.as_slice());
+        } else {
+            *self = source.clone();
+        }
     }
 }
 
