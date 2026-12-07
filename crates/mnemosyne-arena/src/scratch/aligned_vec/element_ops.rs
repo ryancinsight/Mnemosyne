@@ -278,18 +278,6 @@ impl<T: ScratchElement> AlignedVec<T> {
 
     // ── Construction helpers ─────────────────────────────────────────────────
 
-    /// Creates a buffer of `len` elements where element `i` is produced by
-    /// `f(i)`. Pre-allocates upfront; no intermediate iterator.
-    #[must_use]
-    #[inline]
-    pub fn from_fn<F: FnMut(usize) -> T>(len: usize, mut f: F) -> Self {
-        let mut buf = Self::with_capacity(len);
-        for i in 0..len {
-            buf.push(f(i));
-        }
-        buf
-    }
-
     /// Overwrites all `len()` initialized elements with `value`.
     #[inline]
     pub fn fill(&mut self, value: T) {

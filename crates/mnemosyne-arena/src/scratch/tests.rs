@@ -565,6 +565,42 @@ fn aligned_vec_from_fn() {
 }
 
 #[test]
+fn aligned_vec_clone_from_reuses_only_the_exact_capacity() {
+    let source = AlignedVec::from_slice(&[10u32, 20, 30]);
+    let mut target = AlignedVec::with_capacity(3);
+    target.push(7);
+    let ptr = target.as_ptr();
+    target.clone_from(&source);
+    assert_eq!(target.as_ptr(), ptr);
+    assert_eq!(target.as_slice(), source.as_slice());
+
+    for capacity in [1, 7] {
+        let mut target = AlignedVec::with_capacity(capacity);
+        target.clone_from(&source);
+        assert_eq!(target.capacity(), 3);
+        assert_eq!(target.as_slice(), source.as_slice());
+    }
+}
+
+#[test]
+fn aligned_vec_resize_with_panic_preserves_the_initialized_prefix() {
+    let mut target = AlignedVec::from_slice(&[7u32]);
+    let mut calls = 0;
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        target.resize_with(4, || {
+            calls += 1;
+            assert!(calls < 2, "stop after writing one element");
+            99
+        });
+    }));
+    assert!(result.is_err());
+    assert_eq!(calls, 2);
+    assert_eq!(target.as_slice(), &[7]);
+    target.ensure_len(4);
+    assert_eq!(target.as_slice(), &[7, 0, 0, 0]);
+}
+
+#[test]
 fn aligned_vec_from_iterator() {
     let v: AlignedVec<u32> = (0u32..5).collect();
     assert_eq!(v.as_slice(), &[0, 1, 2, 3, 4]);
