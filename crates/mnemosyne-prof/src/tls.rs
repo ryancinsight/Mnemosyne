@@ -1,31 +1,52 @@
-#[derive(Clone, Copy)]
-pub(crate) struct ThreadState {
-    pub(crate) bytes_until_sample: isize,
-    pub(crate) in_hook: bool,
+use core::sync::atomic::Ordering;
+
+use crate::control::SAMPLING_EPOCH;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum HookPhase {
+    Idle,
+    Internal,
+    UserCallback,
 }
 
-#[inline(always)]
-pub(crate) fn sample_debit(size: usize) -> isize {
-    match isize::try_from(size) {
-        Ok(size) => size,
-        Err(_) => isize::MAX,
+struct ThreadState {
+    bytes_until_sample: usize,
+    sampling_epoch: usize,
+    phase: HookPhase,
+}
+
+impl ThreadState {
+    const fn new() -> Self {
+        Self {
+            bytes_until_sample: 0,
+            sampling_epoch: 0,
+            phase: HookPhase::Idle,
+        }
+    }
+
+    #[inline(always)]
+    fn debit(&mut self, size: usize) -> bool {
+        if self.sampling_epoch != SAMPLING_EPOCH.load(Ordering::Relaxed) {
+            // Acquire the new interval only when the current budget is stale.
+            self.sampling_epoch = SAMPLING_EPOCH.load(Ordering::Acquire);
+            self.bytes_until_sample = 0;
+        }
+        if self.bytes_until_sample <= size {
+            return false;
+        }
+        self.bytes_until_sample -= size;
+        true
     }
 }
 
 #[cfg(nightly_tls_active)]
 #[thread_local]
-static mut THREAD_STATE: ThreadState = ThreadState {
-    bytes_until_sample: 0,
-    in_hook: false,
-};
+static mut THREAD_STATE: ThreadState = ThreadState::new();
 
 #[cfg(not(nightly_tls_active))]
 std::thread_local! {
     static THREAD_STATE: core::cell::UnsafeCell<ThreadState> = const {
-        core::cell::UnsafeCell::new(ThreadState {
-            bytes_until_sample: 0,
-            in_hook: false,
-        })
+        core::cell::UnsafeCell::new(ThreadState::new())
     };
 }
 
@@ -40,7 +61,7 @@ static PROFILER_TLS_KEY: core::sync::atomic::AtomicU32 =
     core::sync::atomic::AtomicU32::new(u32::MAX);
 #[cfg(not(nightly_tls_active))]
 #[inline(always)]
-pub(crate) fn get_profiler_state() -> *mut ThreadState {
+fn get_profiler_state() -> *mut ThreadState {
     #[cfg(any(feature = "std_tls", miri))]
     {
         THREAD_STATE.with(|cell| cell.get())
@@ -89,124 +110,74 @@ pub(crate) fn get_profiler_state() -> *mut ThreadState {
 }
 
 #[inline(always)]
+fn with_state<R>(f: impl FnOnce(&mut ThreadState) -> R) -> R {
+    #[cfg(nightly_tls_active)]
+    let state = &raw mut THREAD_STATE;
+    #[cfg(not(nightly_tls_active))]
+    let state = get_profiler_state();
+    // SAFETY: The pointer is to this thread's state. Every caller's closure
+    // only reads or updates fields and cannot allocate or re-enter profiling.
+    f(unsafe { &mut *state })
+}
+
+#[inline(always)]
 pub(crate) fn should_skip_alloc_fast_path(
     size: usize,
     hook_absent: bool,
     leak_inactive: bool,
 ) -> bool {
-    // SAFETY: `THREAD_STATE` is this thread's own `#[thread_local]` static, so
-    // the reentrancy check and `bytes_until_sample` update cannot race another
-    // thread; the `in_hook` guard prevents nested mutation within the thread.
-    // `&raw mut` sidesteps a direct `static mut` reference (`static_mut_refs`
-    // is deny-by-default in edition 2024); the exclusive reborrow is sound
-    // because the static is thread-local and no other reference to it is live
-    // across this call.
-    #[cfg(nightly_tls_active)]
-    unsafe {
-        should_skip_alloc_fast_path_state(
-            &mut *(&raw mut THREAD_STATE),
-            size,
-            hook_absent,
-            leak_inactive,
-        )
+    with_state(|state| {
+        state.phase != HookPhase::Idle || (hook_absent && leak_inactive && state.debit(size))
+    })
+}
+
+#[inline]
+pub(crate) fn debit_sampling_budget(size: usize) -> bool {
+    with_state(|state| state.debit(size))
+}
+
+#[inline]
+pub(crate) fn set_sampling_budget(bytes: usize) {
+    with_state(|state| state.bytes_until_sample = bytes);
+}
+
+pub(crate) struct HookGuard(HookPhase);
+
+impl HookGuard {
+    pub(crate) fn enter(allow_nested_free: bool) -> Option<Self> {
+        with_state(|state| {
+            let phase = state.phase;
+            if phase == HookPhase::Idle || (allow_nested_free && phase == HookPhase::UserCallback) {
+                state.phase = HookPhase::Internal;
+                Some(Self(phase))
+            } else {
+                None
+            }
+        })
     }
-    // SAFETY: `get_profiler_state()` returns this thread's own thread-local
-    // `ThreadState`; the `&mut` is exclusive (thread-local) and the `in_hook`
-    // check below rejects re-entry before any nested `&mut` could form.
-    #[cfg(not(nightly_tls_active))]
-    unsafe {
-        should_skip_alloc_fast_path_state(
-            &mut *get_profiler_state(),
-            size,
-            hook_absent,
-            leak_inactive,
-        )
+
+    pub(crate) fn internal() -> Self {
+        Self::replace(HookPhase::Internal)
+    }
+
+    pub(crate) fn user_callback(&self, f: impl FnOnce()) {
+        let _guard = Self::replace(HookPhase::UserCallback);
+        f();
+    }
+
+    pub(crate) fn is_nested(&self) -> bool {
+        self.0 == HookPhase::UserCallback
+    }
+
+    fn replace(phase: HookPhase) -> Self {
+        Self(with_state(|state| {
+            core::mem::replace(&mut state.phase, phase)
+        }))
     }
 }
 
-#[inline(always)]
-fn should_skip_alloc_fast_path_state(
-    state: &mut ThreadState,
-    size: usize,
-    hook_absent: bool,
-    leak_inactive: bool,
-) -> bool {
-    if state.in_hook {
-        return true;
-    }
-
-    if hook_absent && leak_inactive {
-        let debit = sample_debit(size);
-        if state.bytes_until_sample > debit {
-            state.bytes_until_sample -= debit;
-            return true;
-        }
-    }
-
-    false
-}
-
-#[inline(always)]
-pub(crate) fn enter_hook() -> bool {
-    // SAFETY: `THREAD_STATE` is a `#[thread_local]` static owned exclusively by
-    // the current thread, so the read-modify-write of `in_hook` cannot race
-    // another thread; it is the guard that establishes single-entry, so no
-    // nested `&mut` to the state is live while this runs.
-    #[cfg(nightly_tls_active)]
-    unsafe {
-        if THREAD_STATE.in_hook {
-            true
-        } else {
-            THREAD_STATE.in_hook = true;
-            false
-        }
-    }
-    // SAFETY: `get_profiler_state()` returns this thread's own thread-local
-    // `ThreadState`; the pointee is exclusive to the current thread, and this
-    // call is the re-entrancy guard itself, so no other `&mut` to it is live.
-    #[cfg(not(nightly_tls_active))]
-    unsafe {
-        let state = &mut *get_profiler_state();
-        if state.in_hook {
-            true
-        } else {
-            state.in_hook = true;
-            false
-        }
-    }
-}
-
-#[inline(always)]
-pub(crate) fn exit_hook() {
-    // SAFETY: `THREAD_STATE` is this thread's own `#[thread_local]` static;
-    // clearing `in_hook` is an exclusive thread-local write.
-    #[cfg(nightly_tls_active)]
-    unsafe {
-        THREAD_STATE.in_hook = false;
-    }
-    // SAFETY: `get_profiler_state()` returns this thread's own thread-local
-    // state; clearing `in_hook` through it is an exclusive thread-local write
-    // paired with the `enter_hook` that set it.
-    #[cfg(not(nightly_tls_active))]
-    unsafe {
-        (*get_profiler_state()).in_hook = false;
-    }
-}
-
-#[cfg(nightly_tls_active)]
-#[inline(always)]
-pub(crate) fn get_bytes_until_sample() -> isize {
-    // SAFETY: `THREAD_STATE` is this thread's own `#[thread_local]` static; the
-    // read of `bytes_until_sample` cannot race another thread.
-    unsafe { THREAD_STATE.bytes_until_sample }
-}
-
-#[cfg(nightly_tls_active)]
-#[inline(always)]
-pub(crate) fn set_bytes_until_sample(val: isize) {
-    // SAFETY: `THREAD_STATE` is this thread's own `#[thread_local]` static; the
-    // write to `bytes_until_sample` is an exclusive thread-local store.
-    unsafe {
-        THREAD_STATE.bytes_until_sample = val;
+impl Drop for HookGuard {
+    fn drop(&mut self) {
+        with_state(|state| state.phase = self.0);
     }
 }

@@ -4,21 +4,17 @@ use std::fmt::Write as FmtWrite;
 use std::io::Write;
 
 use super::store::{ActiveSample, active_sample_snapshot};
+use crate::tls::HookGuard;
 
 /// Dumps a folded stack profile of active memory allocations to a file.
 ///
 /// The output uses the standard collapsed stack format:
 /// `func1;func2;func3 <bytes>`
 pub fn dump_profile(path: &str) -> std::io::Result<()> {
-    let in_hook = crate::enter_hook();
-    if in_hook {
+    let Some(_guard) = HookGuard::enter(false) else {
         return Ok(());
-    }
-
-    let result = dump_profile_inner(path);
-
-    crate::exit_hook();
-    result
+    };
+    dump_profile_inner(path)
 }
 
 fn dump_profile_inner(path: &str) -> std::io::Result<()> {
@@ -74,45 +70,25 @@ fn is_profiler_internal_symbol(symbol: &str) -> bool {
 
 /// Dumps all active allocations (representing leaks) with their resolved stacks to a file.
 ///
-/// Returns the number of leaked blocks.
+/// Returns the number of records written. Returns
+/// [`std::io::ErrorKind::WouldBlock`] if called reentrantly, including from
+/// an allocation or free callback on the current thread.
 pub fn dump_leaks(path: &str) -> std::io::Result<usize> {
-    let in_hook = crate::enter_hook();
-    if in_hook {
-        return Ok(0);
-    }
-
-    let result = dump_leaks_inner(path);
-
-    crate::exit_hook();
-    result
+    let Some(_guard) = HookGuard::enter(false) else {
+        return Err(std::io::ErrorKind::WouldBlock.into());
+    };
+    dump_leaks_inner(path)
 }
 
 fn dump_leaks_inner(path: &str) -> std::io::Result<usize> {
-    let mut file = None;
     let samples = active_sample_snapshot();
+    let mut file = std::fs::File::create(path)?;
+    write_leak_report_header(&mut file)?;
     for sample in &samples {
-        let file = leak_report_file(path, &mut file)?;
-        write_leak_sample(file, sample)?;
+        write_leak_sample(&mut file, sample)?;
     }
 
     Ok(samples.len())
-}
-
-fn leak_report_file<'a>(
-    path: &str,
-    file: &'a mut Option<std::fs::File>,
-) -> std::io::Result<&'a mut std::fs::File> {
-    if file.is_none() {
-        let mut created = std::fs::File::create(path)?;
-        write_leak_report_header(&mut created)?;
-        *file = Some(created);
-    }
-    match file.as_mut() {
-        Some(file) => Ok(file),
-        None => Err(std::io::Error::other(
-            "leak report file was not initialized",
-        )),
-    }
 }
 
 fn write_leak_report_header(file: &mut std::fs::File) -> std::io::Result<()> {

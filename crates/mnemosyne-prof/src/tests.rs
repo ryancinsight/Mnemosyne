@@ -1,3 +1,12 @@
+use std::sync::{Mutex, MutexGuard};
+
+/// Serialize unit tests that access process-wide configuration or sample state.
+pub(crate) fn lock_profiler_state() -> MutexGuard<'static, ()> {
+    static LOCK: Mutex<()> = Mutex::new(());
+    LOCK.lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 #[test]
 fn sample_metadata_stores_fixed_stack_id() {
     assert_eq!(
@@ -12,6 +21,7 @@ fn sample_metadata_stores_fixed_stack_id() {
 /// `dump_leaks` falsely reports it and the pointer's shard remains occupied.
 #[test]
 fn free_after_leak_detector_disable_drains_resident_samples() {
+    let _guard = lock_profiler_state();
     crate::reset_profiler_for_testing();
     crate::enable_leak_detector();
 
@@ -55,6 +65,7 @@ fn free_after_leak_detector_disable_drains_resident_samples() {
 /// stale budget's fast skip hide allocations from leak tracking.
 #[test]
 fn leak_detector_tracks_allocations_despite_stale_sampling_budget() {
+    let _guard = lock_profiler_state();
     crate::reset_profiler_for_testing();
 
     // Seed this thread's sampling budget: one sampled allocation under a 1 GiB

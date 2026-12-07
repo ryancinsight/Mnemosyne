@@ -11,15 +11,11 @@ pub fn get_options() -> MnemosyneOptions {
 /// Modifies the global settings. Can be called at runtime; changes apply
 /// to subsequent allocator operations. If the purge cadence is changed
 /// to a non-zero value and background purger was inactive, starts the
-/// background decay engine thread.
+/// background decay engine thread. An active worker updates its wait when
+/// the cadence changes and stops when the cadence becomes zero.
 #[inline]
 pub fn configure(options: MnemosyneOptions) {
-    let old_cadence =
-        mnemosyne_core::options::PURGE_CADENCE_MS.load(core::sync::atomic::Ordering::Acquire);
     mnemosyne_core::options::set_options(options);
     mnemosyne_local::internal::mark_options_initialized();
-
-    if options.purge_cadence_ms > 0 && old_cadence == 0 {
-        mnemosyne_decay::init_decay_engine();
-    }
+    mnemosyne_decay::init_decay_engine();
 }

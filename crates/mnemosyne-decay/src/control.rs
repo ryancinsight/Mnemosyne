@@ -7,7 +7,9 @@ use mnemosyne_core::options::PURGE_CADENCE_MS;
 use std::thread;
 use std::time::Duration;
 
-use crate::events::{decay_step_event, publish_decay_step, wake_decay_worker};
+use crate::events::{
+    decay_step_event, notify_decay_configuration, publish_decay_step, wake_decay_worker,
+};
 use crate::state::{
     DECAY_STEP_GENERATION, DECAY_WORKER_GENERATION, SPAWNED, decay_shutdown_published,
 };
@@ -15,11 +17,12 @@ use crate::state::{
 /// Triggers background decay thread initialization.
 ///
 /// Lazily spawns a background worker thread on options initialization if
-/// `MNEMOSYNE_PURGE_CADENCE_MS` is non-zero.
+/// `MNEMOSYNE_PURGE_CADENCE_MS` is non-zero. Notifies a running worker of
+/// a cadence change, including shutdown.
 pub fn init_decay_engine() {
+    notify_decay_configuration();
     let cadence = PURGE_CADENCE_MS.load(Ordering::Acquire);
     if cadence == 0 {
-        wake_decay_worker();
         return;
     }
 

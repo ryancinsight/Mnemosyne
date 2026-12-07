@@ -19,7 +19,8 @@ The sampler debits each allocation by its size and draws the next interval
 from an exponential distribution. The setting therefore controls sampled
 bytes, not allocation count; large allocations reach the sampling boundary
 sooner than small ones. Each resident sample retains its allocation size and
-an interned stack identity.
+an interned stack identity. Enabling with a different interval starts a fresh
+sampling budget on each thread at its next profiled allocation.
 
 `dump_profile(path)` resolves sampled stacks and writes folded-stack records to
 the path in `stack1;stack2 bytes` format. It returns `std::io::Result<()>`;
@@ -40,13 +41,14 @@ let leaked = mnemosyne::dump_leaks("mnemosyne-leaks.txt")?;
 mnemosyne::disable_leak_detector();
 ```
 
-`dump_leaks(path)` writes the currently tracked live records, including the
+`dump_leaks(path)` replaces the report with the currently tracked live records, including the
 allocation size and resolved stack where the platform can resolve it. It
 returns `std::io::Result<usize>` with the number of records written. An
 allocation made before the detector was enabled is not retroactively tracked;
 freeing a tracked allocation removes it even if the detector has since been
-disabled. The example uses `?` because the real API reports path and I/O
-failures.
+disabled. The example uses `?` because the API reports path and I/O
+failures. A reentrant call, such as one made from an allocation or free
+callback, returns `ErrorKind::WouldBlock` and leaves the report untouched.
 
 ## Alloc/Free Hooks
 

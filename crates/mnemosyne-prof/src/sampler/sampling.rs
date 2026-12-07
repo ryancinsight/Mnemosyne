@@ -1,6 +1,7 @@
 use core::sync::atomic::Ordering;
 
 use crate::control::SAMPLE_INTERVAL;
+use crate::tls::{debit_sampling_budget, set_sampling_budget};
 
 use super::capture::{capture_stack, next_sample_interval};
 use super::stack_interner::{release_stack, reset_stack_interner_state};
@@ -13,54 +14,49 @@ pub(crate) fn reset_sampler_state() {
 }
 
 pub(crate) fn sample_alloc_inner(ptr: *mut u8, size: usize, leak_active: bool) {
-    let debit = crate::sample_debit(size);
-
-    #[cfg(nightly_tls_active)]
-    {
-        let mut val = crate::get_bytes_until_sample();
-        maybe_record_sample(ptr, size, leak_active, debit, &mut val);
-        crate::set_bytes_until_sample(val);
+    if !leak_active && !should_sample(size, next_sample_interval) {
+        return;
     }
 
-    // SAFETY: `get_profiler_state()` returns this thread's own thread-local
-    // `ThreadState`; the `&mut` is exclusive (thread-local) and this runs inside
-    // the `enter_hook`/`exit_hook` re-entrancy guard, so no nested `&mut` to the
-    // same state can be live.
-    #[cfg(not(nightly_tls_active))]
-    unsafe {
-        let state = &mut *crate::get_profiler_state();
-        maybe_record_sample(ptr, size, leak_active, debit, &mut state.bytes_until_sample);
+    let stack = capture_stack();
+    if let Some(replaced) = insert_sample(ptr as usize, Sample { size, stack }) {
+        release_stack(replaced.stack);
     }
 }
 
-fn maybe_record_sample(
-    ptr: *mut u8,
-    size: usize,
-    leak_active: bool,
-    debit: isize,
-    bytes_until_sample: &mut isize,
-) {
-    if leak_active || *bytes_until_sample <= debit {
-        if !leak_active {
-            let mean = SAMPLE_INTERVAL.load(Ordering::Relaxed);
-            *bytes_until_sample = next_sample_interval(mean) as isize;
-        }
-
-        let stack = capture_stack();
-        let replaced = insert_sample(ptr as usize, Sample { size, stack });
-        if let Some(replaced) = replaced {
-            release_stack(replaced.stack);
-        }
+#[inline]
+fn should_sample(size: usize, draw_interval: impl FnOnce(usize) -> usize) -> bool {
+    if debit_sampling_budget(size) {
+        return false;
     }
-
-    if !leak_active {
-        *bytes_until_sample = (*bytes_until_sample).saturating_sub(debit);
-    }
+    // The triggering allocation reached the old boundary. The replacement
+    // interval starts at the end of this allocation.
+    let mean = SAMPLE_INTERVAL.load(Ordering::Relaxed);
+    set_sampling_budget(draw_interval(mean));
+    true
 }
 
 pub(crate) fn sample_free_inner(ptr: *mut u8) {
     let removed = remove_sample(ptr as usize);
     if let Some(sample) = removed {
         release_stack(sample.stack);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_sampled_allocation_does_not_debit_the_replacement_interval() {
+        // Keep unrelated profiler tests from invalidating this thread's
+        // budget by publishing a new sampling epoch between allocations.
+        let _guard = crate::tests::lock_profiler_state();
+
+        assert!(should_sample(400, |_| 700));
+        assert!(!should_sample(400, |_| panic!(
+            "the new interval still has room"
+        )));
+        assert!(should_sample(300, |_| 700));
     }
 }
