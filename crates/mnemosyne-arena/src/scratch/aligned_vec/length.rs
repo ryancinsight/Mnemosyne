@@ -74,9 +74,10 @@ impl<T: ScratchElement> AlignedVec<T> {
     /// `f(i)`. Reserves the full length before calling `f`.
     #[must_use]
     #[inline]
-    pub fn from_fn<F: FnMut(usize) -> T>(len: usize, f: F) -> Self {
+    pub fn from_fn<F: FnMut(usize) -> T>(len: usize, mut f: F) -> Self {
         let mut buffer = Self::with_capacity(len);
-        buffer.resize_with_index(len, f);
+        // Keep the callback owned here so unwinding releases the buffer first.
+        buffer.resize_with_index(len, &mut f);
         buffer
     }
 
