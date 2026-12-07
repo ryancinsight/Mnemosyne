@@ -70,10 +70,12 @@ fn is_profiler_internal_symbol(symbol: &str) -> bool {
 
 /// Dumps all active allocations (representing leaks) with their resolved stacks to a file.
 ///
-/// Returns the number of leaked blocks.
+/// Returns the number of records written. Returns
+/// [`std::io::ErrorKind::WouldBlock`] if called reentrantly, including from
+/// an allocation or free callback on the current thread.
 pub fn dump_leaks(path: &str) -> std::io::Result<usize> {
     let Some(_guard) = HookGuard::enter(false) else {
-        return Ok(0);
+        return Err(std::io::ErrorKind::WouldBlock.into());
     };
     dump_leaks_inner(path)
 }

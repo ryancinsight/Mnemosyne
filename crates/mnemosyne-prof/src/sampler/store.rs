@@ -127,6 +127,7 @@ mod tests {
 
     #[test]
     fn active_sample_snapshot_is_detached_from_live_shards() {
+        let _guard = crate::tests::lock_profiler_state();
         crate::reset_profiler_for_testing();
 
         let ptr = 0x1000usize as *mut u8;

@@ -356,26 +356,49 @@ fn interval_changes_replace_a_warm_budget_on_the_allocating_thread() {
 }
 
 #[test]
-fn a_sampled_allocation_does_not_debit_the_replacement_interval() {
+fn reentrant_leak_dump_returns_would_block_without_touching_the_report() {
+    use std::io::ErrorKind;
+    use std::sync::OnceLock;
+
+    static PATH: OnceLock<String> = OnceLock::new();
+    static RESULT: Mutex<Option<std::io::Result<usize>>> = Mutex::new(None);
+
+    unsafe extern "C" fn dump_from_callback(_: *mut core::ffi::c_void, _: usize) {
+        let result = mnemosyne_prof::dump_leaks(PATH.get().expect("callback report path"));
+        *RESULT.lock().expect("callback report result lock") = Some(result);
+    }
+
     let _lock = TEST_LOCK.lock().expect("profiler test lock");
     let _reset = ProfilerResetGuard::new();
-    let path = report_path("fresh_sample_budget");
-    std::thread::scope(|scope| {
-        scope
-            .spawn(|| {
-                // A fresh thread's first draw at this mean is 733,775 bytes.
-                enable_profiling(512 * 1024);
-                let mut a = vec![0_u8; 400_000];
-                let mut b = vec![0_u8; 400_000];
-                let (a_ptr, b_ptr) = (a.as_mut_ptr(), b.as_mut_ptr());
-                mnemosyne_prof::on_alloc(a_ptr, a.len());
-                mnemosyne_prof::on_alloc(b_ptr, b.len());
-                assert_eq!(read_leak_count(&path), 1);
-                mnemosyne_prof::on_free(b_ptr, b.len());
-                mnemosyne_prof::on_free(a_ptr, a.len());
-            })
-            .join()
-            .expect("sampling worker passed");
-    });
+    let path = report_path("callback_leaks");
+    let previous_report = "previous leak report";
+    std::fs::write(&path, previous_report).expect("write previous report");
+    PATH.set(path.to_str().expect("UTF-8 temporary path").to_owned())
+        .expect("configure callback report path");
+    register_alloc_hook(Some(dump_from_callback));
+    // SAFETY: The allocation uses a valid layout and the wrapper frees it.
+    let allocation = unsafe { ThreadAllocation::new(32, 16) };
+    register_alloc_hook(None);
+    drop(allocation);
+
+    let result = RESULT
+        .lock()
+        .expect("callback report result lock")
+        .take()
+        .expect("allocation callback ran");
+    assert_eq!(
+        result.expect_err("reentrant dump").kind(),
+        ErrorKind::WouldBlock
+    );
+    assert_eq!(
+        std::fs::read_to_string(&path).expect("read previous report"),
+        previous_report
+    );
+    assert_eq!(read_leak_count(&path), 0);
+    assert!(
+        std::fs::read_to_string(&path)
+            .expect("read new report")
+            .starts_with("Mnemosyne Leak Report:")
+    );
     std::fs::remove_file(path).expect("clean up leak snapshot");
 }

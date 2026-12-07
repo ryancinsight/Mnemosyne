@@ -268,6 +268,7 @@ mod tests {
 
     #[test]
     fn stack_interner_encodes_shard_and_local_id() {
+        let _guard = crate::tests::lock_profiler_state();
         crate::reset_profiler_for_testing();
 
         let [(first_shard, first_stack), (second_shard, second_stack)] = frames_for_shards::<2>();
@@ -290,6 +291,7 @@ mod tests {
 
     #[test]
     fn stack_interner_reuses_ids_and_releases_last_reference() {
+        let _guard = crate::tests::lock_profiler_state();
         crate::reset_profiler_for_testing();
 
         let first = intern_stack(&[1, 2, 3]);
@@ -351,6 +353,7 @@ mod tests {
 
     #[test]
     fn stack_interner_interns_distinct_shards_concurrently() {
+        let _guard = crate::tests::lock_profiler_state();
         crate::reset_profiler_for_testing();
 
         let frames = frames_for_shards::<STACK_INTERNER_SHARDS>();

@@ -46,8 +46,9 @@ allocation size and resolved stack where the platform can resolve it. It
 returns `std::io::Result<usize>` with the number of records written. An
 allocation made before the detector was enabled is not retroactively tracked;
 freeing a tracked allocation removes it even if the detector has since been
-disabled. The example uses `?` because the real API reports path and I/O
-failures.
+disabled. The example uses `?` because the API reports path and I/O
+failures. A reentrant call, such as one made from an allocation or free
+callback, returns `ErrorKind::WouldBlock` and leaves the report untouched.
 
 ## Alloc/Free Hooks
 
