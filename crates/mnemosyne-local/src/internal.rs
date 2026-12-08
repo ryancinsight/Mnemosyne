@@ -2,6 +2,7 @@
 //! documented entry-point list.
 
 pub use crate::ThreadAllocator;
+pub use crate::alloc::small_path_class;
 pub use crate::options::ensure_options_initialized;
 // Neither of these is an entry point. `mark_options_initialized` is the
 // seam the `mnemosyne` crate uses to freeze options it configured itself,
