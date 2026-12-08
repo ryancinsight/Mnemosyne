@@ -25,6 +25,7 @@ pub fn memory_stats_generic<
         unmap_calls: backend.unmap_calls,
         page_reset_calls: backend.page_reset_calls,
         page_reset_bytes: backend.page_reset_bytes,
+        decommit_bytes: backend.decommit_bytes,
         guard_install_calls: backend.guard_install_calls,
         guard_install_bytes: backend.guard_install_bytes,
         retained_free_segments: arena.retained_free_segments,
@@ -64,6 +65,9 @@ pub fn memory_stats() -> MemoryStats {
 /// Returns a JSON representation of the current memory statistics and
 /// per-size-bin counters as an owned `String`.
 ///
+/// Uses the default Standard policy and CPU backend. Use
+/// [`memory_stats_json_generic`] for a different policy or backend.
+///
 /// The output is a single JSON object suitable for structured logging,
 /// dashboards, or diagnostic endpoints.  No external dependencies are
 /// required: the JSON is hand-rolled so this function is available in
@@ -83,43 +87,55 @@ pub fn memory_stats() -> MemoryStats {
 /// }
 /// ```
 pub fn memory_stats_json() -> alloc::string::String {
-    let s = memory_stats();
+    memory_stats_json_generic::<crate::StandardPolicy, mnemosyne_backend::MemoryBackendWrapper>()
+}
+
+/// Returns current allocator statistics as JSON for the selected policy and backend.
+///
+/// The calling-thread counters use the selected allocator slot. Segment-pool
+/// counters use the selected backend. OS counters and allocation bins are
+/// process-wide, and concurrent updates may be observed between reads.
+pub fn memory_stats_json_generic<
+    P: crate::AllocPolicy + mnemosyne_local::tls_slot::PolicySlotSelection<B>,
+    B: mnemosyne_arena::HasSegmentPool + LocalAllocatorSelector<B>,
+>() -> alloc::string::String {
+    let stats = memory_stats_generic::<P, B>();
     let bins = mnemosyne_local::all_bin_snapshots();
-    let mut json = s.to_json_with_bins(&bins);
-    // Insert compile-time policy metadata before the closing brace.
-    // The policy name and mitigation flags let parsers correlate a dump
-    // with the build configuration without consulting the binary.
-    use mnemosyne_core::policy::AllocPolicy;
-    json.pop(); // remove trailing '}'
-    // Include segment and huge pool telemetry.
-    use mnemosyne_arena::HasSegmentPool as _;
-    let sp = mnemosyne_backend::MemoryBackendWrapper::global_segment_pool().stats();
-    let hp = mnemosyne_backend::MemoryBackendWrapper::global_huge_pool().stats();
-    let total_req = mnemosyne_local::total_requested_bytes();
-    let int_frag = mnemosyne_local::total_internal_fragmentation();
+    let (allocated, requested) = bins
+        .iter()
+        .fold((0u64, 0u64), |(allocated, requested), bin| {
+            (
+                allocated.saturating_add(bin.alloc_bytes),
+                requested.saturating_add(bin.requested_bytes),
+            )
+        });
+    let fragmentation = super::reporting::internal_fragmentation(allocated, requested);
     let reset_gen = mnemosyne_local::reset_generation_count();
+    let mut json = stats.to_json_with_bins(&bins);
+    json.pop();
+    // Keep the older pool telemetry keys as aliases of the captured fields.
     let _ = ::core::fmt::Write::write_fmt(
         &mut json,
         core::format_args!(
-            ",\"pool_retained\":{},\"pool_purged\":{},\"pool_purge_calls\":{},\
-             \"pool_reset_segments\":{},\"pool_reset_calls\":{},\
-             \"huge_retained_blocks\":{},\"huge_retained_bytes\":{},\
-             \"total_requested_bytes\":{},\"total_internal_fragmentation\":{:.4},\
-             \"reset_generation\":{},\
-             \"policy_name\":\"{}\",\"mitigation_flags\":{},\"policy_fingerprint\":{}}}",
-            sp.retained,
-            sp.purged_segments,
-            sp.purge_calls,
-            sp.reset_segments,
-            sp.reset_calls,
-            hp.retained_blocks,
-            hp.retained_bytes,
-            total_req,
-            int_frag,
+            r#","pool_retained":{},"pool_purged":{},"pool_purge_calls":{},
+             "pool_reset_segments":{},"pool_reset_calls":{},
+             "huge_retained_blocks":{},"huge_retained_bytes":{},
+             "total_requested_bytes":{},"total_internal_fragmentation":{:.4},
+             "reset_generation":{},
+             "policy_name":"{}","mitigation_flags":{},"policy_fingerprint":{}}}"#,
+            stats.retained_free_segments,
+            stats.purged_segments,
+            stats.purge_calls,
+            stats.reset_segments,
+            stats.reset_calls,
+            stats.retained_huge_blocks,
+            stats.retained_huge_bytes,
+            requested,
+            fragmentation,
             reset_gen,
-            mnemosyne_core::policy::StandardPolicy::POLICY_NAME,
-            mnemosyne_core::policy::StandardPolicy::MITIGATION_FLAGS,
-            mnemosyne_core::policy::StandardPolicy::POLICY_FINGERPRINT,
+            P::POLICY_NAME,
+            P::MITIGATION_FLAGS,
+            P::POLICY_FINGERPRINT,
         ),
     );
     json
