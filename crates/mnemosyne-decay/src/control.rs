@@ -132,17 +132,19 @@ fn decay_step_for_backend<B: HasSegmentPool>() -> usize {
 #[cfg(test)]
 mod tests {
     use super::run_decay_step;
-    use mnemosyne_arena::{SEGMENT_MAPPING_SIZE, allocate_segment, deallocate_segment};
+    use mnemosyne_arena::{HasSegmentPool, SEGMENT_MAPPING_SIZE, allocate_segment};
     use mnemosyne_backend::MemoryBackendWrapper;
 
     #[test]
     fn counts_only_successful_releases_from_the_sweep() {
         assert_eq!(run_decay_step(), 0);
-        // SAFETY: The allocation belongs to this backend and nothing else
-        // accesses the segment while it is handed back to the pool.
+        // Seed the pool directly so the sweep has work even when retention
+        // defaults to zero under Miri.
+        // SAFETY: The fresh segment is initialized and exclusively owned.
+        // Pushing it transfers ownership to the same backend's pool.
         unsafe {
             let segment = allocate_segment::<MemoryBackendWrapper>().expect("test segment");
-            deallocate_segment::<MemoryBackendWrapper>(segment);
+            MemoryBackendWrapper::global_segment_pool().push_unbounded(segment);
         }
         assert_eq!(run_decay_step(), SEGMENT_MAPPING_SIZE);
         assert_eq!(run_decay_step(), 0);
