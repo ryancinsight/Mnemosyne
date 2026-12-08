@@ -22,8 +22,8 @@ use config::{
 };
 use criterion::collect_estimates;
 use report::{
-    comparison_rows, missing_selected_benchmarks_message, read_summary, write_comparison,
-    write_summary, write_summary_iter, write_variance_report,
+    SummaryRow, comparison_rows, missing_selected_benchmarks_message, read_summary,
+    write_comparison, write_summary, write_summary_iter, write_variance_report,
 };
 use std::fs;
 use std::io;
@@ -60,6 +60,43 @@ fn parse_flags(args: impl IntoIterator<Item = String>) -> SummaryFlags {
     flags
 }
 
+fn validate_benchmark_inputs(
+    flags: &SummaryFlags,
+    baseline: &[SummaryRow<'_>],
+    current: &[SummaryRow<'_>],
+) -> io::Result<()> {
+    if !flags.refresh_baseline && !flags.enforce_thresholds {
+        return Ok(());
+    }
+    validate_selected_rows(current, "the current Criterion run")?;
+    if !flags.refresh_baseline {
+        validate_selected_rows(baseline, BASELINE_PATH)?;
+    }
+    Ok(())
+}
+
+fn validate_selected_rows(rows: &[SummaryRow<'_>], source: &str) -> io::Result<()> {
+    if let Some(missing) = missing_selected_benchmarks_message(rows) {
+        return Err(io::Error::other(format!(
+            "Missing selected benchmark rows in {source}: {missing}"
+        )));
+    }
+    for row in rows
+        .iter()
+        .filter(|row| config::gate_row(&row.benchmark).is_some())
+    {
+        for (estimate, value) in [("mean", row.mean_ns), ("median", row.median_ns)] {
+            if !value.is_finite() || value <= 0.0 {
+                return Err(io::Error::other(format!(
+                    "Invalid {estimate} for '{}' in {source}: expected positive finite nanoseconds, got {value}",
+                    row.benchmark
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
 fn main() -> io::Result<()> {
     let flags = parse_flags(std::env::args().skip(1));
     // Repeat agreement reads several runs' roots and reports nothing about a
@@ -78,13 +115,13 @@ fn main() -> io::Result<()> {
     collect_estimates(root, &mut rows)?;
     rows.retain(|row| config::is_active_benchmark(&row.benchmark));
     rows.sort_by(|a, b| a.benchmark.cmp(&b.benchmark));
+    validate_benchmark_inputs(&flags, &previous_baseline, &rows)?;
 
     write_summary(SUMMARY_PATH, &rows)?;
     write_variance_report(VARIANCE_PATH, &rows)?;
     let comparison_count =
         write_comparison(COMPARISON_PATH, comparison_rows(&previous_baseline, &rows))?;
 
-    let missing_baseline_rows = missing_selected_benchmarks_message(&rows);
     let current_excerpt_count = write_summary_iter(
         CURRENT_EXCERPT_PATH,
         baseline_benchmarks()
@@ -127,16 +164,6 @@ fn main() -> io::Result<()> {
         }
     }
 
-    if flags.enforce_thresholds
-        && !flags.refresh_baseline
-        && let Some(missing_baseline_rows) = missing_baseline_rows
-    {
-        return Err(io::Error::other(format!(
-            "Missing selected benchmark rows for threshold enforcement: {}",
-            missing_baseline_rows
-        )));
-    }
-
     if regression_detected && flags.enforce_thresholds && !flags.refresh_baseline {
         return Err(io::Error::other(
             "Performance regression detected. Gating threshold exceeded.",
@@ -149,6 +176,76 @@ fn main() -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn complete_benchmark_run() -> Vec<SummaryRow<'static>> {
+        baseline_benchmarks()
+            .map(|benchmark| SummaryRow {
+                benchmark: benchmark.into(),
+                mean_ns: 1.0,
+                median_ns: 1.0,
+                mean_ci_lower_ns: None,
+                mean_ci_upper_ns: None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn enforcement_requires_complete_baseline_and_current_runs() {
+        let flags = parse_flags([ENFORCE_THRESHOLDS_FLAG.to_owned()]);
+        let mut complete = complete_benchmark_run();
+        assert!(validate_benchmark_inputs(&flags, &complete, &complete).is_ok());
+        let missing = complete.pop().expect("at least one selected benchmark");
+        let mut baseline = complete.clone();
+        baseline.push(missing.clone());
+
+        for incomplete in [&[][..], &complete[..]] {
+            let error = validate_benchmark_inputs(&flags, incomplete, &baseline)
+                .expect_err("incomplete baseline must fail the threshold gate");
+            assert!(error.to_string().contains(BASELINE_PATH));
+            assert!(error.to_string().contains(missing.benchmark.as_ref()));
+        }
+        let error = validate_benchmark_inputs(&flags, &baseline, &complete)
+            .expect_err("incomplete current run must fail the threshold gate");
+        assert!(error.to_string().contains("current Criterion run"));
+        assert!(error.to_string().contains(missing.benchmark.as_ref()));
+    }
+
+    #[test]
+    fn refresh_requires_complete_current_results_and_can_create_a_baseline() {
+        let flags = parse_flags([REFRESH_BASELINE_FLAG.to_owned()]);
+        let mut current = complete_benchmark_run();
+        assert!(validate_benchmark_inputs(&flags, &[], &current).is_ok());
+        current.pop();
+        let error = validate_benchmark_inputs(&flags, &[], &current)
+            .expect_err("partial results must not replace the baseline");
+        assert!(error.to_string().contains("current Criterion run"));
+        assert!(validate_benchmark_inputs(&SummaryFlags::default(), &[], &current).is_ok());
+    }
+
+    #[test]
+    fn enforcement_and_refresh_reject_invalid_selected_timings() {
+        let enforce = parse_flags([ENFORCE_THRESHOLDS_FLAG.to_owned()]);
+        let refresh = parse_flags([REFRESH_BASELINE_FLAG.to_owned()]);
+        let complete = complete_benchmark_run();
+        let mut invalid = complete.clone();
+        for value in [f64::NAN, f64::INFINITY, 0.0, -1.0] {
+            invalid[0].mean_ns = value;
+            let error = validate_benchmark_inputs(&enforce, &invalid, &complete)
+                .expect_err("invalid baseline estimate must fail the gate");
+            assert!(error.to_string().contains("Invalid mean"));
+            assert!(error.to_string().contains(BASELINE_PATH));
+
+            invalid[0].mean_ns = complete[0].mean_ns;
+            invalid[0].median_ns = value;
+            for flags in [&enforce, &refresh] {
+                let error = validate_benchmark_inputs(flags, &complete, &invalid)
+                    .expect_err("invalid current estimate must fail validation");
+                assert!(error.to_string().contains("Invalid median"));
+                assert!(error.to_string().contains("current Criterion run"));
+            }
+            invalid[0].median_ns = complete[0].median_ns;
+        }
+    }
 
     #[test]
     fn parses_summary_flags_without_order_dependency() {
