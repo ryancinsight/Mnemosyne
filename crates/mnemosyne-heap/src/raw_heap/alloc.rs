@@ -6,15 +6,14 @@ use core::alloc::Layout;
 use mnemosyne_core::AllocPolicy;
 use mnemosyne_local::LocalAllocatorSelector;
 use mnemosyne_local::internal::{
-    HasSegmentPool, MIN_BLOCK_SIZE, allocate_large_or_huge, ensure_options_initialized,
-    initialize_allocated_bytes, is_valid_layout_alloc_request, size_to_class_nonzero,
+    HasSegmentPool, allocate_large_or_huge, ensure_options_initialized, initialize_allocated_bytes,
+    is_valid_layout_alloc_request, small_path_class,
 };
 
 impl<P: AllocPolicy, B: HasSegmentPool + LocalAllocatorSelector<B>> RawHeap<P, B> {
     /// Allocates through the large/huge path and applies the policy's
-    /// byte-initialization to the fresh block — the single shared tail for
-    /// the three `alloc_inner` branches that bypass the small-class fast
-    /// path (over-aligned, over-sized, and re-entrant requests).
+    /// byte initialization to the fresh block for requests without a usable
+    /// small class and for reentrant allocations.
     ///
     /// # Safety
     ///
@@ -51,23 +50,11 @@ impl<P: AllocPolicy, B: HasSegmentPool + LocalAllocatorSelector<B>> RawHeap<P, B
 
         let size = layout.size();
         let align = layout.align();
-        if align > MIN_BLOCK_SIZE {
-            // SAFETY: `size`/`align` passed `is_valid_layout_alloc_request`
-            // above, so they are a valid allocation request for the
-            // large/huge path (over-aligned small allocations route here).
-            return unsafe { Self::alloc_large_or_huge_init(size, align) };
-        }
-
         let adjusted_size = core::cmp::max(size, align);
-        let class = match size_to_class_nonzero(adjusted_size) {
-            Some(c) => c,
-            None => {
-                // SAFETY: `adjusted_size = max(size, align)` exceeds the
-                // largest small size class (`size_to_class_nonzero` returned
-                // `None`), so it is a valid large/huge request; `align` was
-                // validated above.
-                return unsafe { Self::alloc_large_or_huge_init(adjusted_size, align) };
-            }
+        let Some(class) = small_path_class(size, align) else {
+            // SAFETY: The request was validated above and adjusting the size
+            // to at least the alignment preserves that validity.
+            return unsafe { Self::alloc_large_or_huge_init(adjusted_size, align) };
         };
 
         // Gate before borrowing: reading it through a `&mut` formed here would
@@ -84,8 +71,8 @@ impl<P: AllocPolicy, B: HasSegmentPool + LocalAllocatorSelector<B>> RawHeap<P, B
         // `UnsafeCell<ThreadAllocator>` is exclusively borrowable here.
         let alloc = unsafe { &mut *self.allocator.get() };
         // SAFETY: `class` is a valid small size class produced by
-        // `size_to_class_nonzero`; `alloc` is the exclusively-borrowed
-        // allocator, and the `is_allocating` flag set above guards against
+        // the shared routing helper. The allocator is exclusively borrowed,
+        // and the `is_allocating` flag set above guards against
         // re-entrant small-path use during this call.
         let ptr = unsafe { alloc.alloc_class::<P>(class) };
         self.is_allocating.set(false);

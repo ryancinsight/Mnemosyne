@@ -131,8 +131,10 @@ pub unsafe fn thread_alloc_layout<
     ptr
 }
 
-/// Size-class routing decision shared by the alloc and free paths (SSOT).
-/// thread-cache path, or `None` when it must use the large/huge path.
+/// Returns a small size class for a validated request, or `None` for large/huge allocation.
+///
+/// Callers must first validate the size and alignment against the allocator's
+/// request bounds. Alignment must be a nonzero power of two.
 ///
 /// The small path can serve an allocation requiring `align` bytes whenever the
 /// chosen class's block stride is a multiple of `align`: pages start
@@ -149,7 +151,7 @@ pub unsafe fn thread_alloc_layout<
 /// from the same decision, so the two can never disagree on whether a block is
 /// small (a disagreement would be undefined behavior).
 #[inline(always)]
-pub(crate) fn small_path_class(size: usize, align: usize) -> Option<usize> {
+pub fn small_path_class(size: usize, align: usize) -> Option<usize> {
     let adjusted_size = core::cmp::max(size, align);
     if align <= MIN_BLOCK_SIZE {
         // Every block is at least `MIN_BLOCK_SIZE`-aligned; no stride check.

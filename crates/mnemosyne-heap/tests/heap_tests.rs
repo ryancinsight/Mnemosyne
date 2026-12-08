@@ -208,3 +208,46 @@ fn test_programmatic_options_configure() {
     // Reset options
     mnemosyne_local::internal::reset_options_for_testing();
 }
+
+#[test]
+fn overaligned_small_heap_blocks_use_pooled_size_classes() {
+    let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    scope::<StandardPolicy, MemoryBackendWrapper, _, _>(|heap, mut token| {
+        for alignment in [32, 64, 128, 4096] {
+            let layout = test_layout(64, alignment);
+            let first = heap.alloc(&token, layout).expect("first aligned block");
+            assert_eq!(first.as_ptr().align_offset(alignment), 0);
+            // SAFETY: This is a live block from this heap.
+            let usable = unsafe { mnemosyne_local::usable_size(first.as_ptr()) };
+            assert_eq!(usable, 64.max(alignment));
+            let before = mnemosyne_backend::backend_memory_stats().map_calls;
+            let second = heap.alloc(&token, layout).expect("second aligned block");
+            let after = mnemosyne_backend::backend_memory_stats().map_calls;
+            assert_eq!(after, before, "alignment {alignment}");
+            heap.free_uninit(&mut token, second);
+            heap.free_uninit(&mut token, first);
+        }
+
+        let layout = test_layout(64, 128);
+        let block = heap.alloc(&token, layout).expect("aligned source");
+        let original = block.as_ptr();
+        // SAFETY: Initialize the prefix of this live block before reallocating it.
+        unsafe { original.write_bytes(0x5a, layout.size()) };
+        let grown = heap
+            .realloc(&mut token, block, layout, 96)
+            .expect("grow within class")
+            .expect("nonzero reallocation");
+        assert_eq!(grown.as_ptr(), original);
+        let grown_layout = test_layout(96, 128);
+        let moved = heap
+            .realloc(&mut token, grown, grown_layout, 129)
+            .expect("grow beyond class")
+            .expect("nonzero reallocation");
+        assert_ne!(moved.as_ptr(), original);
+        assert_eq!(moved.as_ptr().align_offset(128), 0);
+        // SAFETY: Both reallocations preserved the initialized 64-byte prefix.
+        let prefix = unsafe { core::slice::from_raw_parts(moved.as_ptr(), layout.size()) };
+        assert_eq!(prefix, &[0x5a; 64]);
+        heap.free_uninit(&mut token, moved);
+    });
+}

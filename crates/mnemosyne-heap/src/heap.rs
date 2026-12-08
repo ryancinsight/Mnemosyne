@@ -384,7 +384,10 @@ impl<'brand, P: AllocPolicy, B: HasSegmentPool + LocalAllocatorSelector<B>> Heap
         // access. This satisfies `realloc_owned_unchecked`'s contract, which
         // either grows/shrinks in place or moves the bytes and frees the old
         // allocation, returning the (possibly relocated) block.
-        let new_ptr = unsafe { self.raw.realloc_owned_unchecked(ptr, layout, new_layout) };
+        let new_ptr = unsafe {
+            self.raw
+                .realloc_owned_unchecked(ptr, layout, new_layout, usable_size)
+        };
         match NonNull::new(new_ptr) {
             Some(ptr) => Ok(Some(BrandedBlock {
                 ptr,
