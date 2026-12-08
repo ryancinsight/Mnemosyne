@@ -14,6 +14,12 @@ impl GlobalHugePool {
     /// The caller must ensure that the backend `B` is valid and that no threads
     /// are concurrently accessing the purged memory or segment pointers.
     pub unsafe fn purge<B: mnemosyne_core::MemoryBackend>(&self) {
+        // SAFETY: Same pool and backend contract.
+        unsafe { self.purge_counted::<B>() };
+    }
+
+    pub(crate) unsafe fn purge_counted<B: mnemosyne_core::MemoryBackend>(&self) -> usize {
+        let mut released_bytes = 0usize;
         for node in 0..NUMA_BUCKETS {
             let pool_node = &self.nodes[node];
             for bucket_idx in 0..HUGE_SIZE_BUCKETS {
@@ -42,7 +48,9 @@ impl GlobalHugePool {
                                 .load(core::sync::atomic::Ordering::Relaxed);
                             let raw_ptr = (*head).raw_alloc_ptr;
                             let block_size = (*head).pages[0].block_size as usize;
-                            let _ = B::deallocate(raw_ptr, block_size);
+                            if B::deallocate(raw_ptr, block_size) {
+                                released_bytes = released_bytes.saturating_add(block_size);
+                            }
                             next
                         };
                         head = next;
@@ -54,5 +62,6 @@ impl GlobalHugePool {
                     .fetch_sub(retained_bytes, core::sync::atomic::Ordering::Relaxed);
             }
         }
+        released_bytes
     }
 }

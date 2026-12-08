@@ -16,8 +16,9 @@ mod tests_telemetry;
 pub use alignment::checked_align_up;
 pub use alloc::{
     AcquiredSegment, MAX_RETAINED_SEGMENTS, SEGMENT_MAPPING_SIZE, acquire_segment,
-    allocate_segment, deallocate_segment, purge_segment_pool, purge_segment_pool_with_warm,
-    release_segment_mapping, reset_segment_pool, try_deallocate_segment,
+    allocate_segment, deallocate_segment, deallocate_segment_counted, purge_segment_pool,
+    purge_segment_pool_counted, purge_segment_pool_with_warm, release_segment_mapping,
+    reset_segment_pool, try_deallocate_segment,
 };
 pub use pool::{
     GlobalHugePool, GlobalSegmentPool, HasSegmentPool, HugePoolStats, SegmentPoolStats,

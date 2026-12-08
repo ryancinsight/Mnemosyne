@@ -45,20 +45,30 @@ unsafe fn load_next_segment(segment: *mut Segment) -> *mut Segment {
 /// - The backend `B` must match the backend that allocated the segment.
 #[inline]
 pub unsafe fn deallocate_segment<B: HasSegmentPool>(segment: *mut Segment) {
-    if !segment.is_null() {
-        // SAFETY: try_return_to_pool checks segment status and pushes it to global segment pool if space permits.
-        if !unsafe { try_return_to_pool::<B>(segment) } {
-            // SAFETY: segment is a valid allocated Segment. We extract raw_alloc_ptr
-            // and deallocate the original OS mapping since the global pool is full.
-            match unsafe { release_segment_mapping::<B>(segment) } {
-                SegmentRelease::Released => {}
-                SegmentRelease::RetainedAfterFailure => {
-                    // SAFETY: the backend declined to release `segment`, so it
-                    // remains a valid, initialized, exclusively-owned `Segment`;
-                    // returning it to the pool keeps it live and reusable.
-                    unsafe { B::global_segment_pool().push_unbounded(segment) };
-                }
-            }
+    // SAFETY: Same ownership and backend contract.
+    unsafe { deallocate_segment_counted::<B>(segment) };
+}
+
+/// Returns a segment to the pool and reports bytes unmapped immediately.
+///
+/// # Safety
+///
+/// Same requirements as [`deallocate_segment`].
+#[inline]
+pub unsafe fn deallocate_segment_counted<B: HasSegmentPool>(segment: *mut Segment) -> usize {
+    // SAFETY: A non-null segment is exclusively owned by the caller.
+    if segment.is_null() || unsafe { try_return_to_pool::<B>(segment) } {
+        return 0;
+    }
+
+    // SAFETY: The pool declined the segment, so ownership remains here.
+    match unsafe { release_segment_mapping::<B>(segment) } {
+        SegmentRelease::Released => SEGMENT_MAPPING_SIZE,
+        SegmentRelease::RetainedAfterFailure => {
+            // SAFETY: Failed release leaves the segment live and exclusively
+            // owned. Returning it to the pool transfers ownership.
+            unsafe { B::global_segment_pool().push_unbounded(segment) };
+            0
         }
     }
 }
@@ -171,6 +181,21 @@ pub unsafe fn purge_segment_pool<B: HasSegmentPool>() {
 ///
 /// Same contract as `purge_segment_pool`.
 pub unsafe fn purge_segment_pool_with_warm<B: HasSegmentPool>(warm_threshold: usize) {
+    // SAFETY: Same pool and backend contract.
+    unsafe { purge_segment_pool_impl::<B>(warm_threshold) };
+}
+
+/// Purges retained mappings and reports bytes successfully unmapped by this sweep.
+///
+/// # Safety
+///
+/// Same requirements as [`purge_segment_pool`].
+pub unsafe fn purge_segment_pool_counted<B: HasSegmentPool>() -> usize {
+    // SAFETY: Same pool and backend contract.
+    unsafe { purge_segment_pool_impl::<B>(0) }
+}
+
+unsafe fn purge_segment_pool_impl<B: HasSegmentPool>(warm_threshold: usize) -> usize {
     let pool = B::global_segment_pool();
     let mut purged = 0usize;
     let mut kept = 0usize;
@@ -208,7 +233,10 @@ pub unsafe fn purge_segment_pool_with_warm<B: HasSegmentPool>(warm_threshold: us
     }
     pool.record_purge(purged);
     // SAFETY: Releases all cached huge blocks back to the OS.
-    unsafe { B::global_huge_pool().purge::<B>() };
+    let huge_bytes = unsafe { B::global_huge_pool().purge_counted::<B>() };
+    purged
+        .saturating_mul(SEGMENT_MAPPING_SIZE)
+        .saturating_add(huge_bytes)
 }
 
 /// Drops the physical backing of every retained free segment without
