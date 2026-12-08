@@ -12,25 +12,12 @@
 use core::sync::atomic::Ordering;
 use mnemosyne_core::options::PURGE_CADENCE_MS;
 
-use crate::control::decay_step;
+use crate::control::run_decay_step;
 use crate::events::{publish_decay_worker_exit, wait_for_decay_interval};
 use crate::state::SPAWNED;
 
-/// Upper bound on the adaptive sleep interval.
-const ADAPTIVE_MAX_MS: u64 = 5_000;
-
 /// If a step releases more than this many bytes, the interval is halved.
 const ADAPTIVE_SPEED_UP_THRESHOLD: usize = 1 << 20; // 1 MiB
-
-/// Returns the cumulative bytes returned to the OS by the current process.
-///
-/// The difference across two calls measures how much a single
-/// [`decay_step`][super::decay_step] released.
-#[inline]
-fn os_returned_bytes() -> usize {
-    let s = mnemosyne_backend::backend_memory_stats();
-    s.decommit_bytes.wrapping_add(s.page_reset_bytes)
-}
 
 /// Entry point for the background decay worker thread.
 ///
@@ -70,23 +57,46 @@ pub(super) fn decay_thread_loop(initial_cadence: usize, worker_generation: usize
             continue;
         }
 
-        let before = os_returned_bytes();
-        decay_step();
-        let freed = os_returned_bytes().wrapping_sub(before);
+        let freed = run_decay_step();
 
-        // Adaptive interval update (four-sided clamp within one decade of base).
-        let base_u64 = base as u64;
-        current_interval = if freed == 0 {
-            current_interval
-                .saturating_mul(2)
-                .min(ADAPTIVE_MAX_MS)
-                .min(base_u64.saturating_mul(10))
-        } else if freed > ADAPTIVE_SPEED_UP_THRESHOLD {
-            (current_interval / 2).max(1).max(base_u64 / 4)
-        } else {
-            base_u64
-        };
+        current_interval = next_interval(current_interval, base as u64, freed);
     }
 
     publish_decay_worker_exit(worker_generation);
+}
+
+fn next_interval(current_ms: u64, base_ms: u64, freed: usize) -> u64 {
+    if freed == 0 {
+        current_ms.saturating_mul(2).min(base_ms.saturating_mul(10))
+    } else if freed > ADAPTIVE_SPEED_UP_THRESHOLD {
+        (current_ms / 2).max(1).max(base_ms / 4)
+    } else {
+        base_ms
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ADAPTIVE_SPEED_UP_THRESHOLD, next_interval};
+
+    #[test]
+    fn idle_backoff_respects_the_configured_cadence_and_relative_cap() {
+        for base in [100, 500, 1_000, 5_000, 10_000, 60_000] {
+            let mut current = base;
+            for factor in [2, 4, 8, 10, 10] {
+                current = next_interval(current, base, 0);
+                assert_eq!(current, base * factor, "cadence {base} ms");
+            }
+        }
+        assert_eq!(next_interval(u64::MAX - 1, u64::MAX, 0), u64::MAX);
+    }
+
+    #[test]
+    fn active_decay_speeds_up_and_modest_progress_restores_the_base() {
+        let active = ADAPTIVE_SPEED_UP_THRESHOLD + 1;
+        assert_eq!(next_interval(10_000, 10_000, active), 5_000);
+        assert_eq!(next_interval(2_500, 10_000, active), 2_500);
+        assert_eq!(next_interval(1, 1, active), 1);
+        assert_eq!(next_interval(20_000, 10_000, 1), 10_000);
+    }
 }

@@ -16,7 +16,8 @@ use mnemosyne_core::types::{OccupiedPageBits, Page, Segment};
 /// Pops every segment, reclaims cross-thread frees into each page's local
 /// list, and either returns the segment to the OS (if empty) or re-enqueues
 /// it in the orphan pool (if live allocations remain).
-pub(super) fn drain_orphan_pool<B: HasSegmentPool>() {
+pub(super) fn drain_orphan_pool<B: HasSegmentPool>() -> usize {
+    let mut released_bytes = 0usize;
     let pool = B::global_orphan_pool();
     let mut retained_head = core::ptr::null_mut::<Segment>();
 
@@ -53,7 +54,8 @@ pub(super) fn drain_orphan_pool<B: HasSegmentPool>() {
                 Segment::clear_ownership(segment);
                 (*segment).next_owned_segment = core::ptr::null_mut();
                 (*segment).prev_owned_segment = core::ptr::null_mut();
-                mnemosyne_arena::deallocate_segment::<B>(segment);
+                released_bytes = released_bytes
+                    .saturating_add(mnemosyne_arena::deallocate_segment_counted::<B>(segment));
             }
         } else {
             // Live allocations remain — link into the local retain chain.
@@ -84,4 +86,5 @@ pub(super) fn drain_orphan_pool<B: HasSegmentPool>() {
         }
         curr = next;
     }
+    released_bytes
 }

@@ -104,20 +104,47 @@ pub fn wait_for_decay_shutdown(timeout: Duration) -> bool {
 /// never reclaimed. `DefaultBackend` is intentionally absent: it has no
 /// production selector impl and its pools stay empty.
 pub fn decay_step() {
-    decay_step_for_backend::<mnemosyne_backend::MemoryBackendWrapper>();
-    decay_step_for_backend::<mnemosyne_backend::CudaUnifiedBackend>();
-    decay_step_for_backend::<mnemosyne_backend::CudaDeviceBackend>();
-    decay_step_for_backend::<mnemosyne_backend::CudaHbmBackend>();
-    decay_step_for_backend::<mnemosyne_backend::CudaGddrBackend>();
-    decay_step_for_backend::<mnemosyne_backend::CudaHostPinnedBackend>();
-    publish_decay_step();
+    run_decay_step();
 }
 
-fn decay_step_for_backend<B: HasSegmentPool>() {
-    crate::orphan::drain_orphan_pool::<B>();
+pub(super) fn run_decay_step() -> usize {
+    let released = decay_step_for_backend::<mnemosyne_backend::MemoryBackendWrapper>()
+        .saturating_add(decay_step_for_backend::<
+            mnemosyne_backend::CudaUnifiedBackend,
+        >())
+        .saturating_add(decay_step_for_backend::<mnemosyne_backend::CudaDeviceBackend>())
+        .saturating_add(decay_step_for_backend::<mnemosyne_backend::CudaHbmBackend>())
+        .saturating_add(decay_step_for_backend::<mnemosyne_backend::CudaGddrBackend>())
+        .saturating_add(decay_step_for_backend::<
+            mnemosyne_backend::CudaHostPinnedBackend,
+        >());
+    publish_decay_step();
+    released
+}
+
+fn decay_step_for_backend<B: HasSegmentPool>() -> usize {
+    let released = crate::orphan::drain_orphan_pool::<B>();
     // SAFETY: maintenance step only touches backend-owned retained segments
-    // for `B`; no caller-provided pointers are involved.
-    unsafe {
-        mnemosyne_arena::purge_segment_pool::<B>();
+    // for B. No caller-provided pointers are involved.
+    released.saturating_add(unsafe { mnemosyne_arena::purge_segment_pool_counted::<B>() })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::run_decay_step;
+    use mnemosyne_arena::{SEGMENT_MAPPING_SIZE, allocate_segment, deallocate_segment};
+    use mnemosyne_backend::MemoryBackendWrapper;
+
+    #[test]
+    fn counts_only_successful_releases_from_the_sweep() {
+        assert_eq!(run_decay_step(), 0);
+        // SAFETY: The allocation belongs to this backend and nothing else
+        // accesses the segment while it is handed back to the pool.
+        unsafe {
+            let segment = allocate_segment::<MemoryBackendWrapper>().expect("test segment");
+            deallocate_segment::<MemoryBackendWrapper>(segment);
+        }
+        assert_eq!(run_decay_step(), SEGMENT_MAPPING_SIZE);
+        assert_eq!(run_decay_step(), 0);
     }
 }
