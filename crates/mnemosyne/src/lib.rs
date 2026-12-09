@@ -56,6 +56,6 @@ pub use scratch::{
 };
 pub use stats::{
     BinStatsWindow, MemoryStats, decay, memory_stats, memory_stats_generic, memory_stats_json,
-    policy_summary, purge, purge_generic, purge_lazy, purge_standard, reset, reset_generic,
-    top_n_classes,
+    memory_stats_json_generic, policy_summary, purge, purge_generic, purge_lazy, purge_standard,
+    reset, reset_generic, top_n_classes,
 };
