@@ -31,7 +31,7 @@ impl SegmentOwnership {
     ///
     /// `const` in ordinary builds; loom's instrumented atomics are not
     /// const-constructible, so the model build gets a non-const twin.
-    #[cfg(not(loom))]
+    #[cfg(not(mnemosyne_loom))]
     pub const fn unowned() -> Self {
         Self {
             owner: crate::loom_shim::AtomicUsize::new(SegmentOwner::NONE.0),
@@ -39,8 +39,8 @@ impl SegmentOwnership {
         }
     }
 
-    /// Loom-build constructor. See the `cfg(not(loom))` form above.
-    #[cfg(loom)]
+    /// Loom-build constructor. See the `cfg(not(mnemosyne_loom))` form above.
+    #[cfg(mnemosyne_loom)]
     pub fn unowned() -> Self {
         Self {
             owner: crate::loom_shim::AtomicUsize::new(SegmentOwner::NONE.0),

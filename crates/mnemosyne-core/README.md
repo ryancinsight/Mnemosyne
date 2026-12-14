@@ -26,7 +26,7 @@ mnemosyne-memory-core = "0.3"
   `MAX_ALLOC_SIZE` and the alignment rules have one definition.
 - `constants` — segment and page geometry (2 MiB segments, 64 KiB pages).
 - `sync`, `loom_shim` — synchronization primitives, swappable for loom's
-  model-checked equivalents under `cfg(loom)`.
+  model-checked equivalents under `cfg(mnemosyne_loom)`.
 - `abort` — the single authoritative corruption sink.
 
 This crate defines the `MemoryBackend` contract but implements no backend; see

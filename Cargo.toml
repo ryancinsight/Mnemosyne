@@ -71,11 +71,11 @@ debug = true
 strip = "none"
 
 [workspace.lints.rust]
-# `loom` is a cfg set only by the model runs, never by cargo, so declare it or
+# `mnemosyne_loom` is a cfg set only by the model runs, never by cargo, so declare it or
 # every build warns about an unexpected condition name. Declared workspace-wide
 # because member crates inherit `[workspace.lints]` wholesale: a member cannot
 # carry its own `[lints.rust]` table alongside `lints.workspace = true`.
-unexpected_cfgs = { level = "warn", check-cfg = ['cfg(loom)', 'cfg(fuzzing)'] }
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(mnemosyne_loom)', 'cfg(fuzzing)'] }
 
 [workspace.lints.clippy]
 pedantic = { level = "deny", priority = -1 }
