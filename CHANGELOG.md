@@ -8,6 +8,42 @@
   and reclaimed-capacity assertions are tightened, so each of the four named
   mutants fails its test (closes MN-SCRATCH-TEST-STRENGTH).
 
+## Eunomia 0.13 cohort - Unreleased
+
+### Breaking
+
+- [major] `mnemosyne-arena` advances to 0.8.0 and `mnemosyne-memory` to 0.11.0:
+  the workspace requires Eunomia `0.13.0` with no compatibility range, so the
+  `eunomia` feature's `ScratchElement` impls for `eunomia::Complex<f32>` and
+  `eunomia::Complex<f64>` (and their re-export through Memory's scratch module)
+  name the 0.13 datatype provider. Eunomia 0.13's breaking changes (real-only
+  `Complex<T>` components, zero-divisor panics on `I8`/`I16`/`I32`, saturating
+  signed `abs`, `AbsoluteTolerance::ZERO_TOLERANCE`) need no source change here:
+  Mnemosyne uses only `Complex<f32>`/`Complex<f64>` as plain storage.
+- [major] `mnemosyne-local` and `mnemosyne-heap` advance to 0.8.0. Their public
+  bounds name the arena `HasSegmentPool` trait, whose identity moves with Arena
+  0.8; leaving them on Arena 0.7 would link two segment-pool registries.
+- Consumers advance those minor lines together; no compatibility aliases are
+  added.
+
+### Changed
+
+- [patch] `mnemosyne-decay` and `mnemosyne-c-shim` advance to 0.3.4 for their
+  updated internal arena/local dependency edges. Their public non-arena
+  interfaces and the C ABI are unchanged.
+
+### Fixed
+
+- The `dealloc-probe` instrumentation tests serialize on one lock. The probe
+  counters are process-global, so under `cargo test --all-features` libtest's
+  parallel threads interleaved one test's `reset()` and alloc/free pairs with
+  another's reads, failing intermittently with counts such as 257 for 256 or
+  135 for 1. nextest's process-per-test isolation hid the race in CI.
+- The arena's tail- and header-guard tests serialize on one lock for the same
+  reason: with both segment guard features on, each test's reset of the
+  process-global guard recorder could land inside the other's record window,
+  failing `fresh_segment_installs_header_guard_in_page_0` intermittently.
+
 ## Arena 0.7.2 and Memory 0.10.2
 
 ### Changed

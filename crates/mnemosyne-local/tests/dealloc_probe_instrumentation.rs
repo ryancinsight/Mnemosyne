@@ -31,6 +31,22 @@ const ALIGN: usize = 16;
 const BLOCK_SIZE: usize = 64;
 const N: usize = 256;
 
+/// The probe counters are process-global, so tests in this binary that reset,
+/// drive and read them must not interleave. libtest runs them on parallel
+/// threads (nextest's process-per-test hides the race; `cargo test` does not),
+/// and an interleaved `reset()` or extra alloc/free pair from a sibling test
+/// shows up as a wrong count. Each test holds this lock for its whole window.
+static PROBE_WINDOW: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Take the probe window, recovering it if a sibling test panicked while
+/// holding it: the guarded state is the counters, which every test resets
+/// before reading, so a poisoned lock carries no stale invariant.
+fn probe_window() -> std::sync::MutexGuard<'static, ()> {
+    PROBE_WINDOW
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 /// Allocate and free `N` small blocks through the
 /// `thread_alloc` / `thread_free_layout` pair, asserting every dealloc
 /// is captured by the layout-proven same-owner small branch. The
@@ -38,6 +54,7 @@ const N: usize = 256;
 /// current-segment condition keeps every free in the in-place arm.
 #[test]
 fn dealloc_probe_records_layout_small_frees_as_in_place() {
+    let _window = probe_window();
     reset();
     assert_eq!(
         total(),
@@ -112,6 +129,7 @@ fn dealloc_probe_records_layout_small_frees_as_in_place() {
 /// comparator row without adding probe overhead to the production build.
 #[test]
 fn dealloc_probe_records_maximum_small_free_as_in_place() {
+    let _window = probe_window();
     reset();
 
     // SAFETY: `MAX_SMALL_ALLOC_SIZE` is the validated upper bound of the
@@ -156,6 +174,7 @@ fn dealloc_probe_records_maximum_small_free_as_in_place() {
 /// A/B scripts) lean on to scope a fresh measurement window.
 #[test]
 fn dealloc_probe_reset_clears_every_arm() {
+    let _window = probe_window();
     // Pre-populate every counter through the public API and assert
     // the start state is non-zero so the post-reset assertion below
     // is meaningful (catches a regression in which reset() runs

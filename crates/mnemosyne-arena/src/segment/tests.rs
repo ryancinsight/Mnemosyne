@@ -65,6 +65,25 @@ static GUARD_PTRS: [AtomicUsize; 2] = [AtomicUsize::new(0), AtomicUsize::new(0)]
 #[cfg(any(feature = "segment-tail-guards", feature = "segment-header-guards"))]
 static GUARD_SIZES: [AtomicUsize; 2] = [AtomicUsize::new(0), AtomicUsize::new(0)];
 
+/// The guard recorder and its pool are process-global, and libtest runs the
+/// tail- and header-guard tests on parallel threads when both features are on
+/// (`--all-features`; nextest's process-per-test isolation hides the race).
+/// One test's reset of `GUARD_CALLS`/`GUARD_PTRS` or its own guard calls would
+/// otherwise land inside the other's record window. Each guard test holds this
+/// lock from its reset through its release.
+#[cfg(any(feature = "segment-tail-guards", feature = "segment-header-guards"))]
+static GUARD_RECORDING_WINDOW: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Take the guard-recording window, recovering it if a sibling test panicked
+/// while holding it: every holder resets the recorder before reading it, so a
+/// poisoned lock carries no stale invariant.
+#[cfg(any(feature = "segment-tail-guards", feature = "segment-header-guards"))]
+fn guard_recording_window() -> std::sync::MutexGuard<'static, ()> {
+    GUARD_RECORDING_WINDOW
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 #[cfg(any(feature = "segment-tail-guards", feature = "segment-header-guards"))]
 impl MemoryBackend for GuardRecordingBackend {
     const SUPPORTS_MAKE_GUARD: bool = true;
@@ -244,6 +263,7 @@ fn fresh_segment_install_increments_guard_telemetry_and_round_trips() {
 #[cfg(feature = "segment-tail-guards")]
 #[test]
 fn fresh_segment_installs_tail_guard_in_alignment_slack() {
+    let _window = guard_recording_window();
     while GuardRecordingBackend::global_segment_pool().pop().is_some() {}
     GUARD_CALLS.store(0, Ordering::Relaxed);
     for i in 0..2 {
@@ -281,6 +301,7 @@ fn fresh_segment_installs_tail_guard_in_alignment_slack() {
 #[cfg(feature = "segment-header-guards")]
 #[test]
 fn fresh_segment_installs_header_guard_in_page_0() {
+    let _window = guard_recording_window();
     while GuardRecordingBackend::global_segment_pool().pop().is_some() {}
     GUARD_CALLS.store(0, Ordering::Relaxed);
     for i in 0..2 {
