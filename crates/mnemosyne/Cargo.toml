@@ -20,7 +20,7 @@ mnemosyne-heap = { path = "../mnemosyne-heap", version = "0.8.0", optional = tru
 mnemosyne-arena = { path = "../mnemosyne-arena", version = "0.8.0" }
 mnemosyne-backend = { path = "../mnemosyne-backend", version = "0.6.0" }
 mnemosyne-core = { package = "mnemosyne-memory-core", path = "../mnemosyne-core", version = "0.3.0" }
-mnemosyne-decay = { path = "../mnemosyne-decay", version = "0.3.4" }
+mnemosyne-decay = { path = "../mnemosyne-decay", version = "0.4.0" }
 mnemosyne-prof = { path = "../mnemosyne-prof", version = "0.2.1" }
 eunomia = { workspace = true, optional = true }
 

@@ -23,14 +23,19 @@
 - [major] `mnemosyne-local` and `mnemosyne-heap` advance to 0.8.0. Their public
   bounds name the arena `HasSegmentPool` trait, whose identity moves with Arena
   0.8; leaving them on Arena 0.7 would link two segment-pool registries.
+- [major] `mnemosyne-decay` advances to 0.4.0. Its public API names no arena
+  type, but `decay_step` drains the segment and orphan pools keyed by Arena's
+  `HasSegmentPool`. As a 0.3.x patch it would satisfy the published
+  `mnemosyne-local` 0.7's `^0.3.3` requirement while draining Arena 0.8 pools
+  that Local 0.7 never fills, so segments would silently never be reclaimed.
+  Earlier 0.3.x patches crossed Arena minors the same way; this ends that.
 - Consumers advance those minor lines together; no compatibility aliases are
   added.
 
 ### Changed
 
-- [patch] `mnemosyne-decay` and `mnemosyne-c-shim` advance to 0.3.4 for their
-  updated internal arena/local dependency edges. Their public non-arena
-  interfaces and the C ABI are unchanged.
+- [patch] `mnemosyne-c-shim` advances to 0.3.4 for its updated internal
+  dependency edges. It exposes only the C ABI, which is unchanged.
 
 ### Fixed
 
