@@ -86,15 +86,15 @@ impl AtomicFreeList {
     /// `const` in ordinary builds so `Page::new()` can stay const. Loom's
     /// instrumented atomics are not const-constructible, so the model build
     /// gets a non-const form; nothing in the shipped allocator changes.
-    #[cfg(not(loom))]
+    #[cfg(not(mnemosyne_loom))]
     pub const fn new() -> Self {
         Self {
             head: AtomicPtr::new(core::ptr::null_mut()),
         }
     }
 
-    /// Loom-build constructor. See the `cfg(not(loom))` form above.
-    #[cfg(loom)]
+    /// Loom-build constructor. See the `cfg(not(mnemosyne_loom))` form above.
+    #[cfg(mnemosyne_loom)]
     pub fn new() -> Self {
         Self {
             head: AtomicPtr::new(core::ptr::null_mut()),

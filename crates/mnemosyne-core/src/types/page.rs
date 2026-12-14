@@ -73,10 +73,10 @@ unsafe impl Sync for Page {}
 impl Page {
     /// Creates a new uninitialized `Page`.
     ///
-    /// Non-`const` under `cfg(loom)` only: loom's instrumented atomics cannot be
-    /// built in a const context. The shipped allocator keeps the const form.
-    #[cfg_attr(not(loom), doc = "")]
-    #[cfg(not(loom))]
+    /// Non-`const` under `cfg(mnemosyne_loom)` only: loom's instrumented
+    /// atomics cannot be built in a const context. The shipped allocator keeps the const form.
+    #[cfg_attr(not(mnemosyne_loom), doc = "")]
+    #[cfg(not(mnemosyne_loom))]
     pub const fn new() -> Self {
         Self {
             free: None,
@@ -93,8 +93,8 @@ impl Page {
         }
     }
 
-    /// Loom-build constructor. See the `cfg(not(loom))` form above.
-    #[cfg(loom)]
+    /// Loom-build constructor. See the `cfg(not(mnemosyne_loom))` form above.
+    #[cfg(mnemosyne_loom)]
     pub fn new() -> Self {
         Self {
             free: None,

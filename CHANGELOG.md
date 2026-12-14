@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+### Fixed
+
+- [patch] `mnemosyne-memory-core` 0.3.1 names its model-checking cfg
+  `mnemosyne_loom` instead of `loom`. `RUSTFLAGS` applies to every crate in a
+  build, so a consumer running its own loom models with `--cfg loom` (Moirai's
+  `Loom channel models` job) switched this crate onto loom's atomics without
+  `loom` in its dependency graph and failed to compile (`E0433`). Since the
+  Loom isolation of bd148a5 only the `verification/loom` workspace has `loom`,
+  so the cfg it sets must be private to it.
+
 ### Changed
 
 - Scratch tests: `ScratchBank::release`/`reset` gain direct tests and the growth
