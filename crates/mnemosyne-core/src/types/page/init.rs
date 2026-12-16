@@ -21,6 +21,57 @@ const fn gcd(mut a: usize, mut b: usize) -> usize {
     a
 }
 
+/// Linear stride for a free-list permutation of `n` blocks.
+///
+/// The stride is coprime to `n`, so adding it modulo `n` visits every index.
+/// It is also not congruent to ±1 when any other coprime residue exists. The
+/// initializer splits that orbit by index parity into two lists, and
+/// allocation alternates the lists, which rebuilds the orbit in order. A ±1
+/// stride is then the same address sequence as the unrandomized bump cursor.
+/// Seeds in that class made `SecurePolicy` allocations look consecutive
+/// (`encoding::test_randomized_allocation_policy` on aarch64).
+const fn permutation_stride(random_value: usize, n: usize) -> usize {
+    if n <= 1 {
+        return 1;
+    }
+    let mut stride = random_value % n;
+    if stride == 0 {
+        stride = 1;
+    }
+    let origin = stride;
+    let mut steps = 0;
+    while steps < n {
+        if gcd(stride, n) == 1 && !sequential_stride(stride, n) {
+            return stride;
+        }
+        stride = next_residue(stride, n);
+        if stride == origin {
+            break;
+        }
+        steps += 1;
+    }
+    // n whose only coprime residues are ±1 (n < 5, and n = 6) cannot avoid
+    // a sequential orbit. Keep the historical coprime choice.
+    stride = origin;
+    steps = 0;
+    while steps < n {
+        if gcd(stride, n) == 1 {
+            return stride;
+        }
+        stride = next_residue(stride, n);
+        steps += 1;
+    }
+    1
+}
+
+const fn sequential_stride(stride: usize, n: usize) -> bool {
+    stride == 1 || stride + 1 == n
+}
+
+const fn next_residue(stride: usize, n: usize) -> usize {
+    if stride + 1 == n { 1 } else { stride + 1 }
+}
+
 /// Tries to carve the next block from a page's uninitialized bump range.
 ///
 /// Non-generic: bump allocation needs only page-metadata arithmetic with no
@@ -239,17 +290,7 @@ impl Page {
                 return;
             }
 
-            // Find a stride coprime to N.
-            let mut stride = (random_value as usize) % n;
-            if stride == 0 {
-                stride = 1;
-            }
-            while gcd(stride, n) != 1 {
-                stride = (stride + 1) % n;
-                if stride == 0 {
-                    stride = 1;
-                }
-            }
+            let stride = permutation_stride(random_value as usize, n);
 
             // Start index
             let start = (random_value >> 16) as usize % n;

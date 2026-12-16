@@ -279,6 +279,70 @@ fn reclaim_if_present_for_policy_keeps_randomized_head_selection() {
         dealloc(segment_ptr as *mut u8, layout);
     }
 }
+
+/// Seeds whose low bits used to select stride ±1 on a 4096-block page.
+/// Alternating the parity lists then handed out adjacent blocks, the same
+/// layout as the unrandomized bump cursor. `5 << 16` places the reverse
+/// stride (`0xFFF`, which is `n - 1`) on a start index inside the sampled
+/// prefix, so the old orbit did not wrap before the assertion could see it.
+const SEQUENTIAL_STRIDE_SEEDS: [u64; 2] = [1, (5 << 16) | 0xFFF];
+
+#[test]
+fn randomized_page_free_list_keeps_unit_stride_seeds_off_the_bump_order() {
+    assert_eq!(
+        crate::size_class::class_to_max_blocks(0),
+        0x1000,
+        "the seeds above are the ±1 residues of a 4096-block page"
+    );
+    for random_value in SEQUENTIAL_STRIDE_SEEDS {
+        let layout = segment_layout();
+        let segment_ptr = unsafe { alloc_zeroed(layout) as *mut Segment };
+        assert!(
+            !segment_ptr.is_null(),
+            "alloc_zeroed failed to allocate segment"
+        );
+        unsafe { Segment::initialize(segment_ptr, segment_ptr as *mut u8, 0) };
+        const PAGE_INDEX: usize = 1;
+        let page = unsafe { &raw mut (*segment_ptr).pages[PAGE_INDEX] };
+        unsafe {
+            (*page).block_size = 16;
+            (*page).size_class = 0;
+            let page_start = Page::page_start_in_segment(segment_ptr, PAGE_INDEX);
+            Page::initialize_free_list_in_segment::<RandomizedTestPolicy>(
+                segment_ptr,
+                PAGE_INDEX,
+                page_start,
+                random_value,
+            );
+            assert_eq!(
+                (*page).initialized_blocks as usize,
+                (*page).max_blocks(),
+                "seed {random_value} must install the full permutation"
+            );
+            assert!(
+                (*page).free.is_some() && (*page).secondary_free.is_some(),
+                "seed {random_value} must populate both free-list heads"
+            );
+            let block_size = (*page).block_size as usize;
+            let mut previous: Option<usize> = None;
+            for alloc_count in 0..8u32 {
+                (*page).alloc_count = alloc_count;
+                let block = Page::pop_block::<RandomizedTestPolicy>(page);
+                let addr = block.as_ptr() as usize;
+                if let Some(prev) = previous {
+                    assert_ne!(
+                        addr.abs_diff(prev),
+                        block_size,
+                        "seed {random_value:#x} rebuilt sequential addresses at allocation {alloc_count}"
+                    );
+                }
+                previous = Some(addr);
+            }
+            dealloc(segment_ptr as *mut u8, layout);
+        }
+    }
+}
+
 #[test]
 fn standard_policy_keeps_secondary_free_list_active_when_present() {
     let layout = segment_layout();
