@@ -91,10 +91,27 @@ impl BinStatsWindow {
         self.sum_delta_field(|s| s.alloc_count)
     }
 
-    /// Total live bytes at the end of the window minus the start.
+    /// Sum of increases in estimated live bytes across size classes.
+    ///
+    /// Decreases in individual classes do not offset growth in other classes.
+    #[deprecated(note = "Use net_live_bytes_delta for signed net change")]
     #[must_use]
     pub fn total_live_bytes_delta(&self) -> u64 {
-        self.sum_delta_field(|s| s.live_bytes())
+        self.sum_delta_field(mnemosyne_local::BinSnapshot::live_bytes)
+    }
+
+    /// Net change in live bytes across small size classes, based on their
+    /// allocation and free counters. A negative result represents a release
+    /// of live bytes. Use within a window that does not cross a bin-stats reset.
+    ///
+    /// The result saturates at the limits of `i64`.
+    #[must_use]
+    pub fn net_live_bytes_delta(&self) -> i64 {
+        let net_bytes = self.delta().iter().fold(0i128, |total, bin| {
+            let net_blocks = i128::from(bin.alloc_count) - i128::from(bin.dealloc_count);
+            total + net_blocks * bin.block_size as i128
+        });
+        net_bytes.clamp(i128::from(i64::MIN), i128::from(i64::MAX)) as i64
     }
 
     /// Total user-requested bytes during the window across all size classes.
@@ -117,10 +134,13 @@ impl BinStatsWindow {
             .iter()
             .map(|s| s.requested_bytes)
             .fold(0, u64::saturating_add);
-        if alloc == 0 || req == 0 {
-            return 0.0;
-        }
-        let waste = alloc.saturating_sub(req);
-        (waste as f64 / alloc as f64).min(1.0)
+        internal_fragmentation(alloc, req)
     }
+}
+
+pub(super) fn internal_fragmentation(allocated: u64, requested: u64) -> f64 {
+    if allocated == 0 || requested == 0 {
+        return 0.0;
+    }
+    allocated.saturating_sub(requested) as f64 / allocated as f64
 }

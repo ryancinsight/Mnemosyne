@@ -24,6 +24,8 @@ pub struct MemoryStats {
     pub page_reset_calls: usize,
     /// Cumulative byte count passed to confirmed `page_reset` calls.
     pub page_reset_bytes: usize,
+    /// Cumulative bytes of backing released by confirmed decommit calls.
+    pub decommit_bytes: usize,
     /// Number of confirmed backend `make_guard` calls (Unix `mprotect(PROT_NONE)`,
     /// Windows `VirtualProtect(PAGE_NOACCESS)`).
     pub guard_install_calls: usize,
@@ -95,6 +97,7 @@ impl Default for MemoryStats {
             unmap_calls: 0,
             page_reset_calls: 0,
             page_reset_bytes: 0,
+            decommit_bytes: 0,
             guard_install_calls: 0,
             guard_install_bytes: 0,
             retained_free_segments: 0,
@@ -152,11 +155,9 @@ impl MemoryStats {
         kv_usize!("unmap_calls", self.unmap_calls, true);
         kv_usize!("page_reset_calls", self.page_reset_calls, true);
         kv_usize!("page_reset_bytes", self.page_reset_bytes, true);
-        kv_usize!(
-            "decommit_bytes",
-            mnemosyne_backend::backend_memory_stats().decommit_bytes,
-            true
-        );
+        kv_usize!("decommit_bytes", self.decommit_bytes, true);
+        kv_usize!("guard_install_calls", self.guard_install_calls, true);
+        kv_usize!("guard_install_bytes", self.guard_install_bytes, true);
         kv_usize!("purged_bytes", self.purged_bytes, true);
         kv_usize!("retained_free_segments", self.retained_free_segments, true);
         kv_usize!(
@@ -196,6 +197,21 @@ impl MemoryStats {
             true
         );
         kv_usize!("recycle_sweeps", self.recycle_sweeps, true);
+        out.push_str(",\"size_class_occupancy\":[");
+        for (index, occupancy) in self.size_class_occupancy.iter().enumerate() {
+            if index > 0 {
+                out.push(',');
+            }
+            let _ = write!(
+                out,
+                r#"{{"active_pages":{},"empty_pages":{},"live_allocations":{},"total_slots":{}}}"#,
+                occupancy.active_pages,
+                occupancy.empty_pages,
+                occupancy.live_allocations,
+                occupancy.total_slots,
+            );
+        }
+        out.push(']');
         // Per-bin array
         out.push_str(",\"bins\":[");
         for (i, bin) in bins.iter().enumerate() {

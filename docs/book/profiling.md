@@ -94,8 +94,10 @@ non-default policy or backend; a snapshot for the wrong policy/backend reads a
 different allocator cache rather than inferring the active one.
 
 `memory_stats_json()` serializes the same snapshot plus per-size-class bins for
-external analysis. The JSON and text report paths are diagnostic boundaries;
-they allocate and perform I/O outside the allocator hot path.
+external analysis. Use `memory_stats_json_generic::<P, B>()` to select the
+policy and backend supplying the JSON report's calling-thread and pool
+counters. The bin counters are process-wide. The JSON and text report paths are
+diagnostic boundaries outside the allocator hot path.
 
 ## Measurement hygiene
 
