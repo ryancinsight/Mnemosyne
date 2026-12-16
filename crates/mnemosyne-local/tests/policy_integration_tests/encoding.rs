@@ -134,6 +134,9 @@ fn test_randomized_allocation_policy() {
         std_consecutive,
         "StandardPolicy allocations must be consecutive"
     );
+    // The secure page's stride is coprime to the block count and not ±1, so
+    // alternating its two parity lists cannot rebuild a run of adjacent blocks.
+    // A ±1 stride is the bump order; that seed class is what failed here.
     assert!(
         !sec_consecutive,
         "SecurePolicy allocations must be non-consecutive (randomized)"
