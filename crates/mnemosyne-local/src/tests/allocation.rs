@@ -31,11 +31,11 @@ fn small_alloc_returns_block_aligned_ptr_outside_metadata_page() {
         );
         let page = unsafe { &(*segment).pages[page_index] };
         assert!(
-            page.block_size > 0,
+            !page.block_size.is_zero(),
             "alloc({req_size}, {req_align}) targeted an uninitialized page"
         );
-        let block_stride = page.block_size as usize;
-        let offset = ptr_val & (PAGE_SIZE - 1);
+        let block_stride = page.block_size.as_usize();
+        let offset = ptr_val & (ALLOC_PAGE_BYTES - 1);
         assert_eq!(
             offset % block_stride,
             0,

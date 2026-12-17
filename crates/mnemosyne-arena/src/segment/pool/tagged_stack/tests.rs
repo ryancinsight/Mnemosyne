@@ -2,6 +2,7 @@
 //! concurrent conservation, and lock-free `try_push` behaviour.
 
 use super::*;
+use themis::NumaNodeId;
 
 /// Allocates a boxed `Segment` through the production initializer.
 ///
@@ -19,7 +20,11 @@ fn boxed(raw: usize) -> *mut Segment {
     // and `Segment` requires only that the target be valid for writes here — the
     // pool tests never depend on `SEGMENT_ALIGN` addressing.
     unsafe {
-        Segment::initialize(segment, segment.cast::<u8>().map_addr(|_| raw), 0);
+        Segment::initialize(
+            segment,
+            segment.cast::<u8>().map_addr(|_| raw),
+            NumaNodeId::ZERO,
+        );
     }
     segment
 }

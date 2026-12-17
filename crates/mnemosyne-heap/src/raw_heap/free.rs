@@ -42,13 +42,13 @@ impl<P: AllocPolicy, B: HasSegmentPool + LocalAllocatorSelector<B>> RawHeap<P, B
             // SAFETY: `ptr`, `page`, and `page_index` are the live triple just
             // derived from a valid allocation; `allocation_size` only reads
             // metadata inside the originating segment/mapping.
-            let size = unsafe { allocation_size(ptr, page, page_index) };
-            mnemosyne_prof::on_free(ptr, size);
+            let freed = unsafe { allocation_size(ptr, page, page_index) };
+            mnemosyne_prof::on_free(ptr, freed);
         }
 
         // SAFETY: `page` is the live page projection recovered above; its
         // `block_size` is initialized for every allocated block.
-        if page_index == 0 || unsafe { (*page).block_size } == 0 {
+        if page_index == 0 || unsafe { (*page).block_size }.is_zero() {
             // SAFETY: `page_index == 0` or a zero `block_size` identifies a
             // large/huge allocation, whose deallocation path `ptr` was routed
             // through at alloc time; the `# Safety` contract guarantees `ptr`
@@ -61,7 +61,7 @@ impl<P: AllocPolicy, B: HasSegmentPool + LocalAllocatorSelector<B>> RawHeap<P, B
             // SAFETY: small-page free — `(*page).block_size` is the exact block
             // stride of `page`, and `ptr` is a live block of that page, so
             // poisoning `block_size` bytes stays within the block.
-            unsafe { poison_freed_bytes::<P>(ptr, (*page).block_size as usize) };
+            unsafe { poison_freed_bytes::<P>(ptr, (*page).block_size.as_usize()) };
         }
 
         // SAFETY: `ptr` is a small-page block (`page_index != 0`,
@@ -161,21 +161,23 @@ unsafe fn allocation_size(
     ptr: *mut u8,
     page: *const mnemosyne_core::types::Page,
     page_index: usize,
-) -> usize {
+) -> mnemosyne_core::FreedExtent {
     // SAFETY: the caller passes the live page projection matching `ptr`; the
     // raw form keeps this read off a whole-`Page` reference so it composes
     // with the segment-rooted writes on the free path.
-    if page_index == 0 || unsafe { (*page).block_size } == 0 {
+    if page_index == 0 || unsafe { (*page).block_size }.is_zero() {
         // SAFETY: large/huge classification — the owning `*mut Segment` lives
         // in the slot directly preceding the user payload (written at alloc
         // time), so this read recovers the live segment pointer.
         let segment = unsafe { *((ptr as *mut *mut Segment).sub(1)) };
         // SAFETY: `ptr`/`segment` are the live block and its owning segment;
         // `huge_or_large_size` reads only metadata inside that mapping.
-        unsafe { huge_or_large_size(ptr, segment) }
+        mnemosyne_core::FreedExtent::Mapping(mnemosyne_core::HugeMappingBytes::new(unsafe {
+            huge_or_large_size(ptr, segment)
+        }))
     } else {
         // SAFETY: as above — `page` is the live projection for `ptr`.
-        unsafe { (*page).block_size as usize }
+        mnemosyne_core::FreedExtent::Block(unsafe { (*page).block_size })
     }
 }
 

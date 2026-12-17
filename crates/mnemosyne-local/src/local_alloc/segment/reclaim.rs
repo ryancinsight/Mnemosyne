@@ -209,7 +209,7 @@ impl<B: HasSegmentPool> ThreadAllocator<B> {
                     total_allocations += (*pg).alloc_count;
 
                     if (*pg).alloc_count == 0 && ((*pg).list_state == 1 || (*pg).list_state == 2) {
-                        let class = (*pg).size_class as usize;
+                        let class = (*pg).size_class.index();
                         let is_only_active =
                             crate::free_helpers::is_sole_active_page(self.active_pages[class], pg);
                         if !is_only_active {
@@ -270,7 +270,7 @@ unsafe fn unlink_segment_pages<B: HasSegmentPool>(
         let state = unsafe { (*pg).list_state };
         if state == 1 || state == 2 {
             // SAFETY: list_state 1/2 means `pg` is in the active/full list.
-            let class = unsafe { (*pg).size_class } as usize;
+            let class = unsafe { (*pg).size_class }.index();
             unsafe { alloc.unlink_page(pg, class) };
         } else if state == 3 {
             // SAFETY: list_state 3 means `pg` is in the empty-page list.

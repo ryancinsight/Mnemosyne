@@ -39,15 +39,21 @@ pub use prof_api::{
 };
 
 /// Minimum alignment the C `malloc`/`calloc`/`realloc` family must
-/// guarantee. The C standard requires the result to be suitably aligned
-/// for any object with a fundamental alignment requirement; on every
-/// supported 64-bit target that is `max_align_t == 16`.
-pub(crate) const MALLOC_ALIGN: usize = 16;
+/// guarantee. This is [`mnemosyne_core::MIN_BLOCK_SIZE`], the one alignment
+/// the small-path classes already provide, not a second copy of `16`.
+pub(crate) use mnemosyne_core::MIN_BLOCK_SIZE as MALLOC_ALIGN;
 
 /// POSIX `EINVAL`, returned by `posix_memalign` for an invalid alignment.
-pub(crate) const EINVAL: i32 = 22;
+pub(crate) use libc::EINVAL;
 /// POSIX `ENOMEM`, returned by `posix_memalign` when the allocation fails.
-pub(crate) const ENOMEM: i32 = 12;
+pub(crate) use libc::ENOMEM;
+
+// The C ABI tests and the historical constants agree with libc on the
+// platforms this shim is built for. A libc that renumbers these fails here
+// instead of returning a silent wrong errno.
+const _: () = assert!(MALLOC_ALIGN == 16);
+const _: () = assert!(EINVAL == 22);
+const _: () = assert!(ENOMEM == 12);
 
 #[cfg(test)]
 mod tests;

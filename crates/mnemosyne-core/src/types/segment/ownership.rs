@@ -34,7 +34,7 @@ impl SegmentOwnership {
     #[cfg(not(mnemosyne_loom))]
     pub const fn unowned() -> Self {
         Self {
-            owner: crate::loom_shim::AtomicUsize::new(SegmentOwner::NONE.0),
+            owner: crate::loom_shim::AtomicUsize::new(SegmentOwner::NONE.to_raw_token()),
             allocator: crate::loom_shim::AtomicPtr::new(core::ptr::null_mut()),
         }
     }
@@ -43,7 +43,7 @@ impl SegmentOwnership {
     #[cfg(mnemosyne_loom)]
     pub fn unowned() -> Self {
         Self {
-            owner: crate::loom_shim::AtomicUsize::new(SegmentOwner::NONE.0),
+            owner: crate::loom_shim::AtomicUsize::new(SegmentOwner::NONE.to_raw_token()),
             allocator: crate::loom_shim::AtomicPtr::new(core::ptr::null_mut()),
         }
     }
@@ -55,14 +55,14 @@ impl SegmentOwnership {
     /// the identity.
     #[inline(always)]
     pub fn owner(&self) -> SegmentOwner {
-        SegmentOwner(self.owner.load(crate::loom_shim::Ordering::Acquire))
+        SegmentOwner::from_raw_token(self.owner.load(crate::loom_shim::Ordering::Acquire))
     }
 
     /// Publishes the owner.
     #[inline(always)]
     pub fn set_owner(&self, owner: SegmentOwner) {
         self.owner
-            .store(owner.0, crate::loom_shim::Ordering::Release);
+            .store(owner.to_raw_token(), crate::loom_shim::Ordering::Release);
     }
 
     /// Reads the owner's allocator cache.

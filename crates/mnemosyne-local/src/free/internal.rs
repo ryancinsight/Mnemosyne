@@ -141,7 +141,7 @@ unsafe fn do_local_free_internal_raw<B: HasSegmentPool>(
         count == 0
     };
 
-    let class = unsafe { (*page).size_class } as usize;
+    let class = unsafe { (*page).size_class }.index();
     let page_ptr = unsafe { NonNull::new_unchecked(page) };
 
     // SAFETY: `alloc: &mut ThreadAllocator<B>` proves exclusive access.

@@ -29,14 +29,17 @@ fn free_after_leak_detector_disable_drains_resident_samples() {
     // dereference it, so a synthetic address keeps this test independent of
     // the real allocator.
     let ptr = 0x0006_4000_usize as *mut u8;
-    crate::on_alloc(ptr, 256);
+    crate::on_alloc(ptr, mnemosyne_core::RequestedBytes::new(256));
     assert!(
         crate::sampler::has_active_sample_for(ptr as usize),
         "leak detector must record the allocation as a resident sample"
     );
 
     crate::disable_leak_detector();
-    crate::on_free(ptr, 256);
+    crate::on_free(
+        ptr,
+        mnemosyne_core::FreedExtent::Block(mnemosyne_core::BlockBytes::new(256)),
+    );
     assert!(
         !crate::sampler::has_active_sample_for(ptr as usize),
         "a free after disabling the leak detector must drain the resident sample"
@@ -71,20 +74,26 @@ fn leak_detector_tracks_allocations_despite_stale_sampling_budget() {
     // Seed this thread's sampling budget: one sampled allocation under a 1 GiB
     // Poisson interval leaves `bytes_until_sample` ≈ 1 GiB (the probability of
     // an exponential draw below the 64-byte probe is ~6e-8, i.e. negligible).
-    crate::enable_profiling(1 << 30);
+    crate::enable_profiling(mnemosyne_core::SampleInterval::new(1 << 30));
     let warm = 0x0007_0000_usize as *mut u8;
-    crate::on_alloc(warm, 64);
-    crate::on_free(warm, 64);
+    crate::on_alloc(warm, mnemosyne_core::RequestedBytes::new(64));
+    crate::on_free(
+        warm,
+        mnemosyne_core::FreedExtent::Block(mnemosyne_core::BlockBytes::new(64)),
+    );
     crate::disable_profiling();
 
     crate::enable_leak_detector();
     let ptr = 0x0007_4000_usize as *mut u8;
-    crate::on_alloc(ptr, 64);
+    crate::on_alloc(ptr, mnemosyne_core::RequestedBytes::new(64));
     assert!(
         crate::sampler::has_active_sample_for(ptr as usize),
         "leak detector must track an allocation despite a stale sampling budget"
     );
-    crate::on_free(ptr, 64);
+    crate::on_free(
+        ptr,
+        mnemosyne_core::FreedExtent::Block(mnemosyne_core::BlockBytes::new(64)),
+    );
     assert!(!crate::sampler::has_active_sample_for(ptr as usize));
 
     crate::reset_profiler_for_testing();

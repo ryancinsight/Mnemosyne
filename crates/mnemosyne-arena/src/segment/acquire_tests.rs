@@ -76,7 +76,7 @@ fn park_orphan_with_live_blocks() -> *mut Segment {
     // SAFETY: `orphan` is an initialized, exclusively-owned segment, and page
     // 1 is inside its page array.
     unsafe {
-        (*orphan).pages[1].block_size = ORPHAN_BLOCK_SIZE;
+        (*orphan).pages[1].block_size = mnemosyne_core::BlockBytes::new(ORPHAN_BLOCK_SIZE);
         (*orphan).pages[1].alloc_count = ORPHAN_LIVE_BLOCKS;
         (*orphan).page_occupied_mask |= 1 << 1;
         WATCHED_MAPPING.store((*orphan).raw_alloc_ptr as usize, Ordering::Relaxed);

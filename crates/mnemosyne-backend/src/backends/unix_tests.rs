@@ -138,7 +138,5 @@ fn large_non_multiple_allocation_receives_hugepage_hint() {
     );
 }
 
-/// 4 KiB is the system page size on every Linux configuration this test
-/// runs against; explicit to avoid importing `mnemosyne_core::PAGE_SIZE`
-/// (which is the allocator-domain page size of 64 KiB, not the OS page).
-const PAGE_SIZE_FALLBACK: usize = 4096;
+/// The operating-system page, not the allocator's 64 KiB page.
+const PAGE_SIZE_FALLBACK: usize = mnemosyne_core::OS_PAGE_BYTES;

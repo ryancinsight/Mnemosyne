@@ -1,7 +1,9 @@
 //! The suffix a huge allocation reports, at an ordinary base and at the
 //! top of the address space.
 
+use crate::quantity::HugeMappingBytes;
 use crate::types::Segment;
+use themis::NumaNodeId;
 
 #[test]
 fn huge_mapping_suffix_uses_raw_mapping_base() {
@@ -10,12 +12,12 @@ fn huge_mapping_suffix_uses_raw_mapping_base() {
     let mut mapping = std::vec![0_u8; 0x4000];
     let raw = mapping.as_mut_ptr();
     unsafe {
-        Segment::initialize(segment, raw, 0);
-        (*segment).pages[0].block_size = 0x4000;
+        Segment::initialize(segment, raw, NumaNodeId::ZERO);
+        (*segment).huge_mapping_bytes = HugeMappingBytes::new(0x4000);
     }
 
     let expected_key =
-        (segment as usize).wrapping_add(crate::constants::PAGE_SIZE) ^ (usize::MAX / 3);
+        (segment as usize).wrapping_add(crate::constants::ALLOC_PAGE_BYTES) ^ (usize::MAX / 3);
     assert_eq!(
         unsafe { (*segment).keys[1] },
         expected_key,
@@ -43,8 +45,8 @@ fn huge_mapping_suffix_is_address_space_safe() {
     let base = usize::MAX - 0x4000;
     let raw = core::ptr::without_provenance_mut::<u8>(base);
     unsafe {
-        Segment::initialize(segment, raw, 0);
-        (*segment).pages[0].block_size = 0x4000;
+        Segment::initialize(segment, raw, NumaNodeId::ZERO);
+        (*segment).huge_mapping_bytes = HugeMappingBytes::new(0x4000);
     }
 
     let user_ptr = core::ptr::without_provenance::<u8>(base + 0x1800);

@@ -313,14 +313,14 @@ impl AtomicFreeList {
 /// # Panics
 ///
 /// Aborts the process via [`crate::abort::abort_on_corruption`] if the chain
-/// exceeds `PAGE_SIZE` nodes, which can only mean a corrupted cycle.
+/// exceeds `ALLOC_PAGE_BYTES` nodes, which can only mean a corrupted cycle.
 #[inline]
 fn walked_chain_len(head: NonNull<Block>, encrypted: bool, cookie: usize) -> usize {
     let mut walked = 0usize;
     let mut current = Some(head);
     while let Some(node) = current {
         walked += 1;
-        if walked > crate::constants::PAGE_SIZE {
+        if walked > crate::constants::ALLOC_PAGE_BYTES {
             crate::abort::abort_on_corruption("Cycle detected in AtomicFreeList");
         }
         // SAFETY: `node` came from the detached chain, so it is a live block;

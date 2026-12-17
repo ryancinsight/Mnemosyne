@@ -14,7 +14,7 @@ fn test_page_reclaim_thread_free() {
         !segment_ptr.is_null(),
         "alloc_zeroed failed to allocate segment"
     );
-    unsafe { Segment::initialize(segment_ptr, segment_ptr as *mut u8, 0) };
+    unsafe { Segment::initialize(segment_ptr, segment_ptr as *mut u8, NumaNodeId::ZERO) };
     // The page is addressed through `segment_ptr` for the whole test rather
     // than through a long-lived `&mut Page`. Pushing to `thread_free` and
     // reclaiming both reach the segment header (for the free-list cookie), and
@@ -24,7 +24,7 @@ fn test_page_reclaim_thread_free() {
     // segment is also the faithful shape.
     const PAGE_INDEX: usize = 1;
     let page = unsafe { &raw mut (*segment_ptr).pages[PAGE_INDEX] };
-    unsafe { (*page).block_size = 16 };
+    unsafe { (*page).block_size = BlockBytes::new(16) };
 
     unsafe {
         let page_start = Page::page_start_in_segment(segment_ptr, PAGE_INDEX);
@@ -67,14 +67,14 @@ fn test_page_reclaim_thread_free_hot_path() {
         !segment_ptr.is_null(),
         "alloc_zeroed failed to allocate segment"
     );
-    unsafe { Segment::initialize(segment_ptr, segment_ptr as *mut u8, 0) };
+    unsafe { Segment::initialize(segment_ptr, segment_ptr as *mut u8, NumaNodeId::ZERO) };
     // Addressed through `segment_ptr` throughout: pushing to `thread_free` and
     // reclaiming both read the segment header for the free-list cookie, and a
     // `&mut Page` held across those accesses is invalidated by them — Tree
     // Borrows disables the page tag, Stacked Borrows pops it.
     const PAGE_INDEX: usize = 1;
     let page = unsafe { &raw mut (*segment_ptr).pages[PAGE_INDEX] };
-    unsafe { (*page).block_size = 16 };
+    unsafe { (*page).block_size = BlockBytes::new(16) };
 
     unsafe {
         let page_start = Page::page_start_in_segment(segment_ptr, PAGE_INDEX);
@@ -152,15 +152,15 @@ fn randomized_page_free_list_uses_seeded_permutation() {
         !segment_ptr.is_null(),
         "alloc_zeroed failed to allocate segment"
     );
-    unsafe { Segment::initialize(segment_ptr, segment_ptr as *mut u8, 0) };
+    unsafe { Segment::initialize(segment_ptr, segment_ptr as *mut u8, NumaNodeId::ZERO) };
     // Addressed through the segment: free-list initialization reads the
     // segment's cookie, and a page borrow held across that access is
     // invalidated by it.
     const PAGE_INDEX: usize = 1;
     let page = unsafe { &raw mut (*segment_ptr).pages[PAGE_INDEX] };
     unsafe {
-        (*page).block_size = 16;
-        (*page).size_class = 0;
+        (*page).block_size = BlockBytes::new(16);
+        (*page).size_class = SizeClass::from_index(0).expect("size class");
     }
 
     unsafe {
@@ -180,7 +180,7 @@ fn randomized_page_free_list_uses_seeded_permutation() {
         let secondary = (*page)
             .secondary_free
             .expect("randomized page keeps a secondary head");
-        let page_end = page_start.addr() + crate::constants::PAGE_SIZE;
+        let page_end = page_start.addr() + crate::constants::ALLOC_PAGE_BYTES;
         for (head, which) in [(primary, "primary"), (secondary, "secondary")] {
             let addr = head.as_ptr().addr();
             assert!(
@@ -226,14 +226,14 @@ fn reclaim_if_present_for_policy_keeps_randomized_head_selection() {
         !segment_ptr.is_null(),
         "alloc_zeroed failed to allocate segment"
     );
-    unsafe { Segment::initialize(segment_ptr, segment_ptr as *mut u8, 0) };
+    unsafe { Segment::initialize(segment_ptr, segment_ptr as *mut u8, NumaNodeId::ZERO) };
 
     const PAGE_INDEX: usize = 1;
     let page = unsafe { &raw mut (*segment_ptr).pages[PAGE_INDEX] };
     let page_start = unsafe { Page::page_start_in_segment(segment_ptr, PAGE_INDEX) };
     unsafe {
-        (*page).block_size = 16;
-        (*page).size_class = 0;
+        (*page).block_size = BlockBytes::new(16);
+        (*page).size_class = SizeClass::from_index(0).expect("size class");
         (*page).alloc_count = 1;
         (*page).free = None;
         (*page).secondary_free = None;
@@ -301,12 +301,12 @@ fn randomized_page_free_list_keeps_unit_stride_seeds_off_the_bump_order() {
             !segment_ptr.is_null(),
             "alloc_zeroed failed to allocate segment"
         );
-        unsafe { Segment::initialize(segment_ptr, segment_ptr as *mut u8, 0) };
+        unsafe { Segment::initialize(segment_ptr, segment_ptr as *mut u8, NumaNodeId::ZERO) };
         const PAGE_INDEX: usize = 1;
         let page = unsafe { &raw mut (*segment_ptr).pages[PAGE_INDEX] };
         unsafe {
-            (*page).block_size = 16;
-            (*page).size_class = 0;
+            (*page).block_size = BlockBytes::new(16);
+            (*page).size_class = SizeClass::from_index(0).expect("size class");
             let page_start = Page::page_start_in_segment(segment_ptr, PAGE_INDEX);
             Page::initialize_free_list_in_segment::<RandomizedTestPolicy>(
                 segment_ptr,
@@ -323,7 +323,7 @@ fn randomized_page_free_list_keeps_unit_stride_seeds_off_the_bump_order() {
                 (*page).free.is_some() && (*page).secondary_free.is_some(),
                 "seed {random_value} must populate both free-list heads"
             );
-            let block_size = (*page).block_size as usize;
+            let block_size = (*page).block_size.as_usize();
             let mut previous: Option<usize> = None;
             for alloc_count in 0..8u32 {
                 (*page).alloc_count = alloc_count;
@@ -351,14 +351,14 @@ fn standard_policy_keeps_secondary_free_list_active_when_present() {
         !segment_ptr.is_null(),
         "alloc_zeroed failed to allocate segment"
     );
-    unsafe { Segment::initialize(segment_ptr, segment_ptr as *mut u8, 0) };
+    unsafe { Segment::initialize(segment_ptr, segment_ptr as *mut u8, NumaNodeId::ZERO) };
 
     const PAGE_INDEX: usize = 1;
     let page = unsafe { &raw mut (*segment_ptr).pages[PAGE_INDEX] };
     let page_start = unsafe { Page::page_start_in_segment(segment_ptr, PAGE_INDEX) };
     unsafe {
-        (*page).block_size = 16;
-        (*page).size_class = 0;
+        (*page).block_size = BlockBytes::new(16);
+        (*page).size_class = SizeClass::from_index(0).expect("size class");
         (*page).free = None;
         (*page).secondary_free = None;
     }

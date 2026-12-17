@@ -4,7 +4,7 @@
 //! release module.
 
 use mnemosyne_core::constants::{
-    MAX_RETAINED_SEGMENTS_LIMIT, PAGE_SIZE, SEGMENT_ALIGN, SEGMENT_SIZE,
+    ALLOC_PAGE_BYTES, MAX_RETAINED_SEGMENTS_LIMIT, OS_PAGE_BYTES, SEGMENT_ALIGN, SEGMENT_SIZE,
 };
 
 mod allocate;
@@ -38,14 +38,14 @@ pub const MAX_RETAINED_SEGMENTS: usize = MAX_RETAINED_SEGMENTS_LIMIT;
 /// page, and never exceeds the reserved mapping. On 16-KiB-page systems this
 /// requests 16 KiB. Unsupported geometry or a kernel-declined request leaves
 /// this best-effort guard inactive; telemetry records confirmed requests only.
-pub const SEGMENT_TAIL_GUARD_SIZE: usize = 4096;
+pub const SEGMENT_TAIL_GUARD_SIZE: usize = OS_PAGE_BYTES;
 
 const _: () = assert!(SEGMENT_TAIL_GUARD_SIZE.is_power_of_two());
 const _: () = assert!(SEGMENT_TAIL_GUARD_SIZE <= SEGMENT_ALIGN);
 
 /// Minimum guard size at the end of Page 0, rounded to whole native OS pages.
 /// A header guard is omitted if it would overlap the live Segment metadata.
-pub const SEGMENT_HEADER_GUARD_SIZE: usize = 4096;
+pub const SEGMENT_HEADER_GUARD_SIZE: usize = OS_PAGE_BYTES;
 
 const _: () = assert!(SEGMENT_HEADER_GUARD_SIZE.is_power_of_two());
-const _: () = assert!(SEGMENT_HEADER_GUARD_SIZE <= PAGE_SIZE);
+const _: () = assert!(SEGMENT_HEADER_GUARD_SIZE <= ALLOC_PAGE_BYTES);

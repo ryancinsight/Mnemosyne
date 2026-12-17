@@ -6,7 +6,7 @@
 //! type definition by Separation of Concerns.
 
 use crate::abort::abort_on_corruption;
-use crate::constants::PAGE_SIZE;
+use crate::constants::ALLOC_PAGE_BYTES;
 use crate::types::page::assert_block_in_page;
 use crate::types::{Block, Page, Segment};
 use core::ptr::NonNull;
@@ -102,7 +102,7 @@ pub unsafe fn try_pop_bump_block(page: *mut Page) -> Option<NonNull<Block>> {
         return None;
     }
 
-    let max_blocks = crate::size_class::class_to_max_blocks(size_class as usize);
+    let max_blocks = crate::size_class::class_to_max_blocks(size_class.index());
     if initialized as usize >= max_blocks {
         return None;
     }
@@ -119,7 +119,7 @@ pub unsafe fn try_pop_bump_block(page: *mut Page) -> Option<NonNull<Block>> {
     // SAFETY: the bump-range invariant established above bounds this block
     // offset within the page and preserves the block's required alignment.
     let block_ptr =
-        unsafe { page_start.add(initialized as usize * block_size as usize) } as *mut Block;
+        unsafe { page_start.add(initialized as usize * block_size.as_usize()) } as *mut Block;
     // SAFETY: `page_start` is non-null and the in-bounds offset keeps the
     // returned block pointer non-null.
     Some(unsafe { NonNull::new_unchecked(block_ptr) })
@@ -180,12 +180,12 @@ impl Page {
         let page_start =
             segment_addr + (unsafe { (*page).page_index as usize } << crate::constants::PAGE_SHIFT);
         // SAFETY: `page` is exclusively owned; `block_size` is initialized.
-        let block_size = unsafe { (*page).block_size } as usize;
+        let block_size = unsafe { (*page).block_size }.as_usize();
         assert_block_in_page(
             block_addr,
             block_size,
             page_start,
-            page_start + PAGE_SIZE,
+            page_start + ALLOC_PAGE_BYTES,
             "pop_block found a free-list node outside its page or misaligned",
         );
         let segment = page.map_addr(|_| segment_addr).cast::<Segment>();
@@ -202,8 +202,8 @@ impl Page {
         let next = match next {
             Some(next) => {
                 let next_addr = next.as_ptr() as usize;
-                let page_end = page_start + crate::constants::PAGE_SIZE;
-                let next_block_size = unsafe { (*page).block_size } as usize;
+                let page_end = page_start + crate::constants::ALLOC_PAGE_BYTES;
+                let next_block_size = unsafe { (*page).block_size }.as_usize();
                 assert_block_in_page(
                     next_addr,
                     next_block_size,
@@ -238,7 +238,7 @@ impl Page {
     ///
     /// `segment` must be a valid segment header, `page_index` must be in range
     /// of its `pages` array, and `page_start` must point to the start of that
-    /// page and be valid for `PAGE_SIZE` reads and writes.
+    /// page and be valid for `ALLOC_PAGE_BYTES` reads and writes.
     pub unsafe fn initialize_free_list_in_segment<P: crate::policy::AllocPolicy>(
         segment: *mut Segment,
         page_index: usize,
@@ -300,13 +300,13 @@ impl Page {
                 unsafe { Segment::cookie_for_dynamic(segment, enable_encryption, page_index) };
 
             // SAFETY: `page` addresses initialized page metadata in `segment`.
-            let block_size = unsafe { (*page).block_size } as usize;
+            let block_size = unsafe { (*page).block_size }.as_usize();
             let mut primary_prev: Option<NonNull<Block>> = None;
             let mut secondary_prev: Option<NonNull<Block>> = None;
             let mut current_idx = start;
             for _ in 0..n {
                 // SAFETY: `current_idx < n = max_blocks()` and `page_start`
-                // is valid for `PAGE_SIZE` per the caller's contract.
+                // is valid for `ALLOC_PAGE_BYTES` per the caller's contract.
                 let block_ptr = unsafe { page_start.add(current_idx * block_size) } as *mut Block;
                 // SAFETY: in-bounds offset keeps `block_ptr` non-null.
                 let block = unsafe { NonNull::new_unchecked(block_ptr) };

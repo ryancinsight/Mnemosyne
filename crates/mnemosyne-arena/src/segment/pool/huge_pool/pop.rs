@@ -8,6 +8,7 @@ use super::super::numa_bucket::{bucket_index as numa_bucket, steal_from};
 use super::GlobalHugePool;
 use super::bucket::{HUGE_POP_FIT_CAP, HUGE_SIZE_BUCKETS, huge_bucket_band, huge_bucket_index};
 use mnemosyne_core::types::Segment;
+use themis::NumaNodeId;
 
 impl GlobalHugePool {
     /// Pops a huge block segment from the pool that is at least `size` bytes, stealing if needed.
@@ -22,10 +23,8 @@ impl GlobalHugePool {
     ///
     /// The returned segment is exclusively owned by the caller.
     #[inline]
-    pub unsafe fn pop(&self, size: usize, numa_node: usize) -> Option<*mut Segment> {
-        let start_node = numa_bucket(
-            u32::try_from(numa_node).expect("invariant: NUMA node identifiers fit in u32"),
-        );
+    pub unsafe fn pop(&self, size: usize, numa_node: NumaNodeId) -> Option<*mut Segment> {
+        let start_node = numa_bucket(numa_node);
         let bucket_idx = huge_bucket_index(size);
 
         // `pop_from_node` already early-returns on an empty node (its leading
@@ -124,7 +123,7 @@ impl GlobalHugePool {
             if let Some(segment) = popped {
                 // SAFETY: the pop transferred exclusive ownership of `segment`
                 // to this caller, so reading its page-0 `block_size` is sound.
-                let block_size = unsafe { (*segment).pages[0].block_size as usize };
+                let block_size = unsafe { (*segment).huge_mapping_bytes.get() };
                 pool_node
                     .total_count
                     .value
@@ -164,7 +163,7 @@ impl GlobalHugePool {
         let mut fit = None;
         while let Some(segment) = bucket.pop_head(band) {
             // SAFETY: `pop_head` transfers exclusive ownership of `segment`.
-            let block_size = unsafe { (*segment).pages[0].block_size as usize };
+            let block_size = unsafe { (*segment).huge_mapping_bytes.get() };
             if block_size >= size {
                 fit = Some(segment);
                 break;

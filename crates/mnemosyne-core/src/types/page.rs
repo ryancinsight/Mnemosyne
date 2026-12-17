@@ -3,6 +3,8 @@
 
 use crate::abort::abort_on_corruption;
 use crate::constants::MIN_BLOCK_SIZE;
+use crate::quantity::BlockBytes;
+use crate::route::SizeClass;
 use crate::sync::AtomicFreeList;
 use crate::types::Block;
 use crate::types::Segment;
@@ -40,7 +42,11 @@ pub struct Page {
     /// Lock-free list of blocks freed by other threads.
     pub thread_free: AtomicFreeList,
     /// Size of the blocks allocated in this page.
-    pub block_size: u32,
+    ///
+    /// A small-page stride. A huge mapping length is
+    /// [`Segment::huge_mapping_bytes`](crate::types::Segment::huge_mapping_bytes),
+    /// not this field.
+    pub block_size: BlockBytes,
     /// Number of active allocations.
     pub alloc_count: u32,
     /// Number of blocks initialized so far (for lazy/bump-allocated fresh pages).
@@ -49,8 +55,8 @@ pub struct Page {
     pub next_page: Option<NonNull<Page>>,
     /// Pointer to the previous page in the thread-local size class list.
     pub prev_page: Option<NonNull<Page>>,
-    /// The size class index of this page.
-    pub size_class: u8,
+    /// The size class of this page.
+    pub size_class: SizeClass,
     /// Current list state of this page (0=None, 1=Active, 2=Full, 3=Empty).
     pub list_state: u8,
     /// Index of this page in its parent segment.
@@ -82,12 +88,12 @@ impl Page {
             free: None,
             secondary_free: None,
             thread_free: AtomicFreeList::new(),
-            block_size: 0,
+            block_size: BlockBytes::ZERO,
             alloc_count: 0,
             initialized_blocks: 0,
             next_page: None,
             prev_page: None,
-            size_class: 0,
+            size_class: SizeClass::ZERO,
             list_state: 0,
             page_index: 0,
         }
@@ -100,12 +106,12 @@ impl Page {
             free: None,
             secondary_free: None,
             thread_free: AtomicFreeList::new(),
-            block_size: 0,
+            block_size: BlockBytes::ZERO,
             alloc_count: 0,
             initialized_blocks: 0,
             next_page: None,
             prev_page: None,
-            size_class: 0,
+            size_class: SizeClass::ZERO,
             list_state: 0,
             page_index: 0,
         }
@@ -170,7 +176,7 @@ impl Page {
     /// Returns the maximum number of blocks that can fit in this page.
     #[inline(always)]
     pub fn max_blocks(&self) -> usize {
-        crate::size_class::class_to_max_blocks(self.size_class as usize)
+        crate::size_class::class_to_max_blocks(self.size_class.index())
     }
 
     /// Returns the page-wake threshold for a given size class under a policy's
@@ -219,7 +225,7 @@ impl Page {
         if unsafe { (*page).secondary_free }.is_none() {
             return false;
         }
-        let block_size = unsafe { (*page).block_size } as usize;
+        let block_size = unsafe { (*page).block_size }.as_usize();
         let seed = page.addr()
             ^ alloc_count.wrapping_mul(PARITY_MULTIPLIER)
             ^ block_size.wrapping_mul(0xD1B54A35);
@@ -281,7 +287,7 @@ mod reclaim;
 /// * `addr` — address of the block being validated
 /// * `block_size` — stride of blocks in this page
 /// * `page_start` — inclusive start address of the page
-/// * `page_end` — exclusive end address of the page (`page_start + PAGE_SIZE`)
+/// * `page_end` — exclusive end address of the page (`page_start + ALLOC_PAGE_BYTES`)
 /// * `error` — abort message emitted on any violation
 #[inline(always)]
 pub(super) fn assert_block_in_page(

@@ -108,7 +108,7 @@ dependencies = [
 [[package]]
 name = "melinoe"
 version = "0.10.2"
-source = "git+https://github.com/ryancinsight/melinoe.git#002c7b841440120e21c447cc3435b200aa21a0ac"
+source = "git+https://github.com/ryancinsight/melinoe.git#0f2e5aeade33e02d1ee1a659665854da920876d0"
 
 [[package]]
 name = "memchr"
@@ -127,7 +127,7 @@ dependencies = [
 
 [[package]]
 name = "mnemosyne-arena"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "libc",
  "mnemosyne-backend",
@@ -137,7 +137,7 @@ dependencies = [
 
 [[package]]
 name = "mnemosyne-backend"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "mnemosyne-memory-core",
 ]
@@ -148,8 +148,9 @@ version = "0.2.1"
 
 [[package]]
 name = "mnemosyne-c-shim"
-version = "0.3.4"
+version = "0.3.5"
 dependencies = [
+ "libc",
  "mnemosyne-backend",
  "mnemosyne-local",
  "mnemosyne-memory-core",
@@ -158,7 +159,7 @@ dependencies = [
 
 [[package]]
 name = "mnemosyne-decay"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "mnemosyne-arena",
  "mnemosyne-backend",
@@ -169,6 +170,7 @@ dependencies = [
 name = "mnemosyne-fuzz"
 version = "0.0.0"
 dependencies = [
+ "libc",
  "libfuzzer-sys",
  "mnemosyne-c-shim",
  "mnemosyne-memory-core",
@@ -176,7 +178,7 @@ dependencies = [
 
 [[package]]
 name = "mnemosyne-local"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "melinoe",
  "mnemosyne-arena",
@@ -190,11 +192,14 @@ dependencies = [
 
 [[package]]
 name = "mnemosyne-memory-core"
-version = "0.3.1"
+version = "0.4.0"
+dependencies = [
+ "themis-topology",
+]
 
 [[package]]
 name = "mnemosyne-prof"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "backtrace",
  "mnemosyne-build-util",
@@ -230,8 +235,8 @@ checksum = "f8fadd59c855ef2080decdef8ff161eb6661b86933c9d82e5ba29dc602a55aba"
 
 [[package]]
 name = "themis-topology"
-version = "0.11.5"
-source = "git+https://github.com/ryancinsight/themis#db7c831168eba93744fd1497fd7feee4b9980c7b"
+version = "0.11.6"
+source = "git+https://github.com/ryancinsight/themis#4e1633c88ffd2f66361955fbfb97fef5c1dd8f4e"
 dependencies = [
  "libc",
  "melinoe",

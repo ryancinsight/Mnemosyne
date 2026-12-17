@@ -3,6 +3,8 @@ use std::collections::HashMap;
 use std::fmt::Write as FmtWrite;
 use std::io::Write;
 
+use mnemosyne_core::SampleWeight;
+
 use super::store::{ActiveSample, active_sample_snapshot};
 use crate::tls::HookGuard;
 
@@ -18,7 +20,7 @@ pub fn dump_profile(path: &str) -> std::io::Result<()> {
 }
 
 fn dump_profile_inner(path: &str) -> std::io::Result<()> {
-    let mut folded: HashMap<String, usize> = HashMap::new();
+    let mut folded: HashMap<String, SampleWeight> = HashMap::new();
     let samples = active_sample_snapshot();
     for sample in &samples {
         fold_sample_stack(sample, &mut folded);
@@ -32,7 +34,7 @@ fn dump_profile_inner(path: &str) -> std::io::Result<()> {
     Ok(())
 }
 
-fn fold_sample_stack(sample: &ActiveSample, folded: &mut HashMap<String, usize>) {
+fn fold_sample_stack(sample: &ActiveSample, folded: &mut HashMap<String, SampleWeight>) {
     let mut stack = String::new();
     for &ip in sample.stack.iter().rev() {
         let mut symbol = String::new();
@@ -54,7 +56,7 @@ fn fold_sample_stack(sample: &ActiveSample, folded: &mut HashMap<String, usize>)
     }
 
     if !stack.is_empty() {
-        *folded.entry(stack).or_insert(0) += sample.size;
+        *folded.entry(stack).or_insert(SampleWeight::ZERO) += sample.size;
     }
 }
 
@@ -100,7 +102,8 @@ fn write_leak_sample(file: &mut std::fs::File, sample: &ActiveSample) -> std::io
     writeln!(
         file,
         "\nLeak of {} bytes at {:#x}:",
-        sample.size, sample.ptr
+        sample.size.get(),
+        sample.ptr
     )?;
     for (idx, &ip) in sample.stack.iter().enumerate() {
         let mut name = String::new();

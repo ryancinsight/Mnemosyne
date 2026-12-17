@@ -6,6 +6,7 @@ use super::super::numa_bucket::bucket_index as numa_bucket;
 use super::GlobalHugePool;
 use super::bucket::{huge_bucket_band, huge_bucket_index};
 use mnemosyne_core::types::Segment;
+use themis::NumaNodeId;
 
 impl GlobalHugePool {
     /// Pushes a free huge block segment back to the pool if space permits.
@@ -15,18 +16,16 @@ impl GlobalHugePool {
     /// `segment` must point to a valid, initialized, and exclusive `Segment` structure
     /// representing a huge allocation.
     #[inline]
-    pub unsafe fn try_push(&self, segment: *mut Segment, numa_node: usize) -> bool {
+    pub unsafe fn try_push(&self, segment: *mut Segment, numa_node: NumaNodeId) -> bool {
         // SAFETY: by this function's contract `segment` is a valid, initialized,
-        // exclusively-owned huge-allocation `Segment`, so reading its page-0
-        // `block_size` is sound.
-        let size = unsafe { (*segment).pages[0].block_size as usize };
+        // exclusively-owned huge-allocation `Segment`, so reading its mapping
+        // length is sound.
+        let size = unsafe { (*segment).huge_mapping_bytes.get() };
         if size > Self::MAX_CACHED_HUGE_SIZE {
             return false;
         }
 
-        let node = numa_bucket(
-            u32::try_from(numa_node).expect("invariant: NUMA node identifiers fit in u32"),
-        );
+        let node = numa_bucket(numa_node);
         let bucket_idx = huge_bucket_index(size);
         let pool_node = &self.nodes[node];
         let bucket = &pool_node.buckets[bucket_idx];

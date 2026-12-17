@@ -35,3 +35,4 @@ pub use control::{
     decay_step, decay_step_generation, init_decay_engine, request_decay_step,
     wait_for_decay_shutdown, wait_for_decay_step,
 };
+pub use engine::{DecayInterval, next_decay_interval};

@@ -15,7 +15,7 @@ fn thread_alloc_rejects_invalid_alignment_requests() {
 
 #[test]
 fn thread_alloc_rejects_zero_size_requests() {
-    for &align in &[1usize, 8, 16, PAGE_SIZE] {
+    for &align in &[1usize, 8, 16, ALLOC_PAGE_BYTES] {
         let ptr = unsafe { thread_alloc::<StandardPolicy, MemoryBackendWrapper>(0, align) };
         assert!(ptr.is_null(), "zero-size allocation should be rejected");
     }

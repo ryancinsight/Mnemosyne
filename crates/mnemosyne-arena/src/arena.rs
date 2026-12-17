@@ -2,13 +2,14 @@
 
 use crate::segment::alloc::decommit_mapping_slack;
 use crate::segment::{HasSegmentPool, checked_align_up, deallocate_segment};
-use mnemosyne_core::constants::{MAX_ALLOC_SIZE, PAGE_SIZE, SEGMENT_ALIGN};
+use mnemosyne_core::constants::{ALLOC_PAGE_BYTES, MAX_ALLOC_SIZE, SEGMENT_ALIGN};
+use mnemosyne_core::quantity::{HugeMappingBytes, RequestedBytes};
 use mnemosyne_core::types::Segment;
 use mnemosyne_core::validation::is_valid_alloc_request;
 
 /// Derives the backend request layout for a large/huge allocation: the total
 /// mapping size (`size` plus `SEGMENT_ALIGN` rounding room plus
-/// `max(align, PAGE_SIZE)` prefix room) and the effective alignment.
+/// `max(align, ALLOC_PAGE_BYTES)` prefix room) and the effective alignment.
 ///
 /// Returns `None` when the request is invalid (`is_valid_alloc_request`) or
 /// the padded total would exceed `MAX_ALLOC_SIZE` / overflow.
@@ -17,7 +18,7 @@ fn derive_large_or_huge_layout(size: usize, align: usize) -> Option<(usize, usiz
     if !is_valid_alloc_request(size, align) {
         return None;
     }
-    let extra = core::cmp::max(align, PAGE_SIZE);
+    let extra = core::cmp::max(align, ALLOC_PAGE_BYTES);
     let total_alloc_size = size
         .checked_add(SEGMENT_ALIGN)
         .and_then(|val| val.checked_add(extra))?;
@@ -46,7 +47,7 @@ unsafe fn init_segment_layout(
     let raw_addr = raw_ptr.addr();
     let aligned_addr = checked_align_up(raw_addr, SEGMENT_ALIGN)?;
     let aligned_ptr = raw_ptr.map_addr(|_| aligned_addr).cast::<Segment>();
-    let reserved_prefix_end = aligned_addr.checked_add(PAGE_SIZE)?;
+    let reserved_prefix_end = aligned_addr.checked_add(ALLOC_PAGE_BYTES)?;
     let user_addr = checked_align_up(reserved_prefix_end, alignment)?;
     let user_ptr = raw_ptr.map_addr(|_| user_addr);
     let metadata_addr = user_addr - core::mem::size_of::<*mut Segment>();
@@ -73,12 +74,15 @@ unsafe fn init_segment_layout(
     // requested allocation size. `metadata_slot` is the word immediately
     // before `user_ptr`, inside the reserved prefix computed above.
     unsafe {
-        (*aligned_ptr).pages[0].alloc_count = size as _;
+        (*aligned_ptr).requested_bytes = RequestedBytes::new(size);
+        if let Ok(count) = u32::try_from(size) {
+            (*aligned_ptr).pages[0].alloc_count = count;
+        }
         let metadata_slot = (user_ptr as *mut *mut Segment).sub(1);
         metadata_slot.write(aligned_ptr);
     }
 
-    let tail_slack_start = checked_align_up(payload_end, PAGE_SIZE)?;
+    let tail_slack_start = checked_align_up(payload_end, ALLOC_PAGE_BYTES)?;
     Some((user_ptr, aligned_addr, tail_slack_start, mapping_end))
 }
 
@@ -112,7 +116,7 @@ unsafe fn initialize_large_or_huge_segment(
         unsafe {
             let node = crate::current_numa_node();
             Segment::initialize(aligned_ptr, raw_ptr, node);
-            (*aligned_ptr).pages[0].block_size = total_alloc_size as _;
+            (*aligned_ptr).huge_mapping_bytes = HugeMappingBytes::new(total_alloc_size);
         }
     }
     // Shared: compute layout, set alloc_count, write back-pointer.
@@ -146,7 +150,7 @@ pub unsafe fn allocate_large_or_huge<B: HasSegmentPool>(
         None => return core::ptr::null_mut(),
     };
 
-    let numa_node = crate::numa::current_numa_node() as usize;
+    let numa_node = crate::numa::current_numa_node();
     // SAFETY: `B: HasSegmentPool` exposes a valid global huge pool; `pop`
     // returns either `None` or a segment it exclusively transfers to this caller.
     let cached = unsafe { B::global_huge_pool().pop(total_alloc_size, numa_node) };
@@ -160,7 +164,7 @@ pub unsafe fn allocate_large_or_huge<B: HasSegmentPool>(
             unsafe {
                 (
                     (*segment).raw_alloc_ptr,
-                    (*segment).pages[0].block_size as usize,
+                    (*segment).huge_mapping_bytes.get(),
                 )
             }
         }
@@ -265,7 +269,7 @@ fn resolve_huge_dealloc_segment(
         }
     }
 
-    let huge_size = segment.pages[0].block_size as usize;
+    let huge_size = segment.huge_mapping_bytes.get();
     Some((resolved_segment_ptr, raw_ptr, huge_size))
 }
 
@@ -297,7 +301,7 @@ pub unsafe fn deallocate_large_or_huge<B: HasSegmentPool>(
         // SAFETY: `resolved_segment_ptr` was validated by
         // `resolve_huge_dealloc_segment` and still names the live segment
         // exclusively owned by this deallocation path.
-        let node = unsafe { (*resolved_segment_ptr).numa_node as usize };
+        let node = unsafe { (*resolved_segment_ptr).numa_node };
         // SAFETY: `resolved_segment_ptr` is a valid, initialized huge-allocation
         // segment exclusively owned here; `try_push` either takes ownership into
         // the pool (returns true) or leaves it untouched (returns false).

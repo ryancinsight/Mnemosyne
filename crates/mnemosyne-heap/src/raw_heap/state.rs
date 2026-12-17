@@ -64,7 +64,7 @@ impl<P: AllocPolicy, B: HasSegmentPool + LocalAllocatorSelector<B>> RawHeap<P, B
         // thread.
         let ptr = unsafe { self.alloc_inner(layout) };
         if mnemosyne_prof::is_active() && !ptr.is_null() {
-            mnemosyne_prof::on_alloc(ptr, layout.size());
+            mnemosyne_prof::on_alloc(ptr, mnemosyne_core::RequestedBytes::new(layout.size()));
         }
         ptr
     }

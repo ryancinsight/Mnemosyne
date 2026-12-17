@@ -103,7 +103,7 @@ fn observing_an_orphan_implies_seeing_the_teardown() {
         let reader = {
             let (pair, contents) = (Arc::clone(&pair), Arc::clone(&contents));
             loom::thread::spawn(move || {
-                if pair.owner().0 == SegmentOwner::NONE.0 {
+                if pair.owner() == SegmentOwner::NONE {
                     let seen = contents.with(|c| unsafe { *c });
                     assert_eq!(
                         seen, 0xDEAD,
@@ -184,7 +184,7 @@ fn observed_values_are_always_ones_that_were_published() {
         let (owner, allocator) = reader.join().expect("reader panicked");
 
         assert!(
-            owner.matches(alloc_ptr(ALLOC_A)) || owner.0 == SegmentOwner::NONE.0,
+            owner.matches(alloc_ptr(ALLOC_A)) || owner == SegmentOwner::NONE,
             "observed an owner that was never published"
         );
         assert!(

@@ -9,22 +9,31 @@ extern crate alloc;
 extern crate std;
 
 pub mod abort;
+pub mod align;
 pub mod constants;
 pub mod kernel_budget;
 pub mod loom_shim;
 pub mod options;
 pub mod os_tls;
 pub mod policy;
+pub mod quantity;
+pub mod route;
 pub mod size_class;
 pub mod sync;
 pub mod types;
 pub mod validation;
 
+pub use align::Align;
 pub use constants::*;
 pub use kernel_budget::{KernelResourceBudget, OccupancyLimits};
 pub use policy::{
     AllocPolicy, HardenedPolicy, PolicyMarker, SecurePolicy, StandardPolicy, mitigations,
 };
+pub use quantity::{
+    BlockBytes, FreedExtent, HugeMappingBytes, ReclaimedBytes, RequestedBytes, SampleInterval,
+    SampleWeight,
+};
+pub use route::{Route, SizeClass, route, route_parts, small_class_index};
 pub use size_class::*;
 pub use sync::*;
 pub use types::*;

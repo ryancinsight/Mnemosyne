@@ -12,7 +12,7 @@
 //! The companion query functions in [`super`] (`size_to_class`,
 //! `round_up_size`, …) call these; nothing else should index the raw arrays.
 
-use crate::constants::{MAX_SMALL_ALLOC_SIZE, MIN_BLOCK_SIZE, NUM_SIZE_CLASSES, PAGE_SIZE};
+use crate::constants::{ALLOC_PAGE_BYTES, MAX_SMALL_ALLOC_SIZE, MIN_BLOCK_SIZE, NUM_SIZE_CLASSES};
 
 // ── Forward (class → size) table ──────────────────────────────────────────
 
@@ -34,7 +34,7 @@ pub(super) const CLASS_TO_MAX_BLOCKS: [u16; NUM_SIZE_CLASSES] = {
     let mut arr = [0u16; NUM_SIZE_CLASSES];
     let mut i = 0;
     while i < NUM_SIZE_CLASSES {
-        arr[i] = (PAGE_SIZE / CLASS_TO_SIZE[i] as usize) as u16;
+        arr[i] = (ALLOC_PAGE_BYTES / CLASS_TO_SIZE[i] as usize) as u16;
         i += 1;
     }
     arr
@@ -67,7 +67,7 @@ pub(super) const SIZE_TO_CLASS: [u8; MAX_SMALL_ALLOC_SIZE / MIN_BLOCK_SIZE + 1] 
 // Algorithm (Lemire indirect, 32-bit shift):
 //   mult = (2^SHIFT / n) + 1  →  index = (offset * mult) >> SHIFT
 //
-// Correctness bounds: offset < PAGE_SIZE (≤65535), n ≥ 16.  The round-up
+// Correctness bounds: offset < ALLOC_PAGE_BYTES (≤65535), n ≥ 16.  The round-up
 // error in `mult` never propagates for these bounds.
 //
 // Inspired by snmalloc `ds/sizeclasstable.h §slab_index`.
@@ -115,7 +115,7 @@ pub const fn class_to_max_blocks(class: usize) -> usize {
 /// Block index within a page using Lemire reciprocal multiplication.
 ///
 /// Equivalent to `offset / class_to_size(class)` without a division
-/// instruction. `offset` must be `< PAGE_SIZE`; `class` must be
+/// instruction. `offset` must be `< ALLOC_PAGE_BYTES`; `class` must be
 /// `< NUM_SIZE_CLASSES`.
 #[inline(always)]
 pub const fn block_index_in_page(class: usize, offset: usize) -> usize {

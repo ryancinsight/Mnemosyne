@@ -64,7 +64,7 @@ fn test_hardened_orphan_adoption_preserves_encoded_chains() {
         .expect("local allocator test lock was poisoned");
     // The consumer has to exhaust the page adoption hands it before it reaches
     // the producer's encoded chain, so the block size sets the cost of the
-    // whole test: a page holds `PAGE_SIZE / BLOCK` blocks. The property here —
+    // whole test: a page holds `ALLOC_PAGE_BYTES / BLOCK` blocks. The property here —
     // that adoption preserves the producer's per-page keys, so the encoded
     // `page.free` chain still decodes — is the same in every small class, so
     // this uses a large one. At 32 bytes the sweep was 2048 allocations per
@@ -133,7 +133,7 @@ fn test_hardened_orphan_adoption_preserves_encoded_chains() {
 
     // Allocate until the adopted page's producer-encoded free chain is popped:
     // the freshly initialized page the adoption returned holds
-    // PAGE_SIZE / BLOCK blocks, after which the producer's active page (whose
+    // ALLOC_PAGE_BYTES / BLOCK blocks, after which the producer's active page (whose
     // `free` chain carries the two freed blocks) becomes the allocation
     // source. Reusing one of the freed addresses is the value-semantic proof
     // that the preserved keys decode the chain correctly.
@@ -143,7 +143,7 @@ fn test_hardened_orphan_adoption_preserves_encoded_chains() {
     // addresses is what proves the chain decodes correctly end-to-end (under
     // the re-keying bug the second pop aborts on the bounds check or yields a
     // garbage address outside the freed set).
-    let cap = 3 * (mnemosyne_core::constants::PAGE_SIZE / BLOCK);
+    let cap = 3 * (mnemosyne_core::constants::ALLOC_PAGE_BYTES / BLOCK);
     let mut reused = 0usize;
     let mut consumer_ptrs = Vec::with_capacity(cap + 1);
     consumer_ptrs.push(first);

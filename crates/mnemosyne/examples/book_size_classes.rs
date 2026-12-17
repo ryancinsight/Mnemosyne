@@ -7,7 +7,7 @@
 extern crate mnemosyne_core;
 
 use mnemosyne_core::{
-    MAX_SMALL_ALLOC_SIZE, NUM_SIZE_CLASSES, PAGE_SIZE, class_to_max_blocks, class_to_size,
+    ALLOC_PAGE_BYTES, MAX_SMALL_ALLOC_SIZE, NUM_SIZE_CLASSES, class_to_max_blocks, class_to_size,
     round_up_size, size_to_class,
 };
 
@@ -26,7 +26,7 @@ fn main() {
 
         assert!(block_size >= request);
         assert_eq!(round_up_size(request), Some(block_size));
-        assert_eq!(blocks_per_page, PAGE_SIZE / block_size);
+        assert_eq!(blocks_per_page, ALLOC_PAGE_BYTES / block_size);
 
         println!(
             "request={request} B -> class={class}, block={block_size} B, blocks/page={blocks_per_page}"

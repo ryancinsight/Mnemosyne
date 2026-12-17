@@ -10,14 +10,58 @@
 //! more than one order of magnitude.
 
 use core::sync::atomic::Ordering;
-use mnemosyne_core::options::PURGE_CADENCE_MS;
+use core::time::Duration;
+use mnemosyne_core::ReclaimedBytes;
+use mnemosyne_core::options::load_purge_cadence;
 
 use crate::control::run_decay_step;
 use crate::events::{publish_decay_worker_exit, wait_for_decay_interval};
 use crate::state::SPAWNED;
 
-/// If a step releases more than this many bytes, the interval is halved.
-const ADAPTIVE_SPEED_UP_THRESHOLD: usize = 1 << 20; // 1 MiB
+/// The current adaptive wait and the configured base it is measured against.
+///
+/// The two durations are the same type, so a positional pair could be swapped.
+/// Naming them in this struct makes that swap a compile error at the call.
+///
+/// ```compile_fail
+/// use core::time::Duration;
+/// use mnemosyne_core::ReclaimedBytes;
+/// use mnemosyne_decay::next_decay_interval;
+/// let interval = Duration::from_millis(10);
+/// let _ = next_decay_interval(interval, interval, ReclaimedBytes::new(0));
+/// ```
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct DecayInterval {
+    /// The wait the worker just slept.
+    pub current: Duration,
+    /// The configured purge cadence.
+    pub base: Duration,
+}
+
+/// Next adaptive wait after a step that reclaimed `freed` bytes.
+///
+/// The millisecond arithmetic is the historical `next_interval`: idle waits
+/// double up to ten times the base, an active step (more than 1 MiB) halves
+/// the wait down to a quarter of the base, and any other step returns to the
+/// base. Values that fit in `u64` milliseconds are unchanged.
+#[must_use]
+pub fn next_decay_interval(interval: DecayInterval, freed: ReclaimedBytes) -> Duration {
+    let current_ms = millis(interval.current);
+    let base_ms = millis(interval.base);
+    let freed = freed.get();
+    let next_ms = if freed == 0 {
+        current_ms.saturating_mul(2).min(base_ms.saturating_mul(10))
+    } else if freed > ReclaimedBytes::SPEED_UP_THRESHOLD.get() {
+        (current_ms / 2).max(1).max(base_ms / 4)
+    } else {
+        base_ms
+    };
+    Duration::from_millis(next_ms)
+}
+
+fn millis(duration: Duration) -> u64 {
+    u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
+}
 
 /// Entry point for the background decay worker thread.
 ///
@@ -25,13 +69,13 @@ const ADAPTIVE_SPEED_UP_THRESHOLD: usize = 1 << 20; // 1 MiB
 /// handshake completes. Each iteration sleeps for the current adaptive
 /// interval, then calls `decay_step` and adjusts the next interval based on
 /// how many bytes were freed.
-pub(super) fn decay_thread_loop(initial_cadence: usize, worker_generation: usize) {
+pub(super) fn decay_thread_loop(initial_cadence: Duration, worker_generation: usize) {
     let mut cadence = initial_cadence;
-    let mut current_interval = cadence as u64;
+    let mut current_interval = cadence;
 
     loop {
-        let base = PURGE_CADENCE_MS.load(Ordering::Acquire);
-        if base == 0 {
+        let base = load_purge_cadence();
+        if base.is_zero() {
             // Shutdown handshake: release the SPAWNED claim, then re-check
             // if a new cadence was set concurrently and restart if so.
             let was_spawned = SPAWNED.swap(false, Ordering::AcqRel);
@@ -39,64 +83,73 @@ pub(super) fn decay_thread_loop(initial_cadence: usize, worker_generation: usize
                 was_spawned,
                 "decay purger exiting without holding the SPAWNED claim"
             );
-            if PURGE_CADENCE_MS.load(Ordering::Acquire) != 0
+            if !load_purge_cadence().is_zero()
                 && SPAWNED
                     .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
                     .is_ok()
             {
-                cadence = 0;
+                cadence = Duration::ZERO;
                 continue;
             }
             break;
         }
         if base != cadence {
             cadence = base;
-            current_interval = base as u64;
+            current_interval = base;
         }
         if !wait_for_decay_interval(current_interval, cadence) {
             continue;
         }
 
-        let freed = run_decay_step();
+        let freed = ReclaimedBytes::new(run_decay_step());
 
-        current_interval = next_interval(current_interval, base as u64, freed);
+        current_interval = next_decay_interval(
+            DecayInterval {
+                current: current_interval,
+                base,
+            },
+            freed,
+        );
     }
 
     publish_decay_worker_exit(worker_generation);
 }
 
-fn next_interval(current_ms: u64, base_ms: u64, freed: usize) -> u64 {
-    if freed == 0 {
-        current_ms.saturating_mul(2).min(base_ms.saturating_mul(10))
-    } else if freed > ADAPTIVE_SPEED_UP_THRESHOLD {
-        (current_ms / 2).max(1).max(base_ms / 4)
-    } else {
-        base_ms
-    }
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{ADAPTIVE_SPEED_UP_THRESHOLD, next_interval};
+    use super::{DecayInterval, next_decay_interval};
+    use core::time::Duration;
+    use mnemosyne_core::ReclaimedBytes;
+
+    fn next_ms(current: u64, base: u64, freed: usize) -> u64 {
+        next_decay_interval(
+            DecayInterval {
+                current: Duration::from_millis(current),
+                base: Duration::from_millis(base),
+            },
+            ReclaimedBytes::new(freed),
+        )
+        .as_millis() as u64
+    }
 
     #[test]
     fn idle_backoff_respects_the_configured_cadence_and_relative_cap() {
         for base in [100, 500, 1_000, 5_000, 10_000, 60_000] {
             let mut current = base;
             for factor in [2, 4, 8, 10, 10] {
-                current = next_interval(current, base, 0);
+                current = next_ms(current, base, 0);
                 assert_eq!(current, base * factor, "cadence {base} ms");
             }
         }
-        assert_eq!(next_interval(u64::MAX - 1, u64::MAX, 0), u64::MAX);
+        assert_eq!(next_ms(u64::MAX - 1, u64::MAX, 0), u64::MAX);
     }
 
     #[test]
     fn active_decay_speeds_up_and_modest_progress_restores_the_base() {
-        let active = ADAPTIVE_SPEED_UP_THRESHOLD + 1;
-        assert_eq!(next_interval(10_000, 10_000, active), 5_000);
-        assert_eq!(next_interval(2_500, 10_000, active), 2_500);
-        assert_eq!(next_interval(1, 1, active), 1);
-        assert_eq!(next_interval(20_000, 10_000, 1), 10_000);
+        let active = ReclaimedBytes::SPEED_UP_THRESHOLD.get() + 1;
+        assert_eq!(next_ms(10_000, 10_000, active), 5_000);
+        assert_eq!(next_ms(2_500, 10_000, active), 2_500);
+        assert_eq!(next_ms(1, 1, active), 1);
+        assert_eq!(next_ms(20_000, 10_000, 1), 10_000);
     }
 }

@@ -90,7 +90,7 @@ impl<B: HasSegmentPool> ThreadAllocator<B> {
         // SAFETY: `target` is non-null (checked above) and the caller
         // guarantees it points to a valid page owned by this allocator.
         let page = unsafe { target.as_ref() };
-        debug_assert_eq!(page.size_class as usize, class);
+        debug_assert_eq!(page.size_class.index(), class);
         let list_state = page.list_state;
         // SAFETY: `&mut self` proves exclusive access; `target` is linked in
         // the active or full list for `class` per the list_state check below.

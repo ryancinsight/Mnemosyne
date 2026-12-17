@@ -143,8 +143,8 @@ unsafe fn accumulate_active_list(
         // because no mutable borrow of the page is live during this read-only
         // diagnostic walk.
         let page = unsafe { page_ptr.as_ref() };
-        if page.block_size > 0 {
-            let class = page.size_class as usize;
+        if !page.block_size.is_zero() {
+            let class = page.size_class.index();
             debug_assert!(class < NUM_SIZE_CLASSES);
             let occupancy = &mut snapshot.size_class_occupancy[class];
             occupancy.active_pages += 1;
@@ -178,8 +178,8 @@ unsafe fn accumulate_empty_list(
         // empty list; the shared `&` is sound because no mutable borrow of the
         // page is live during this read-only diagnostic walk.
         let page = unsafe { page_ptr.as_ref() };
-        if page.block_size > 0 {
-            let class = page.size_class as usize;
+        if !page.block_size.is_zero() {
+            let class = page.size_class.index();
             debug_assert!(class < NUM_SIZE_CLASSES);
             snapshot.size_class_occupancy[class].empty_pages += 1;
         }

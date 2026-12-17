@@ -8,7 +8,7 @@
 use super::super::pool::HasSegmentPool;
 use super::super::stats::SegmentRelease;
 use super::{SEGMENT_MAPPING_SIZE, try_return_to_pool};
-use mnemosyne_core::constants::{PAGE_SIZE, SEGMENT_SIZE};
+use mnemosyne_core::constants::{ALLOC_PAGE_BYTES, SEGMENT_SIZE};
 use mnemosyne_core::types::Segment;
 
 /// Reads the `next_free_segment` link of `segment` with Relaxed ordering.
@@ -279,7 +279,7 @@ pub unsafe fn reset_segment_pool<B: HasSegmentPool>() {
             // `Segment`.
             // `next` is read before the links are cleared. Per this function's
             // contract the segment is unused, so resetting
-            // `[segment + PAGE_SIZE, segment + SEGMENT_SIZE)` — its user pages,
+            // `[segment + ALLOC_PAGE_BYTES, segment + SEGMENT_SIZE)` — its user pages,
             // never the page-0 header — discards no live data, and pushing it
             // back keeps it cached for reuse.
             // SAFETY: segment is exclusively owned by this sweep.
@@ -288,8 +288,8 @@ pub unsafe fn reset_segment_pool<B: HasSegmentPool>() {
                 (*segment)
                     .next_free_segment
                     .store(core::ptr::null_mut(), core::sync::atomic::Ordering::Relaxed);
-                let reset_ptr = segment.cast::<u8>().add(PAGE_SIZE);
-                let reset_size = SEGMENT_SIZE - PAGE_SIZE;
+                let reset_ptr = segment.cast::<u8>().add(ALLOC_PAGE_BYTES);
+                let reset_size = SEGMENT_SIZE - ALLOC_PAGE_BYTES;
                 if B::page_reset(reset_ptr, reset_size) {
                     reset_count += 1;
                 }

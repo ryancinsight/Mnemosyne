@@ -72,10 +72,10 @@ between those individual reads.
 | Field | Default | Effect |
 | --- | --- | --- |
 | `max_retained_segments` | `MAX_RETAINED_SEGMENTS_LIMIT` (`0` under Miri) | Bounds cached free segments |
-| `purge_cadence_ms` | `0` | Keeps background decay disabled |
+| `purge_cadence` | `Duration::ZERO` | Keeps background decay disabled |
 | `enable_hugepage_hint` | `true` | Enables the Linux huge-page mapping hint |
 
-Setting a non-zero `purge_cadence_ms` starts the background decay worker when
+Setting a non-zero `purge_cadence` starts the background decay worker when
 one is not already running. A running worker reschedules its wait on cadence
 changes. Setting the cadence to zero wakes the worker for shutdown. A sweep
 already in progress can finish.

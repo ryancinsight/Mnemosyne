@@ -3,7 +3,7 @@
 
 use core::sync::atomic::Ordering;
 use mnemosyne_arena::HasSegmentPool;
-use mnemosyne_core::options::PURGE_CADENCE_MS;
+use mnemosyne_core::options::load_purge_cadence;
 use std::thread;
 use std::time::Duration;
 
@@ -21,8 +21,8 @@ use crate::state::{
 /// a cadence change, including shutdown.
 pub fn init_decay_engine() {
     notify_decay_configuration();
-    let cadence = PURGE_CADENCE_MS.load(Ordering::Acquire);
-    if cadence == 0 {
+    let cadence = load_purge_cadence();
+    if cadence.is_zero() {
         return;
     }
 
@@ -31,7 +31,7 @@ pub fn init_decay_engine() {
     // modification order, carrying the caller's preceding PURGE_CADENCE_MS
     // store into the dying thread's re-check. A plain `load` fast path could
     // skip the spawn without creating that edge and lose the cadence store.
-    if cadence > 0 && !SPAWNED.swap(true, Ordering::AcqRel) {
+    if !cadence.is_zero() && !SPAWNED.swap(true, Ordering::AcqRel) {
         let worker_generation = DECAY_WORKER_GENERATION.fetch_add(1, Ordering::AcqRel) + 1;
         thread::Builder::new()
             .name("mnemosyne-decay".to_string())

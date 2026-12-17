@@ -2,7 +2,7 @@ use core::sync::atomic::Ordering;
 use mnemosyne_arena::HasSegmentPool;
 use mnemosyne_backend::MemoryBackendWrapper as Backend;
 use mnemosyne_core::StandardPolicy as Policy;
-use mnemosyne_core::options::PURGE_CADENCE_MS;
+use mnemosyne_core::options::{load_purge_cadence, store_purge_cadence};
 use mnemosyne_local::internal::reset_options_for_testing;
 use mnemosyne_local::{thread_alloc, thread_allocator_stats, thread_free};
 use std::thread;
@@ -23,7 +23,7 @@ const TEMPORARY_BLOCKS_PER_CLASS: usize = 32;
 const PINNED_LIVE_BYTES: usize = 16 + 64 + 256 + 1024;
 
 const _: () = assert!(
-    (TEMPORARY_BLOCKS_PER_CLASS + 1) * 1024 <= mnemosyne_core::constants::PAGE_SIZE,
+    (TEMPORARY_BLOCKS_PER_CLASS + 1) * 1024 <= mnemosyne_core::constants::ALLOC_PAGE_BYTES,
     "the largest size-class wave must fit in one page"
 );
 const _: () = assert!(
@@ -54,7 +54,7 @@ fn test_decay_purger_spawns_and_cleans_orphans() {
     reset_options_for_testing();
 
     // Keep the worker disabled while the orphan workload is prepared.
-    PURGE_CADENCE_MS.store(0, Ordering::Release);
+    store_purge_cadence(Duration::from_millis(0));
     mnemosyne_decay::init_decay_engine();
 
     // 2. Spawn a thread, perform an allocation to claim a segment, and let it exit to orphan it.
@@ -88,7 +88,7 @@ fn test_decay_purger_spawns_and_cleans_orphans() {
     // b. Drain/reclaim the cross-thread free we just did.
     // c. Detect that total_allocations == 0 for that segment.
     // d. Deallocate the segment completely back to the OS.
-    PURGE_CADENCE_MS.store(10, Ordering::Release);
+    store_purge_cadence(Duration::from_millis(10));
     mnemosyne_decay::init_decay_engine();
     mnemosyne_decay::request_decay_step();
     assert!(
@@ -101,7 +101,7 @@ fn test_decay_purger_spawns_and_cleans_orphans() {
         "Orphaned segment was not cleaned up and deallocated by decay engine"
     );
 
-    PURGE_CADENCE_MS.store(0, Ordering::Release);
+    store_purge_cadence(Duration::from_millis(0));
     mnemosyne_decay::init_decay_engine();
     assert!(
         mnemosyne_decay::wait_for_decay_shutdown(BACKGROUND_DECAY_TIMEOUT),
@@ -116,7 +116,7 @@ fn test_decay_engine_no_spawn_if_zero_cadence() {
     reset_options_for_testing();
     // Leave PURGE_CADENCE_MS at 0
     mnemosyne_decay::init_decay_engine();
-    assert_eq!(PURGE_CADENCE_MS.load(Ordering::Acquire), 0);
+    assert_eq!(load_purge_cadence(), Duration::ZERO);
     assert!(mnemosyne_decay::wait_for_decay_shutdown(
         BACKGROUND_DECAY_TIMEOUT
     ));
@@ -129,14 +129,14 @@ fn decay_shutdown_timeout_does_not_report_running_worker_as_stopped() {
 
     // Keep the worker asleep long enough that a zero-duration wait observes
     // the active worker rather than its eventual final-exit publication.
-    PURGE_CADENCE_MS.store(1_000, Ordering::Release);
+    store_purge_cadence(Duration::from_secs(1));
     mnemosyne_decay::init_decay_engine();
     assert!(
         !mnemosyne_decay::wait_for_decay_shutdown(Duration::ZERO),
         "shutdown wait must report its timeout while the worker is active"
     );
 
-    PURGE_CADENCE_MS.store(0, Ordering::Release);
+    store_purge_cadence(Duration::from_millis(0));
     mnemosyne_decay::init_decay_engine();
     assert!(mnemosyne_decay::wait_for_decay_shutdown(
         BACKGROUND_DECAY_TIMEOUT
@@ -149,22 +149,22 @@ fn decay_purger_concurrent_restart_preserves_value_progress() {
     let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     reset_options_for_testing();
 
-    PURGE_CADENCE_MS.store(1, Ordering::Release);
+    store_purge_cadence(Duration::from_millis(1));
     mnemosyne_decay::init_decay_engine();
     mnemosyne_decay::request_decay_step();
     let generation_before_restart = mnemosyne_decay::decay_step_generation();
 
     let restart = thread::spawn(|| {
         for _ in 0..32 {
-            PURGE_CADENCE_MS.store(1, Ordering::Release);
+            store_purge_cadence(Duration::from_millis(1));
             mnemosyne_decay::init_decay_engine();
             thread::yield_now();
-            PURGE_CADENCE_MS.store(0, Ordering::Release);
+            store_purge_cadence(Duration::from_millis(0));
         }
     });
     restart.join().expect("concurrent decay restart panicked");
 
-    PURGE_CADENCE_MS.store(1, Ordering::Release);
+    store_purge_cadence(Duration::from_millis(1));
     mnemosyne_decay::init_decay_engine();
     mnemosyne_decay::request_decay_step();
     assert!(
@@ -172,7 +172,7 @@ fn decay_purger_concurrent_restart_preserves_value_progress() {
         "a concurrent restart must preserve completed decay progress"
     );
 
-    PURGE_CADENCE_MS.store(0, Ordering::Release);
+    store_purge_cadence(Duration::from_millis(0));
     mnemosyne_decay::init_decay_engine();
     assert!(mnemosyne_decay::wait_for_decay_shutdown(
         BACKGROUND_DECAY_TIMEOUT
@@ -187,7 +187,7 @@ fn decay_purger_reaches_steady_state() {
 
     // 1. Keep the worker disabled while the retained-segment workload is
     // prepared.
-    PURGE_CADENCE_MS.store(0, Ordering::Release);
+    store_purge_cadence(Duration::from_millis(0));
     mnemosyne_decay::init_decay_engine();
 
     // 2. Perform allocation and free in a spawned thread. Upon exit, the
@@ -210,7 +210,7 @@ fn decay_purger_reaches_steady_state() {
 
     // 3. Start the worker after the retained segment exists and wait for the
     // corresponding completed sweep.
-    PURGE_CADENCE_MS.store(10, Ordering::Release);
+    store_purge_cadence(Duration::from_millis(10));
     mnemosyne_decay::init_decay_engine();
     mnemosyne_decay::request_decay_step();
     assert!(
@@ -224,7 +224,7 @@ fn decay_purger_reaches_steady_state() {
     );
 
     // 4. Shutdown purger by setting cadence to 0
-    PURGE_CADENCE_MS.store(0, Ordering::Release);
+    store_purge_cadence(Duration::from_millis(0));
     mnemosyne_decay::init_decay_engine();
     assert!(
         mnemosyne_decay::wait_for_decay_shutdown(BACKGROUND_DECAY_TIMEOUT),
@@ -249,7 +249,7 @@ fn decay_purger_reaches_steady_state() {
         "Segment must be cached in pool after restart allocate/free and thread exit"
     );
 
-    PURGE_CADENCE_MS.store(10, Ordering::Release);
+    store_purge_cadence(Duration::from_millis(10));
     mnemosyne_decay::init_decay_engine();
     mnemosyne_decay::request_decay_step();
     assert!(
@@ -263,7 +263,7 @@ fn decay_purger_reaches_steady_state() {
     );
 
     // Reset options
-    PURGE_CADENCE_MS.store(0, Ordering::Release);
+    store_purge_cadence(Duration::from_millis(0));
     mnemosyne_decay::init_decay_engine();
     assert!(
         mnemosyne_decay::wait_for_decay_shutdown(BACKGROUND_DECAY_TIMEOUT),

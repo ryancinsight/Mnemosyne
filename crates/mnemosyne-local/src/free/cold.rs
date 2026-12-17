@@ -18,7 +18,7 @@ pub(super) unsafe fn thread_free_cold<B: HasSegmentPool + LocalAllocatorSelector
     // both reads are of initialization-time fields.
     let encrypted = unsafe { Segment::free_list_encrypted(Page::parent_segment_of(page)) };
     if B::ENABLE_CPU_CACHE
-        && per_cpu::try_free_cpu(ptr, unsafe { (*page).size_class } as usize, encrypted)
+        && per_cpu::try_free_cpu(ptr, unsafe { (*page).size_class }.index(), encrypted)
     {
         #[cfg(feature = "dealloc-probe")]
         crate::dealloc_counters::record(crate::dealloc_counters::DeallocPath::ColdOrRecursing);

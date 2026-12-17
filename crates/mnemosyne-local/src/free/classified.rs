@@ -6,7 +6,7 @@ use crate::free_helpers::{commit_in_place_free, free_large_or_huge_raw, resolve_
 use crate::{LocalAllocatorSelector, poison_freed_bytes};
 use core::ptr::NonNull;
 use mnemosyne_arena::HasSegmentPool;
-use mnemosyne_core::constants::PAGE_SIZE;
+use mnemosyne_core::constants::ALLOC_PAGE_BYTES;
 use mnemosyne_core::policy::AllocPolicy;
 use mnemosyne_core::types::{Block, Page, Segment, locate_page, locate_segment};
 #[inline(always)]
@@ -40,7 +40,7 @@ pub(super) unsafe fn thread_free_classified<
     // the address `locate_segment` masked to is payload rather than a header.
     // Reading `block_size` from it would interpret user bytes as page metadata.
     // See `usable_size` for the full argument.
-    if !LAYOUT_PROVES_SMALL && (page_index == 0 || unsafe { (*page_ptr).block_size } == 0) {
+    if !LAYOUT_PROVES_SMALL && (page_index == 0 || unsafe { (*page_ptr).block_size }.is_zero()) {
         // SAFETY: huge-allocation metadata layout — segment pointer stored one
         // slot before the payload; `free_large_or_huge_raw` reads and releases it.
         unsafe {
@@ -55,7 +55,7 @@ pub(super) unsafe fn thread_free_classified<
     // `ptr`'s segment and index; `block_size` is written once at page
     // initialization and only read here.
     debug_assert_eq!(
-        (ptr_val & (PAGE_SIZE - 1)) % unsafe { (*page_ptr).block_size as usize },
+        (ptr_val & (ALLOC_PAGE_BYTES - 1)) % unsafe { (*page_ptr).block_size.as_usize() },
         0,
         "small free ptr must be aligned to the page's block stride"
     );
@@ -65,7 +65,7 @@ pub(super) unsafe fn thread_free_classified<
     // mean no memory-fence overhead on the hot path.
     {
         use mnemosyne_core::size_class::size_to_class_nonzero;
-        let block_size = unsafe { (*page_ptr).block_size as usize };
+        let block_size = unsafe { (*page_ptr).block_size.as_usize() };
         if let Some(class) = size_to_class_nonzero(block_size) {
             crate::bin_stats::record_dealloc(class);
         }
@@ -75,7 +75,7 @@ pub(super) unsafe fn thread_free_classified<
     // exclusively until the block re-enters a free list — so the poison write
     // stays inside the block.
     if P::ENABLE_POISONING {
-        unsafe { poison_freed_bytes::<P>(ptr, (*page_ptr).block_size as usize) };
+        unsafe { poison_freed_bytes::<P>(ptr, (*page_ptr).block_size.as_usize()) };
     }
 
     let block = ptr as *mut Block;
@@ -223,15 +223,17 @@ pub(super) unsafe fn thread_free_classified<
 #[inline(never)]
 unsafe fn record_free_profile(ptr: *mut u8, page: *const Page, page_index: usize) {
     let block_size = unsafe { (*page).block_size };
-    let size = if page_index == 0 || block_size == 0 {
+    let freed = if page_index == 0 || block_size.is_zero() {
         // Large/huge allocation: recover the size from the shared metadata-slot
         // accessor.
         // SAFETY: `page_index == 0 || block_size == 0` identifies a large/huge
         // allocation whose metadata slot precedes `ptr`, satisfying
         // `huge_allocation_size`'s precondition.
-        unsafe { crate::usable_size::huge_allocation_size(ptr) }
+        mnemosyne_core::FreedExtent::Mapping(mnemosyne_core::HugeMappingBytes::new(unsafe {
+            crate::usable_size::huge_allocation_size(ptr)
+        }))
     } else {
-        block_size as usize
+        mnemosyne_core::FreedExtent::Block(block_size)
     };
-    mnemosyne_prof::on_free(ptr, size);
+    mnemosyne_prof::on_free(ptr, freed);
 }

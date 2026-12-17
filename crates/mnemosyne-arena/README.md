@@ -30,7 +30,7 @@ address space is not leaked on thread exit.
 ## Huge allocations
 
 `allocate_large_or_huge` reserves exactly
-`size + alignment + SEGMENT_ALIGN + PAGE_SIZE`, derived from a layout walk over
+`size + alignment + SEGMENT_ALIGN + ALLOC_PAGE_BYTES`, derived from a layout walk over
 the worst-case slacks. The bound is pinned by a test asserting the exact backend
 telemetry delta.
 

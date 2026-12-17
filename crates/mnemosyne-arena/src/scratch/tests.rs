@@ -1176,7 +1176,7 @@ fn size_class_info_for_class_round_trips() {
 fn size_class_info_block_index_matches() {
     use mnemosyne_core::size_class::{SizeClassInfo, block_index_in_page};
     let info = SizeClassInfo::for_class(0).expect("invariant: class 0 is the 16-byte class");
-    for offset in (0..mnemosyne_core::constants::PAGE_SIZE).step_by(16) {
+    for offset in (0..mnemosyne_core::constants::ALLOC_PAGE_BYTES).step_by(16) {
         assert_eq!(info.block_index(offset), block_index_in_page(0, offset));
     }
 }

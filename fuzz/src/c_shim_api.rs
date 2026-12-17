@@ -17,7 +17,7 @@ use mnemosyne_core::constants::{MAX_ALLOC_SIZE, SEGMENT_SIZE};
 
 /// Per-operation size cap shared by both executor modes.
 pub(crate) const MAX_FUZZ_ALLOC: usize = 64 * 1024;
-const MALLOC_ALIGN: usize = 16;
+const MALLOC_ALIGN: usize = mnemosyne_core::MIN_BLOCK_SIZE;
 
 #[derive(Clone, Copy)]
 struct ShimCase {
@@ -178,7 +178,11 @@ fn fuzz_posix_memalign(raw_alignment: usize, raw_size: usize) {
     let invalid_alignment =
         alignment < core::mem::size_of::<*mut c_void>() || !alignment.is_power_of_two();
     if invalid_alignment {
-        assert_eq!(rc, 22, "invalid posix_memalign alignment must be EINVAL");
+        assert_eq!(
+            rc,
+            libc::EINVAL,
+            "invalid posix_memalign alignment must be EINVAL"
+        );
         assert!(out.is_null(), "posix_memalign touched memptr on EINVAL");
         return;
     }
