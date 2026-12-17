@@ -75,10 +75,11 @@ between those individual reads.
 | `purge_cadence` | `Duration::ZERO` | Keeps background decay disabled |
 | `enable_hugepage_hint` | `true` | Enables the Linux huge-page mapping hint |
 
-Setting a non-zero `purge_cadence` starts the background decay worker when
-one is not already running. A running worker reschedules its wait on cadence
-changes. Setting the cadence to zero wakes the worker for shutdown. A sweep
-already in progress can finish.
+The cadence is stored as whole milliseconds, rounded up, so any non-zero
+duration is at least 1 ms. Setting a non-zero `purge_cadence` starts the
+background decay worker when one is not already running. A running worker
+reschedules its wait on cadence changes. Setting the cadence to zero wakes
+the worker for shutdown. A sweep already in progress can finish.
 
 Use [`purge`] when all retained free segments must be released, [`reset`] when
 their virtual ranges should remain reusable while physical backing is dropped,

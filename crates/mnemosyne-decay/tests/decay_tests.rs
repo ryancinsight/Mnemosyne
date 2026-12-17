@@ -111,6 +111,31 @@ fn test_decay_purger_spawns_and_cleans_orphans() {
 }
 
 #[test]
+fn sub_millisecond_cadence_still_spawns_the_worker() {
+    let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    reset_options_for_testing();
+    store_purge_cadence(Duration::ZERO);
+    mnemosyne_decay::init_decay_engine();
+
+    let before = mnemosyne_decay::decay_step_generation();
+    store_purge_cadence(Duration::from_micros(500));
+    assert_eq!(load_purge_cadence(), Duration::from_millis(1));
+    mnemosyne_decay::init_decay_engine();
+    assert!(
+        mnemosyne_decay::wait_for_decay_step(before, BACKGROUND_DECAY_TIMEOUT),
+        "a 500 µs cadence must still start background decay"
+    );
+
+    store_purge_cadence(Duration::ZERO);
+    mnemosyne_decay::init_decay_engine();
+    assert!(
+        mnemosyne_decay::wait_for_decay_shutdown(BACKGROUND_DECAY_TIMEOUT),
+        "background decay worker did not shut down"
+    );
+    reset_options_for_testing();
+}
+
+#[test]
 fn test_decay_engine_no_spawn_if_zero_cadence() {
     let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     reset_options_for_testing();

@@ -43,15 +43,31 @@ pub fn load_purge_cadence() -> Duration {
     Duration::from_millis(PURGE_CADENCE_MILLIS.load(core::sync::atomic::Ordering::Acquire) as u64)
 }
 
+/// Whole milliseconds stored for `cadence`.
+///
+/// The atomic holds an integer millisecond count. A non-zero duration rounds
+/// up to the next millisecond, so a sub-millisecond cadence stays enabled
+/// (`Duration::from_micros(500)` is 1 ms) and `1.9 ms` is 2 ms. Zero stays
+/// zero and disables background decay. A count above `usize::MAX` saturates.
+fn cadence_millis(cadence: Duration) -> usize {
+    let nanos = cadence.as_nanos();
+    if nanos == 0 {
+        return 0;
+    }
+    let millis = nanos.div_ceil(1_000_000).min(MAX_CADENCE_MILLIS);
+    millis as usize
+}
+
 /// Stores the background purge cadence.
 ///
-/// A duration whose millisecond count does not fit in `usize` saturates at
-/// `usize::MAX` milliseconds. Every value that previously fit in the `usize`
-/// option round-trips.
+/// See [`cadence_millis`] for the rounding. Every whole-millisecond value
+/// that previously fit in the `usize` option round-trips unchanged.
 #[inline]
 pub fn store_purge_cadence(cadence: Duration) {
-    let millis = cadence.as_millis().min(MAX_CADENCE_MILLIS) as usize;
-    PURGE_CADENCE_MILLIS.store(millis, core::sync::atomic::Ordering::Release);
+    PURGE_CADENCE_MILLIS.store(
+        cadence_millis(cadence),
+        core::sync::atomic::Ordering::Release,
+    );
 }
 
 /// Runtime configuration options for the Mnemosyne allocator.
@@ -60,7 +76,10 @@ pub struct MnemosyneOptions {
     /// Free segments the pool keeps for reuse before purging the rest back to
     /// the OS; clamped at set time to `MAX_RETAINED_SEGMENTS_LIMIT`.
     pub max_retained_segments: usize,
-    /// Background purge cadence. Zero disables background decay entirely,
+    /// Background purge cadence.
+    ///
+    /// Stored as whole milliseconds, rounded up. Any non-zero duration is
+    /// therefore at least 1 ms, and only zero disables background decay,
     /// leaving purges to the allocation path.
     pub purge_cadence: Duration,
     /// Whether segment mappings advise the kernel to back them with huge
@@ -123,5 +142,22 @@ mod tests {
             assert_eq!(get_options().purge_cadence.as_millis(), u128::from(millis));
         }
         store_purge_cadence(Duration::ZERO);
+    }
+
+    #[test]
+    fn sub_millisecond_cadence_rounds_up_and_stays_enabled() {
+        store_purge_cadence(Duration::from_micros(500));
+        assert_eq!(load_purge_cadence(), Duration::from_millis(1));
+        set_options(MnemosyneOptions {
+            purge_cadence: Duration::from_micros(500),
+            ..MnemosyneOptions::default()
+        });
+        assert_eq!(get_options().purge_cadence, Duration::from_millis(1));
+
+        store_purge_cadence(Duration::from_micros(1_900));
+        assert_eq!(load_purge_cadence(), Duration::from_millis(2));
+
+        store_purge_cadence(Duration::ZERO);
+        assert_eq!(load_purge_cadence(), Duration::ZERO);
     }
 }
