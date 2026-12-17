@@ -14,6 +14,7 @@ use super::SEGMENT_TAIL_GUARD_SIZE;
 use crate::numa::current_numa_node;
 use mnemosyne_core::constants::{SEGMENT_ALIGN, SEGMENT_SIZE};
 use mnemosyne_core::types::Segment;
+use themis::NumaNodeId;
 
 /// Pops a retained free segment from the global segment pool and
 /// re-initializes it, monomorphized per backend `B` (`#[inline(never)]` keeps
@@ -68,7 +69,7 @@ pub(super) unsafe fn try_return_to_pool<B: HasSegmentPool>(segment: *mut Segment
 #[inline(never)]
 unsafe fn initialize_allocated_segment(
     raw_ptr: *mut u8,
-    numa_node: u32,
+    numa_node: NumaNodeId,
 ) -> Option<(*mut Segment, usize, usize, usize)> {
     let aligned_addr = checked_align_up(raw_ptr as usize, SEGMENT_ALIGN)?;
     let aligned_ptr = raw_ptr.map_addr(|_| aligned_addr).cast::<Segment>();

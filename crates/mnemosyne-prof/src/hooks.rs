@@ -8,19 +8,21 @@ use crate::control::{
 };
 use crate::sampler;
 use crate::tls::{HookGuard, should_skip_alloc_fast_path};
+use mnemosyne_core::{FreedExtent, RequestedBytes};
 
 /// Entry point invoked on every successful memory allocation.
 ///
 /// Calls any registered custom user hook and registers a sample if the
 /// Poisson heap sampler is active.
 #[inline(always)]
-pub fn on_alloc(ptr: *mut u8, size: usize) {
+pub fn on_alloc(ptr: *mut u8, requested: RequestedBytes) {
     if !PROFILING_OR_HOOKS_ACTIVE.load(Ordering::Relaxed) {
         return;
     }
 
     let hook_ptr = ALLOC_HOOK.load(Ordering::Relaxed);
     let leak_inactive = !LEAK_DETECTOR_ACTIVE.load(Ordering::Relaxed);
+    let size = requested.get();
     if should_skip_alloc_fast_path(size, hook_ptr.is_null(), leak_inactive) {
         return;
     }
@@ -71,7 +73,7 @@ fn on_alloc_cold(ptr: *mut u8, size: usize) {
 /// drain on free instead of being reported as leaks by a later
 /// [`dump_leaks`](crate::dump_leaks).
 #[inline(always)]
-pub fn on_free(ptr: *mut u8, size: usize) {
+pub fn on_free(ptr: *mut u8, freed: FreedExtent) {
     // The cold path has work exactly when a free hook is registered or a
     // resident sample may need eviction; the profiling/leak flags are
     // irrelevant to frees (see `on_free_cold`).
@@ -79,7 +81,7 @@ pub fn on_free(ptr: *mut u8, size: usize) {
         return;
     }
 
-    on_free_cold(ptr, size);
+    on_free_cold(ptr, freed.as_usize());
 }
 
 #[inline(never)]

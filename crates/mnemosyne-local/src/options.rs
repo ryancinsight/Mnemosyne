@@ -127,8 +127,9 @@ fn init_options_from_env() {
     }
 
     if let Some(parsed) = parse_env_usize("MNEMOSYNE_PURGE_CADENCE_MS") {
-        mnemosyne_core::options::PURGE_CADENCE_MS
-            .store(parsed, core::sync::atomic::Ordering::Release);
+        mnemosyne_core::options::store_purge_cadence(core::time::Duration::from_millis(
+            parsed as u64,
+        ));
         if parsed > 0 {
             mnemosyne_decay::init_decay_engine();
         }
@@ -136,7 +137,7 @@ fn init_options_from_env() {
 
     if let Some(true) = parse_env_bool("MNEMOSYNE_PROF") {
         let interval = parse_env_usize("MNEMOSYNE_PROF_SAMPLE_INTERVAL").unwrap_or(512 * 1024);
-        mnemosyne_prof::enable_profiling(interval);
+        mnemosyne_prof::enable_profiling(mnemosyne_core::SampleInterval::new(interval));
     }
 
     if let Some(true) = parse_env_bool("MNEMOSYNE_LEAK_DETECTOR") {
@@ -164,7 +165,7 @@ pub fn reset_options_for_testing() {
     );
     mnemosyne_core::options::ENABLE_HUGEPAGE_HINT
         .store(true, core::sync::atomic::Ordering::Release);
-    mnemosyne_core::options::PURGE_CADENCE_MS.store(0, core::sync::atomic::Ordering::Release);
+    mnemosyne_core::options::store_purge_cadence(core::time::Duration::ZERO);
     mnemosyne_prof::reset_profiler_for_testing();
 }
 

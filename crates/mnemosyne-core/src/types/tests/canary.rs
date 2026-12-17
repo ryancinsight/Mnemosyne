@@ -82,7 +82,7 @@ fn segment_cookie_for_hardened_policy_uses_page_key() {
     let segment = unsafe { alloc_zeroed(layout) as *mut Segment };
     assert!(!segment.is_null());
 
-    unsafe { Segment::initialize(segment, segment as *mut u8, 0) };
+    unsafe { Segment::initialize(segment, segment as *mut u8, NumaNodeId::ZERO) };
     unsafe { (*segment).free_list_encrypted = true };
 
     let page_index = 1;

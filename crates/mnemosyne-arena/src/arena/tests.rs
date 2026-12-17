@@ -5,6 +5,7 @@ use crate::segment::pool::BackendPools;
 use core::sync::atomic::{AtomicUsize, Ordering};
 use mnemosyne_core::MemoryBackend;
 use mnemosyne_core::constants::SEGMENT_SIZE;
+use themis::NumaNodeId;
 
 struct FailingHugeReleaseBackend;
 
@@ -65,7 +66,7 @@ fn huge_allocation_metadata_slot_round_trips_across_alignments() {
             "metadata slot returned a null segment pointer for align {align}"
         );
         let raw_ptr = unsafe { (*recovered).raw_alloc_ptr };
-        let huge_size = unsafe { (*recovered).pages[0].block_size as usize };
+        let huge_size = unsafe { (*recovered).huge_mapping_bytes.get() };
         assert!(
             raw_ptr as usize <= user_ptr as usize,
             "raw_ptr {raw_ptr:?} above user_ptr {user_ptr:?} for align {align}"
@@ -116,12 +117,12 @@ fn huge_allocation_consumes_tight_mapping_size() {
         crate::segment::purge_segment_pool::<MemoryBackendWrapper>();
     }
     // The tight mapping formula reserves exactly
-    // `size + SEGMENT_ALIGN + max(alignment, PAGE_SIZE)`. Verify the backend
+    // `size + SEGMENT_ALIGN + max(alignment, ALLOC_PAGE_BYTES)`. Verify the backend
     // counter observed precisely that increment, so future regressions
     // that re-introduce the SEGMENT_SIZE-of-slack would fail loudly.
     let size = 4 * 1024 * 1024;
     let align = 8;
-    let expected = size + SEGMENT_ALIGN + core::cmp::max(align, PAGE_SIZE);
+    let expected = size + SEGMENT_ALIGN + core::cmp::max(align, ALLOC_PAGE_BYTES);
 
     let before = backend_memory_stats();
     // SAFETY: power-of-two alignment, non-zero size.
@@ -199,8 +200,9 @@ fn huge_deallocation_returns_backend_release_status() {
     let segment_ptr = segment.as_mut_ptr();
 
     unsafe {
-        Segment::initialize(segment_ptr, segment_ptr as *mut u8, 0);
-        (*segment_ptr).pages[0].block_size = (SEGMENT_SIZE * 10) as _;
+        Segment::initialize(segment_ptr, segment_ptr as *mut u8, NumaNodeId::ZERO);
+        (*segment_ptr).huge_mapping_bytes =
+            mnemosyne_core::HugeMappingBytes::new(SEGMENT_SIZE * 10);
     }
 
     let released = unsafe {

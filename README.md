@@ -74,7 +74,7 @@ Its design incorporates core lessons from modern allocator research (specificall
 *   Small-allocation probes read the target page's size-class metadata directly and fall back to the huge-allocation metadata slot only for uninitialized large/huge pages.
 
 ### 13. Tight Huge-Allocation Mapping Derivation
-*   `allocate_large_or_huge` reserves exactly `size + alignment + SEGMENT_ALIGN + PAGE_SIZE` from the backend, derived from a four-step layout walk over the worst-case slacks (segment-alignment round-up, page-zero reserved prefix, payload-alignment round-up, payload). The prior derivation over-reserved by an entire `SEGMENT_SIZE`, wasting ~2 MiB − 64 KiB of mapped memory per huge allocation; the tight formula is pinned by `huge_allocation_consumes_tight_mapping_size` which asserts the exact backend telemetry delta.
+*   `allocate_large_or_huge` reserves exactly `size + alignment + SEGMENT_ALIGN + ALLOC_PAGE_BYTES` from the backend, derived from a four-step layout walk over the worst-case slacks (segment-alignment round-up, page-zero reserved prefix, payload-alignment round-up, payload). The prior derivation over-reserved by an entire `SEGMENT_SIZE`, wasting ~2 MiB − 64 KiB of mapped memory per huge allocation; the tight formula is pinned by `huge_allocation_consumes_tight_mapping_size` which asserts the exact backend telemetry delta.
 *   Power-of-two alignments above `SEGMENT_ALIGN` are rejected at the entry point so that free classification can always recover the segment header by segment rounding or metadata-slot lookup, without a side registry.
 
 ### 14. C ABI Shim (`mnemosyne-c-shim`)
@@ -262,7 +262,7 @@ fn main() {
     // Configure options at runtime
     configure(MnemosyneOptions {
         max_retained_segments: 128,
-        purge_cadence_ms: 100,
+        purge_cadence: std::time::Duration::from_millis(100),
         enable_hugepage_hint: true,
     });
 

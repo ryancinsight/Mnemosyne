@@ -29,7 +29,7 @@ pub unsafe extern "C" fn mnemosyne_register_free_hook(
 /// Enables the built-in Poisson heap sampler.
 #[unsafe(no_mangle)]
 pub extern "C" fn mnemosyne_enable_profiling(sample_interval: usize) {
-    mnemosyne_prof::enable_profiling(sample_interval);
+    mnemosyne_prof::enable_profiling(mnemosyne_core::SampleInterval::new(sample_interval));
 }
 
 /// Disables the built-in Poisson heap sampler.

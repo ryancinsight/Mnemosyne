@@ -1,15 +1,17 @@
 //! NUMA querying utilities backed by Themis placement law.
 
+use themis::NumaNodeId;
+
 /// Returns the NUMA node of the calling thread from thread-local cache.
 #[inline]
-pub fn current_numa_node() -> u32 {
-    themis::current_numa_node().get()
+pub fn current_numa_node() -> NumaNodeId {
+    themis::current_numa_node()
 }
 
 /// Forces a refresh of the cached NUMA node from the OS and returns it.
 #[inline]
-pub fn refresh_numa_node() -> u32 {
-    themis::refresh_current_numa_node().get()
+pub fn refresh_numa_node() -> NumaNodeId {
+    themis::refresh_current_numa_node()
 }
 
 /// Binds a freshly `mmap`-allocated segment to the given NUMA node via
@@ -32,14 +34,14 @@ pub fn refresh_numa_node() -> u32 {
 /// safe to call before the segment is published).
 #[cfg(all(target_os = "linux", not(miri)))]
 #[inline]
-pub unsafe fn bind_segment_to_numa_node(ptr: *mut u8, len: usize, numa_node: u32) {
+pub unsafe fn bind_segment_to_numa_node(ptr: *mut u8, len: usize, numa_node: NumaNodeId) {
     use core::ffi::c_int;
     use core::ffi::c_ulong;
 
     // `MPOL_BIND = 2` — allocate only on nodes in the nodemask.
     const MPOL_BIND: c_int = 2;
 
-    let nodemask: c_ulong = (1u64 as c_ulong).wrapping_shl(numa_node);
+    let nodemask: c_ulong = (1u64 as c_ulong).wrapping_shl(numa_node.get());
     // `maxnode = 64` covers the 64-bit nodemask above.
     // SAFETY: `ptr` addresses a live OS mapping of `len` bytes (caller
     // contract); `nodemask` is a stack variable whose address is valid for
@@ -75,4 +77,4 @@ pub unsafe fn bind_segment_to_numa_node(ptr: *mut u8, len: usize, numa_node: u32
 /// portable to a target where the call is not a no-op.
 #[cfg(not(all(target_os = "linux", not(miri))))]
 #[inline]
-pub unsafe fn bind_segment_to_numa_node(_ptr: *mut u8, _len: usize, _numa_node: u32) {}
+pub unsafe fn bind_segment_to_numa_node(_ptr: *mut u8, _len: usize, _numa_node: NumaNodeId) {}

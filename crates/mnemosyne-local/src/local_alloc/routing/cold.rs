@@ -63,8 +63,18 @@ impl<B: HasSegmentPool> ThreadAllocator<B> {
         // SAFETY: `page` is a live interior page of `segment` exclusively
         // owned by this allocator; the field writes are unaliased.
         unsafe {
-            (*page).block_size = block_size as _;
-            (*page).size_class = class as u8;
+            (*page).block_size = match mnemosyne_core::BlockBytes::from_small_stride(block_size) {
+                Some(bytes) => bytes,
+                None => mnemosyne_core::abort::abort_on_corruption(
+                    "small-page block stride does not fit in BlockBytes",
+                ),
+            };
+            (*page).size_class = match mnemosyne_core::SizeClass::from_index(class) {
+                Some(size_class) => size_class,
+                None => mnemosyne_core::abort::abort_on_corruption(
+                    "size class index is outside the class table",
+                ),
+            };
             let page_start = Page::page_start_in_segment(segment, page_index);
             Page::initialize_free_list_in_segment_dynamic(
                 segment,
@@ -310,7 +320,7 @@ impl<B: HasSegmentPool> ThreadAllocator<B> {
 
                         for i in 1..PAGES_PER_SEGMENT {
                             let page_ptr = &raw mut (*seg_ptr).pages[i];
-                            let has_content = (*page_ptr).block_size > 0;
+                            let has_content = !((*page_ptr).block_size.is_zero());
 
                             // Reclaim cross-thread frees for pages that were
                             // previously allocated from; skip fresh pages.
@@ -331,7 +341,7 @@ impl<B: HasSegmentPool> ThreadAllocator<B> {
                             // empty (whether fresh or drained) → first-found slot
                             // or the recycling empty list.
                             if has_content && (*page_ptr).alloc_count > 0 {
-                                let pg_class = (*page_ptr).size_class as usize;
+                                let pg_class = (*page_ptr).size_class.index();
                                 let ptr = NonNull::new_unchecked(page_ptr);
                                 if ((*page_ptr).alloc_count as usize) < (*page_ptr).max_blocks() {
                                     self.push_active_page(ptr, pg_class);

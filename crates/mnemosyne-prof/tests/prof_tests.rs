@@ -117,7 +117,7 @@ fn test_poisson_sampler_and_dump_profile() {
     let _profiler_guard = ProfilerResetGuard::new();
 
     // Enable profiling with a small interval (e.g. 100 bytes) so we get samples quickly
-    enable_profiling(100);
+    enable_profiling(mnemosyne_core::SampleInterval::new(100));
 
     // Do some allocations
     let mut ptrs = Vec::new();
@@ -327,7 +327,7 @@ fn interval_changes_replace_a_warm_budget_on_the_allocating_thread() {
     let _reset = ProfilerResetGuard::new();
     let path = report_path("new_sampling_epoch");
     for remote in [false, true] {
-        enable_profiling(1 << 30);
+        enable_profiling(mnemosyne_core::SampleInterval::new(1 << 30));
         std::thread::scope(|scope| {
             let (warm_send, warm_recv) = std::sync::mpsc::sync_channel(0);
             let (resume_send, resume_recv) = std::sync::mpsc::sync_channel(0);
@@ -338,7 +338,7 @@ fn interval_changes_replace_a_warm_budget_on_the_allocating_thread() {
                 warm_send.send(()).expect("signal warm sampling budget");
                 resume_recv.recv().expect("resume after reconfiguration");
                 if !remote {
-                    enable_profiling(1);
+                    enable_profiling(mnemosyne_core::SampleInterval::new(1));
                 }
                 let probe = unsafe { ThreadAllocation::new(64, 16) };
                 assert_eq!(read_leak_count(path), 1);
@@ -346,7 +346,7 @@ fn interval_changes_replace_a_warm_budget_on_the_allocating_thread() {
             });
             warm_recv.recv().expect("wait for warm sampling budget");
             if remote {
-                enable_profiling(1);
+                enable_profiling(mnemosyne_core::SampleInterval::new(1));
             }
             resume_send.send(()).expect("release sampling worker");
             worker.join().expect("sampling worker passed");

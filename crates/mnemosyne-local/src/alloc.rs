@@ -2,9 +2,7 @@ use crate::per_cpu;
 use crate::validation::init_bytes;
 use crate::{LocalAllocatorSelector, ThreadAllocator, initialize_allocated_bytes};
 use mnemosyne_arena::{HasSegmentPool, allocate_large_or_huge};
-use mnemosyne_core::constants::MIN_BLOCK_SIZE;
 use mnemosyne_core::policy::AllocPolicy;
-use mnemosyne_core::size_class::{class_to_size, size_to_class_nonzero};
 use mnemosyne_core::validation::{is_valid_alloc_request, is_valid_layout_alloc_request};
 
 /// Allocates a memory block of the given size and alignment.
@@ -71,7 +69,7 @@ pub unsafe fn thread_alloc<
         unsafe { thread_alloc_checked::<P, B>(size, align) }
     };
     if mnemosyne_prof::is_active() && !ptr.is_null() {
-        mnemosyne_prof::on_alloc(ptr, size);
+        mnemosyne_prof::on_alloc(ptr, mnemosyne_core::RequestedBytes::new(size));
     }
     ptr
 }
@@ -126,7 +124,7 @@ pub unsafe fn thread_alloc_layout<
     // `align` is a non-zero power of two per the Layout contract.
     let ptr = unsafe { thread_alloc_checked::<P, B>(size, align) };
     if mnemosyne_prof::is_active() && !ptr.is_null() {
-        mnemosyne_prof::on_alloc(ptr, size);
+        mnemosyne_prof::on_alloc(ptr, mnemosyne_core::RequestedBytes::new(size));
     }
     ptr
 }
@@ -138,7 +136,7 @@ pub unsafe fn thread_alloc_layout<
 ///
 /// The small path can serve an allocation requiring `align` bytes whenever the
 /// chosen class's block stride is a multiple of `align`: pages start
-/// `PAGE_SIZE`-aligned and blocks are carved at `block_size` stride, so
+/// `ALLOC_PAGE_BYTES`-aligned and blocks are carved at `block_size` stride, so
 /// `block_size % align == 0` makes every block `align`-aligned (`align` is a
 /// validated power of two). Rounding the request up to a multiple of `align`
 /// first lets the lookup land on such a class for most sizes; non-power-of-two
@@ -152,16 +150,9 @@ pub unsafe fn thread_alloc_layout<
 /// small (a disagreement would be undefined behavior).
 #[inline(always)]
 pub fn small_path_class(size: usize, align: usize) -> Option<usize> {
-    let adjusted_size = core::cmp::max(size, align);
-    if align <= MIN_BLOCK_SIZE {
-        // Every block is at least `MIN_BLOCK_SIZE`-aligned; no stride check.
-        return size_to_class_nonzero(adjusted_size);
-    }
-    let rounded = (adjusted_size + align - 1) & !(align - 1);
-    match size_to_class_nonzero(rounded) {
-        Some(c) if class_to_size(c) & (align - 1) == 0 => Some(c),
-        _ => None,
-    }
+    // One classifier. `route` / `small_class_index` in `mnemosyne-core` is the
+    // decision alloc, realloc, and free all consume.
+    mnemosyne_core::small_class_index(size, align)
 }
 
 #[inline(always)]

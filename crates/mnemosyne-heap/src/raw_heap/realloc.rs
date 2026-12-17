@@ -4,7 +4,7 @@
 
 use super::RawHeap;
 use core::alloc::Layout;
-use mnemosyne_core::{AllocPolicy, constants::PAGE_SIZE, size_class::class_to_size};
+use mnemosyne_core::{AllocPolicy, constants::ALLOC_PAGE_BYTES, size_class::class_to_size};
 use mnemosyne_local::LocalAllocatorSelector;
 use mnemosyne_local::internal::{
     HasSegmentPool, ensure_options_initialized, is_valid_layout_alloc_request, small_path_class,
@@ -90,7 +90,7 @@ impl<P: AllocPolicy, B: HasSegmentPool + LocalAllocatorSelector<B>> RawHeap<P, B
         }
 
         let adjusted_size = new_size.max(align);
-        let page_rounded = (adjusted_size + PAGE_SIZE - 1) & !(PAGE_SIZE - 1);
+        let page_rounded = (adjusted_size + ALLOC_PAGE_BYTES - 1) & !(ALLOC_PAGE_BYTES - 1);
         page_rounded >= usable_size
     }
 }

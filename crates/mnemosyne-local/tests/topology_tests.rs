@@ -56,7 +56,7 @@ fn test_numa_node_segment_retention() {
         .expect("local topology test lock was poisoned");
     use mnemosyne_arena::current_numa_node;
     let node = current_numa_node();
-    println!("Current NUMA node: {}", node);
+    println!("Current NUMA node: {}", node.get());
 
     // Verify segment allocation sets numa_node
     unsafe {

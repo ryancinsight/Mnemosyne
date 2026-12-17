@@ -89,7 +89,7 @@ impl mnemosyne_core::MemoryBackend for DefaultBackend {
     unsafe fn allocate(size: usize) -> *mut u8 {
         #[cfg(miri)]
         {
-            const OS_PAGE_ALIGN: usize = 4096;
+            const OS_PAGE_ALIGN: usize = mnemosyne_core::OS_PAGE_BYTES;
             // SAFETY: callers guarantee a non-zero page-size multiple, so this
             // layout is valid. Calling `System` directly avoids recursive use
             // of Mnemosyne as the process global allocator while giving Miri a
@@ -130,7 +130,7 @@ impl mnemosyne_core::MemoryBackend for DefaultBackend {
         }
         #[cfg(miri)]
         {
-            const OS_PAGE_ALIGN: usize = 4096;
+            const OS_PAGE_ALIGN: usize = mnemosyne_core::OS_PAGE_BYTES;
             // SAFETY: `ptr` came from the Miri `allocate` branch with this
             // exact size and alignment by the MemoryBackend contract.
             let layout = unsafe { Layout::from_size_align_unchecked(_size, OS_PAGE_ALIGN) };

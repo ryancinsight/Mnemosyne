@@ -11,7 +11,6 @@ use core::ptr::NonNull;
 use mnemosyne_arena::HasSegmentPool;
 use mnemosyne_core::constants::{MAX_SMALL_ALLOC_SIZE, MIN_BLOCK_SIZE};
 use mnemosyne_core::policy::AllocPolicy;
-use mnemosyne_core::size_class::round_up_size;
 use mnemosyne_core::types::Segment;
 use mnemosyne_core::types::{Block, locate_segment};
 
@@ -54,27 +53,16 @@ unsafe fn realloc_delta_init(
 
 /// Whether a small reallocation can stay in its current size class.
 ///
-/// True when the new size still rounds to the same class stride, so the
-/// existing block already has room and `realloc` can return the same
-/// pointer without copying. Alignments above `MIN_BLOCK_SIZE` are
-/// rejected outright, since those are not served by the small path.
+/// True when `new_size` still fits in the block stride [`route`] chose for
+/// `layout`. A layout that is not a small class has no class block to reuse.
+///
+/// [`route`]: mnemosyne_core::route
 #[inline(always)]
 pub fn small_realloc_fits_existing_class(layout: Layout, new_size: usize) -> bool {
-    if layout.align() > MIN_BLOCK_SIZE {
-        return false;
-    }
-
-    // The old allocation occupies the block for size class
-    // `size_to_class(old_adjusted_size)`, whose stride is `round_up_size` of
-    // that size. `new_size` fits in place iff it does not exceed that block
-    // stride. `round_up_size` is the core size-class SSOT (the const-fn stride
-    // schedule), so route through it instead of re-encoding the 128/512/2048
-    // breakpoints and their round-up masks here. A size past
-    // `MAX_SMALL_ALLOC_SIZE` yields `None`, which correctly reports "does not
-    // fit a small class in place".
-    let old_adjusted_size = core::cmp::max(layout.size(), layout.align());
-    match round_up_size(old_adjusted_size) {
-        Some(block_stride) => new_size <= block_stride,
+    // The existing block's stride is the class `route` chose. A request that
+    // is not small has no class block to grow inside.
+    match mnemosyne_core::route(layout).small_class() {
+        Some(class) => new_size <= class.block_size(),
         None => false,
     }
 }
@@ -95,13 +83,23 @@ pub fn small_realloc_fits_existing_class(layout: Layout, new_size: usize) -> boo
 /// `usable_size(ptr)` reads the originating segment metadata.
 #[inline]
 unsafe fn realloc_can_reuse(ptr: *mut u8, layout: Layout, new_size: usize) -> bool {
-    let is_small = layout.size() <= MAX_SMALL_ALLOC_SIZE && layout.align() <= MIN_BLOCK_SIZE;
+    let old_route = mnemosyne_core::route(layout);
+    let is_small = old_route.is_small();
     if new_size <= layout.size() {
         if is_small {
             // Small shrink: the existing class block already holds `new_size`;
             // reuse when the shrink stays within the half-capacity threshold
             // that prevents excessive block fragmentation.
             return new_size >= layout.size() / 2;
+        }
+        // A direct mapping must not stay in place for a small layout: free
+        // would then take the small path on a huge block.
+        let new_route = match Layout::from_size_align(new_size, layout.align()) {
+            Ok(new_layout) => mnemosyne_core::route(new_layout),
+            Err(_) => return false,
+        };
+        if new_route.is_small() {
+            return false;
         }
         // Large/huge shrink: fast-path reuse for modest shrinks; page-rounded
         // comparison for larger ones.
@@ -113,7 +111,7 @@ unsafe fn realloc_can_reuse(ptr: *mut u8, layout: Layout, new_size: usize) -> bo
             // SAFETY: `ptr` is a live allocation per the caller's contract;
             // `usable_size` reads only segment/page metadata.
             let current_usable = unsafe { usable_size(ptr) };
-            let page_size = mnemosyne_core::constants::PAGE_SIZE;
+            let page_size = mnemosyne_core::constants::ALLOC_PAGE_BYTES;
             let new_page_rounded = (new_adjusted + page_size - 1) & !(page_size - 1);
             return new_page_rounded >= current_usable;
         }
@@ -235,7 +233,7 @@ pub unsafe fn thread_realloc<
     let page = unsafe { &raw mut (*segment).pages[page_index] };
     // SAFETY: `page` is the live page recovered from the allocator-owned
     // segment and `block_size` is initialized for every allocated small block.
-    let is_old_small = page_index > 0 && unsafe { (*page).block_size > 0 };
+    let is_old_small = page_index > 0 && !unsafe { (*page).block_size }.is_zero();
 
     let mut new_ptr = core::ptr::null_mut();
     let mut local_free_done = false;
@@ -294,7 +292,7 @@ pub unsafe fn thread_realloc<
                         if P::ENABLE_POISONING {
                             // SAFETY: `ptr` is the old block, valid for the
                             // page's `block_size` bytes being poisoned.
-                            poison_freed_bytes::<P>(ptr, page_ref.block_size as usize);
+                            poison_freed_bytes::<P>(ptr, page_ref.block_size.as_usize());
                         }
                         let block = ptr as *mut Block;
                         let page_free = page_ref.free;
@@ -379,4 +377,27 @@ pub unsafe fn thread_realloc<
     }
 
     new_ptr
+}
+
+#[cfg(test)]
+mod route_reuse_tests {
+    use super::realloc_can_reuse;
+    use core::alloc::Layout;
+
+    #[test]
+    fn small_shrink_matches_the_historical_half_threshold() {
+        let layout = Layout::from_size_align(64, 8).expect("layout");
+        assert!(unsafe { realloc_can_reuse(core::ptr::null_mut(), layout, 40) });
+        assert!(!unsafe { realloc_can_reuse(core::ptr::null_mut(), layout, 16) });
+    }
+
+    #[test]
+    fn direct_mapping_is_not_reused_for_a_small_layout() {
+        // 24_000 is above the small ceiling; 16_000 is a small class and is
+        // still at least half of 24_000. The untyped predicate reused that
+        // block. `route` says the layouts disagree, so the block is not reused,
+        // and this path returns before it would read `usable_size`.
+        let layout = Layout::from_size_align(24_000, 8).expect("layout");
+        assert!(!unsafe { realloc_can_reuse(core::ptr::null_mut(), layout, 16_000) });
+    }
 }

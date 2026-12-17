@@ -10,7 +10,7 @@ use super::*;
 use core::ptr::NonNull;
 use mnemosyne_backend::MemoryBackendWrapper;
 use mnemosyne_core::constants::{
-    MAX_ALLOC_SIZE, PAGE_SHIFT, PAGE_SIZE, PAGES_PER_SEGMENT, SEGMENT_SIZE,
+    ALLOC_PAGE_BYTES, MAX_ALLOC_SIZE, PAGE_SHIFT, PAGES_PER_SEGMENT, SEGMENT_SIZE,
 };
 use mnemosyne_core::policy::StandardPolicy;
 use mnemosyne_core::types::{Block, Segment};

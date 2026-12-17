@@ -1,4 +1,15 @@
 //! Layout constants for the Mnemosyne memory allocator.
+//!
+//! Sizes stay `usize` until aequitas can construct an exact integer byte
+//! count. Alignments that used to be the same `usize` as a size have a
+//! parallel [`crate::Align`] constant.
+//!
+//! TODO(aequitas#223): `SEGMENT_SIZE`, `ALLOC_PAGE_BYTES`,
+//! `MAX_SMALL_ALLOC_SIZE`, and `MIN_BLOCK_SIZE` should be
+//! `aequitas::Information` in integer `Byte`. `Information<f64>` cannot
+//! round-trip every length this allocator maps.
+
+use crate::align::Align;
 
 /// The size of a segment (2MB).
 pub const SEGMENT_SIZE: usize = 2 * 1024 * 1024;
@@ -6,22 +17,52 @@ pub const SEGMENT_SIZE: usize = 2 * 1024 * 1024;
 /// The alignment of a segment (2MB).
 pub const SEGMENT_ALIGN: usize = SEGMENT_SIZE;
 
-/// The size of a page (64KB).
-pub const PAGE_SIZE: usize = 64 * 1024;
+/// [`SEGMENT_ALIGN`] as an alignment, so it cannot be passed where a byte
+/// length is required.
+///
+/// # Safety invariant
+///
+/// `SEGMENT_ALIGN` is a non-zero power of two because it equals
+/// `SEGMENT_SIZE`, which the assertions below require to be a power of two.
+// SAFETY: `SEGMENT_ALIGN` equals `SEGMENT_SIZE`, a non-zero power of two
+// (asserted below), which is the precondition of `Align::new_unchecked`.
+pub const SEGMENT_ALIGNMENT: Align = unsafe { Align::new_unchecked(SEGMENT_ALIGN) };
 
-/// The shift amount corresponding to PAGE_SIZE (e.g. 16 for 64KB).
-pub const PAGE_SHIFT: usize = PAGE_SIZE.trailing_zeros() as usize;
+/// The allocator's page, 64 KiB.
+///
+/// This is not the operating-system page. Binding and first-touch use
+/// [`OS_PAGE_BYTES`].
+pub const ALLOC_PAGE_BYTES: usize = 64 * 1024;
+
+/// Minimum native operating-system page, in bytes.
+///
+/// Distinct from [`ALLOC_PAGE_BYTES`]. Guard installation and OS allocation
+/// alignment use this minimum; a host with 16 KiB pages rounds a request up
+/// to its real page, which is what `system_page_size` already does.
+pub const OS_PAGE_BYTES: usize = 4096;
+
+/// [`ALLOC_PAGE_BYTES`] as an alignment.
+///
+/// # Safety invariant
+///
+/// `ALLOC_PAGE_BYTES` is a non-zero power of two, asserted below.
+// SAFETY: `ALLOC_PAGE_BYTES` is a non-zero power of two (asserted below),
+// which is the precondition of `Align::new_unchecked`.
+pub const ALLOC_PAGE_ALIGNMENT: Align = unsafe { Align::new_unchecked(ALLOC_PAGE_BYTES) };
+
+/// The shift amount corresponding to ALLOC_PAGE_BYTES (e.g. 16 for 64KB).
+pub const PAGE_SHIFT: usize = ALLOC_PAGE_BYTES.trailing_zeros() as usize;
 
 /// The alignment of a page (64KB).
-pub const PAGE_ALIGN: usize = PAGE_SIZE;
+pub const PAGE_ALIGN: usize = ALLOC_PAGE_BYTES;
 
 /// The number of pages per segment (32).
-pub const PAGES_PER_SEGMENT: usize = SEGMENT_SIZE / PAGE_SIZE;
+pub const PAGES_PER_SEGMENT: usize = SEGMENT_SIZE / ALLOC_PAGE_BYTES;
 
 /// The maximum size of a small allocation class (16KB).
 ///
 /// Raised from 8KB (MN-461): a request above this ceiling takes the
-/// large/huge path, which maps `size + SEGMENT_ALIGN + PAGE_SIZE` per
+/// large/huge path, which maps `size + SEGMENT_ALIGN + ALLOC_PAGE_BYTES` per
 /// allocation, so every 8-16KB object reserved its own ~2MB segment and
 /// paid 41 ns against 2.6 ns on the class path. Four classes (10240,
 /// 12288, 14336, 16384) now pack four to twelve blocks per 64KB page.
@@ -32,6 +73,16 @@ pub const MAX_SMALL_ALLOC_SIZE: usize = 16 * 1024;
 /// This is the allocation fast-path alignment ceiling: requests whose
 /// alignment is no larger than this value can be served from small pages.
 pub const MIN_BLOCK_SIZE: usize = 16;
+
+/// [`MIN_BLOCK_SIZE`] as an alignment. Requests whose alignment is no larger
+/// than this are served from small pages without a stride check.
+///
+/// # Safety invariant
+///
+/// `MIN_BLOCK_SIZE` is a non-zero power of two, asserted below.
+// SAFETY: `MIN_BLOCK_SIZE` is a non-zero power of two (asserted below), which
+// is the precondition of `Align::new_unchecked`.
+pub const MIN_BLOCK_ALIGNMENT: Align = unsafe { Align::new_unchecked(MIN_BLOCK_SIZE) };
 
 /// Maximum single allocation payload size accepted by public allocation entry points.
 ///
@@ -57,16 +108,16 @@ pub const MAX_RETAINED_SEGMENTS_LIMIT: usize = 1024;
 // allocator-wide layout assumption produces a hard build failure rather
 // than a silent runtime fault. They cost zero bytes and zero instructions.
 
-/// `SEGMENT_SIZE` and `PAGE_SIZE` must be powers of two so the bitmask-based
-/// address rounding (`addr & !(SEGMENT_SIZE - 1)`, `addr & !(PAGE_SIZE - 1)`)
+/// `SEGMENT_SIZE` and `ALLOC_PAGE_BYTES` must be powers of two so the bitmask-based
+/// address rounding (`addr & !(SEGMENT_SIZE - 1)`, `addr & !(ALLOC_PAGE_BYTES - 1)`)
 /// produces the correct base address.
 const _: () = assert!(
     SEGMENT_SIZE.is_power_of_two(),
     "SEGMENT_SIZE must be a power of two for bitmask address rounding"
 );
 const _: () = assert!(
-    PAGE_SIZE.is_power_of_two(),
-    "PAGE_SIZE must be a power of two for bitmask address rounding"
+    ALLOC_PAGE_BYTES.is_power_of_two(),
+    "ALLOC_PAGE_BYTES must be a power of two for bitmask address rounding"
 );
 
 /// `SEGMENT_ALIGN` is referenced as both an alignment cap (rejecting larger
@@ -77,15 +128,15 @@ const _: () = assert!(
     "SEGMENT_ALIGN must equal SEGMENT_SIZE so the small-free classifier can recover the segment header by rounding"
 );
 const _: () = assert!(
-    PAGE_ALIGN == PAGE_SIZE,
-    "PAGE_ALIGN must equal PAGE_SIZE so page-base derivation matches the page array stride"
+    PAGE_ALIGN == ALLOC_PAGE_BYTES,
+    "PAGE_ALIGN must equal ALLOC_PAGE_BYTES so page-base derivation matches the page array stride"
 );
 
-/// `PAGES_PER_SEGMENT * PAGE_SIZE == SEGMENT_SIZE` is the array-stride
+/// `PAGES_PER_SEGMENT * ALLOC_PAGE_BYTES == SEGMENT_SIZE` is the array-stride
 /// derivation used by `Segment::initialize` and the small-free classifier.
 const _: () = assert!(
-    PAGES_PER_SEGMENT * PAGE_SIZE == SEGMENT_SIZE,
-    "PAGES_PER_SEGMENT must tile SEGMENT_SIZE exactly with PAGE_SIZE strides"
+    PAGES_PER_SEGMENT * ALLOC_PAGE_BYTES == SEGMENT_SIZE,
+    "PAGES_PER_SEGMENT must tile SEGMENT_SIZE exactly with ALLOC_PAGE_BYTES strides"
 );
 const _: () = assert!(
     PAGES_PER_SEGMENT <= (u8::MAX as usize) + 1,
@@ -102,8 +153,8 @@ const _: () = assert!(
 /// Every small allocation must fit inside a single page so `Page::initialize_free_list`
 /// can lay out at least one block of every size class.
 const _: () = assert!(
-    MAX_SMALL_ALLOC_SIZE <= PAGE_SIZE,
-    "MAX_SMALL_ALLOC_SIZE must fit inside one PAGE_SIZE"
+    MAX_SMALL_ALLOC_SIZE <= ALLOC_PAGE_BYTES,
+    "MAX_SMALL_ALLOC_SIZE must fit inside one ALLOC_PAGE_BYTES"
 );
 
 /// `MAX_ALLOC_SIZE` is the public payload bound; it must be at least one
@@ -126,12 +177,12 @@ const _: () = assert!(
     "Page::size_class stores size-class indices in u8"
 );
 
-/// `MIN_BLOCK_SIZE` must divide `PAGE_SIZE` exactly so the densest page is
+/// `MIN_BLOCK_SIZE` must divide `ALLOC_PAGE_BYTES` exactly so the densest page is
 /// fully tiled with no trailing partial block, keeping the block-count
 /// derivation above exact.
 const _: () = assert!(
-    PAGE_SIZE.is_multiple_of(MIN_BLOCK_SIZE),
-    "MIN_BLOCK_SIZE must divide PAGE_SIZE exactly"
+    ALLOC_PAGE_BYTES.is_multiple_of(MIN_BLOCK_SIZE),
+    "MIN_BLOCK_SIZE must divide ALLOC_PAGE_BYTES exactly"
 );
 
 /// `MIN_BLOCK_SIZE` must be a power of two for alignment arithmetic.

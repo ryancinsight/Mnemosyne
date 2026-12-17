@@ -9,16 +9,27 @@
 /// comparison as the previous untyped field.
 #[repr(transparent)]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct SegmentOwner(pub usize);
+pub struct SegmentOwner(usize);
 
 impl SegmentOwner {
     /// No thread currently owns this segment.
+    ///
+    /// The null address. It is a pointer-kind token (low bit clear), so it
+    /// does not compare equal to any thread id, including thread id 0.
     pub const NONE: Self = Self(0);
 
     /// Builds an owner token from an allocator pointer.
+    ///
+    /// Pointer owners keep the address. Allocator objects are aligned, so the
+    /// low bit stays clear and cannot collide with [`Self::from_thread_id`].
     #[inline(always)]
     pub fn from_ptr<T>(ptr: *mut T) -> Self {
-        Self(ptr as usize)
+        let addr = ptr as usize;
+        debug_assert!(
+            addr & 1 == 0,
+            "owner pointers are aligned; the low bit tags thread ids"
+        );
+        Self(addr)
     }
 
     /// Returns true when this token identifies `ptr`.
@@ -27,16 +38,31 @@ impl SegmentOwner {
         self.0 == ptr as usize
     }
 
-    /// Builds an owner token from a thread ID.
+    /// Builds an owner token from an OS thread id.
+    ///
+    /// The low bit is set, so the token cannot compare equal to an aligned
+    /// allocator pointer that happens to hold the same numeric id.
     #[inline(always)]
     pub fn from_thread_id(tid: u32) -> Self {
-        Self(tid as usize)
+        Self(((tid as usize) << 1) | 1)
     }
 
     /// Returns true when this token identifies `tid`.
     #[inline(always)]
     pub fn matches_thread_id(self, tid: u32) -> bool {
-        self.0 == tid as usize
+        self.0 == ((tid as usize) << 1) | 1
+    }
+
+    /// The token stored in the segment's atomic owner word.
+    #[inline(always)]
+    pub(crate) const fn to_raw_token(self) -> usize {
+        self.0
+    }
+
+    /// Rebuilds a token previously stored by [`Self::to_raw_token`].
+    #[inline(always)]
+    pub(crate) const fn from_raw_token(raw: usize) -> Self {
+        Self(raw)
     }
 }
 
@@ -81,3 +107,32 @@ unsafe impl Send for SegmentOwner {}
 // equality comparison, so shared `&SegmentOwner` access across threads (`Sync`)
 // observes no mutation and no aliasing hazard.
 unsafe impl Sync for SegmentOwner {}
+
+#[cfg(test)]
+mod tests {
+    use super::SegmentOwner;
+
+    #[test]
+    fn pointer_and_thread_tokens_with_the_same_numeric_id_do_not_alias() {
+        let address = 0x1000usize;
+        let pointer = SegmentOwner::from_ptr(address as *mut u8);
+        let thread = SegmentOwner::from_thread_id(address as u32);
+        assert_ne!(pointer, thread);
+        assert!(pointer.matches(address as *mut u8));
+        assert!(thread.matches_thread_id(address as u32));
+        assert!(!thread.matches(address as *mut u8));
+        assert!(!pointer.matches_thread_id(address as u32));
+        assert_eq!(
+            pointer,
+            SegmentOwner::from_raw_token(pointer.to_raw_token())
+        );
+        assert_eq!(thread, SegmentOwner::from_raw_token(thread.to_raw_token()));
+    }
+
+    #[test]
+    fn none_matches_only_the_null_pointer() {
+        assert!(SegmentOwner::NONE.matches(core::ptr::null_mut::<u8>()));
+        assert!(!SegmentOwner::NONE.matches_thread_id(0));
+        assert_ne!(SegmentOwner::NONE, SegmentOwner::from_thread_id(0));
+    }
+}

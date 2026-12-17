@@ -16,22 +16,20 @@ use mnemosyne_core::types::Segment;
 use std::collections::HashSet;
 use std::sync::{Arc, Barrier};
 use std::thread;
+use themis::NumaNodeId;
 
-/// Heap-allocates a dummy huge `Segment` carrying `block_size` on page 0. The
-/// pool only reads `pages[0].block_size`, `next_free_segment`, and
-/// `raw_alloc_ptr`, so a zeroed segment with those fields set is a faithful
-/// stand-in without touching the OS backend.
+/// Heap-allocates a dummy huge `Segment` carrying its mapping length. The
+/// pool reads `huge_mapping_bytes`, `next_free_segment`, and `raw_alloc_ptr`.
 fn boxed_huge_segment(raw: usize, block_size: usize) -> *mut Segment {
     // SAFETY: `Segment` is composed entirely of pointers, integers, bools, and
     // arrays thereof, so an all-zero bit pattern is a valid starting value for
     // the initializer to overwrite.
     let segment: *mut Segment = Box::into_raw(Box::new(unsafe { core::mem::zeroed() }));
     // SAFETY: `segment` was just allocated and is exclusively owned here.
-    unsafe { Segment::initialize(segment, raw as *mut u8, 0) };
+    unsafe { Segment::initialize(segment, raw as *mut u8, NumaNodeId::ZERO) };
     // SAFETY: `segment` was just allocated and is exclusively owned here.
     unsafe {
-        (*segment).pages[0].block_size = u32::try_from(block_size)
-            .expect("block_size must fit in the compact page metadata width");
+        (*segment).huge_mapping_bytes = mnemosyne_core::HugeMappingBytes::new(block_size);
     }
     segment
 }
@@ -46,7 +44,7 @@ fn huge_pool_concurrent_push_pop_conserves_every_segment() {
     // first-fit restash path runs concurrently across threads.
     const SMALL: usize = 20 * 1024;
     const LARGE: usize = 32 * 1024;
-    const NODE: usize = 0;
+    const NODE: NumaNodeId = NumaNodeId::ZERO;
 
     let pool = Arc::new(GlobalHugePool::new());
 
@@ -81,7 +79,7 @@ fn huge_pool_concurrent_push_pop_conserves_every_segment() {
                 // until it is pushed back within the same iteration.
                 if let Some(seg) = unsafe { pool.pop(request, NODE) } {
                     // SAFETY: `seg` is the just-popped, exclusively-owned block.
-                    let block_size = unsafe { (*seg).pages[0].block_size as usize };
+                    let block_size = unsafe { (*seg).huge_mapping_bytes.get() };
                     assert!(
                         block_size >= request,
                         "pop({request}) returned an undersized block ({block_size})"

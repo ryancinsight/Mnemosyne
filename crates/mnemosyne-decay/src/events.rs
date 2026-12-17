@@ -9,7 +9,7 @@
 //!   immediate sweep is requested ([`super::request_decay_step`]).
 
 use core::sync::atomic::Ordering;
-use mnemosyne_core::options::PURGE_CADENCE_MS;
+use mnemosyne_core::options::load_purge_cadence;
 use std::sync::{Condvar, Mutex};
 use std::time::Duration;
 
@@ -47,17 +47,15 @@ pub(super) fn notify_decay_configuration() {
 
 /// Returns false on reconfiguration, preserving an explicit sweep request
 /// for the worker that runs under the new cadence.
-pub(super) fn wait_for_decay_interval(interval_ms: u64, cadence: usize) -> bool {
+pub(super) fn wait_for_decay_interval(interval: Duration, cadence: Duration) -> bool {
     let (lock, event) = decay_wake_event();
     let wake_requested = lock.lock().unwrap_or_else(|p| p.into_inner());
     let (mut wake_requested, _timeout) = event
-        .wait_timeout_while(
-            wake_requested,
-            Duration::from_millis(interval_ms),
-            |requested| !*requested && PURGE_CADENCE_MS.load(Ordering::Acquire) == cadence,
-        )
+        .wait_timeout_while(wake_requested, interval, |requested| {
+            !*requested && load_purge_cadence() == cadence
+        })
         .unwrap_or_else(|p| p.into_inner());
-    if PURGE_CADENCE_MS.load(Ordering::Acquire) != cadence {
+    if load_purge_cadence() != cadence {
         false
     } else {
         *wake_requested = false;

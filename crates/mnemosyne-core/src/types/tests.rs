@@ -1,5 +1,8 @@
+use crate::quantity::BlockBytes;
+use crate::route::SizeClass;
 use crate::types::{Page, Segment};
 use ::std::alloc::{Layout, alloc_zeroed, dealloc};
+use themis::NumaNodeId;
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 struct RandomizedTestPolicy;
@@ -49,7 +52,7 @@ fn free_list_mode_matches_segment_state() {
         !segment_ptr.is_null(),
         "alloc_zeroed failed to allocate segment"
     );
-    unsafe { Segment::initialize(segment_ptr, segment_ptr as *mut u8, 0) };
+    unsafe { Segment::initialize(segment_ptr, segment_ptr as *mut u8, NumaNodeId::ZERO) };
 
     assert!(unsafe { Segment::free_list_mode_matches(segment_ptr, false) });
     assert!(!unsafe { Segment::free_list_mode_matches(segment_ptr, true) });
@@ -76,7 +79,7 @@ fn reclaim_thread_free_if_present_rejects_mismatched_mode() {
             "alloc_zeroed failed to allocate segment"
         );
         unsafe {
-            Segment::initialize(segment_ptr, segment_ptr as *mut u8, 0);
+            Segment::initialize(segment_ptr, segment_ptr as *mut u8, NumaNodeId::ZERO);
             (*segment_ptr).free_list_encrypted = true;
             Page::reclaim_thread_free_if_present_in_segment(segment_ptr, 1, false);
         }

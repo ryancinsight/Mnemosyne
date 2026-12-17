@@ -10,7 +10,7 @@ use super::pool::{BackendPools, HasSegmentPool};
 use super::stats::SegmentRelease;
 use core::sync::atomic::{AtomicUsize, Ordering};
 use mnemosyne_core::MemoryBackend;
-use mnemosyne_core::constants::{PAGE_SIZE, SEGMENT_ALIGN, SEGMENT_SIZE};
+use mnemosyne_core::constants::{ALLOC_PAGE_BYTES, SEGMENT_ALIGN, SEGMENT_SIZE};
 
 struct DecommitRecordingBackend;
 
@@ -212,13 +212,13 @@ fn test_reset_segment_pool_propagates_correct_bounds() {
     assert_eq!(calls, 1, "expected exactly 1 page_reset call");
     assert_eq!(
         last_ptr,
-        segment.addr() + PAGE_SIZE,
-        "expected page_reset pointer to match segment pointer plus PAGE_SIZE"
+        segment.addr() + ALLOC_PAGE_BYTES,
+        "expected page_reset pointer to match segment pointer plus ALLOC_PAGE_BYTES"
     );
     assert_eq!(
         last_size,
-        SEGMENT_SIZE - PAGE_SIZE,
-        "expected page_reset size to match SEGMENT_SIZE minus PAGE_SIZE"
+        SEGMENT_SIZE - ALLOC_PAGE_BYTES,
+        "expected page_reset size to match SEGMENT_SIZE minus ALLOC_PAGE_BYTES"
     );
 
     // Clean up

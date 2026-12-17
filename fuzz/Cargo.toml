@@ -12,9 +12,10 @@ default = ["libfuzzer"]
 libfuzzer = ["dep:libfuzzer-sys"]
 
 [dependencies]
+libc = { version = "0.2", default-features = false }
 libfuzzer-sys = { version = "0.4.13", optional = true }
-mnemosyne-c-shim = { path = "../crates/mnemosyne-c-shim", version = "0.3.2" }
-mnemosyne-core = { package = "mnemosyne-memory-core", path = "../crates/mnemosyne-core", version = "0.3.0" }
+mnemosyne-c-shim = { path = "../crates/mnemosyne-c-shim", version = "0.3.5" }
+mnemosyne-core = { package = "mnemosyne-memory-core", path = "../crates/mnemosyne-core", version = "0.4.0" }
 
 [[bin]]
 name = "c_shim_api"

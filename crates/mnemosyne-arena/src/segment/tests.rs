@@ -14,12 +14,13 @@ use super::stats::arena_memory_stats;
 use core::sync::atomic::{AtomicUsize, Ordering};
 use mnemosyne_core::MemoryBackend;
 #[cfg(feature = "segment-header-guards")]
-use mnemosyne_core::constants::PAGE_SIZE;
+use mnemosyne_core::constants::ALLOC_PAGE_BYTES;
 use mnemosyne_core::constants::SEGMENT_ALIGN;
 #[cfg(feature = "segment-tail-guards")]
 use mnemosyne_core::constants::SEGMENT_SIZE;
 use mnemosyne_core::types::Segment;
 use std::boxed::Box;
+use themis::NumaNodeId;
 
 #[cfg(any(feature = "segment-tail-guards", feature = "segment-header-guards"))]
 use std::alloc::{Layout, alloc, dealloc};
@@ -140,7 +141,7 @@ fn purge_retains_segment_when_backend_release_fails() {
     let segment_ptr = segment.as_mut_ptr();
 
     unsafe {
-        Segment::initialize(segment_ptr, segment_ptr.cast(), 0);
+        Segment::initialize(segment_ptr, segment_ptr.cast(), NumaNodeId::ZERO);
         FailingReleaseBackend::global_segment_pool().push_unbounded(segment_ptr);
     }
 
@@ -178,7 +179,7 @@ fn node_segment_pool_take_all_detaches_whole_chain_in_one_lock() {
         // onto the pool's intrusive list. The segments are never released (the
         // test drops the pool without deallocating), so stack storage is fine.
         unsafe {
-            Segment::initialize(p, p.cast(), 0);
+            Segment::initialize(p, p.cast(), NumaNodeId::ZERO);
             pool.push_unbounded(p);
         }
     }
@@ -333,7 +334,7 @@ fn fresh_segment_installs_header_guard_in_page_0() {
         assert!(found, "header guard was not placed at the end of Page 0");
     } else {
         for ptr in GUARD_PTRS.iter().take(limit) {
-            assert!(ptr.load(Ordering::Relaxed) >= segment.addr() + PAGE_SIZE);
+            assert!(ptr.load(Ordering::Relaxed) >= segment.addr() + ALLOC_PAGE_BYTES);
         }
     }
 
@@ -357,7 +358,7 @@ fn test_concurrent_aba_safeness() {
         // initializer to overwrite.
         let seg_ptr: *mut Segment = Box::into_raw(Box::new(unsafe { core::mem::zeroed() }));
         // SAFETY: `seg_ptr` is the live Box allocation just created.
-        unsafe { Segment::initialize(seg_ptr, raw, 0) };
+        unsafe { Segment::initialize(seg_ptr, raw, NumaNodeId::ZERO) };
         segments.push(seg_ptr);
     }
 

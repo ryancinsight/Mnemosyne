@@ -7,6 +7,7 @@ use super::stats::arena_memory_stats;
 use super::tests::FailingReleaseBackend;
 use mnemosyne_core::types::Segment;
 use std::boxed::Box;
+use themis::NumaNodeId;
 
 #[test]
 fn test_huge_pool_log2_bucketing() {
@@ -45,8 +46,7 @@ fn test_huge_pool_bucket_count_derived_from_max_cached_size() {
     assert_eq!(HUGE_SIZE_BUCKETS, 11);
 }
 
-/// Boxes a minimal `Segment` carrying only the page-0 `block_size` metadata
-/// the huge-pool implementation reads.
+/// Boxes a minimal `Segment` carrying the huge mapping length the pool reads.
 ///
 /// The zeroed remainder is never exposed to allocator code that relies on the
 /// full production `Segment::initialize` invariant.
@@ -55,12 +55,17 @@ fn boxed_huge_segment(raw: usize, block_size: usize) -> *mut Segment {
     // initializer to overwrite.
     let segment: *mut Segment = Box::into_raw(Box::new(unsafe { core::mem::zeroed() }));
     // SAFETY: `segment` is the live Box allocation just created.
-    unsafe { Segment::initialize(segment, core::ptr::without_provenance_mut(raw), 0) };
+    unsafe {
+        Segment::initialize(
+            segment,
+            core::ptr::without_provenance_mut(raw),
+            NumaNodeId::ZERO,
+        )
+    };
     // SAFETY: `segment` is the live Box allocation just created above, so
     // mutating its page-0 size metadata through the raw pointer is exclusive.
     unsafe {
-        (*segment).pages[0].block_size = u32::try_from(block_size)
-            .expect("invariant: huge-pool test block sizes fit the page-0 u32 field");
+        (*segment).huge_mapping_bytes = mnemosyne_core::HugeMappingBytes::new(block_size);
     }
     segment
 }
@@ -80,10 +85,13 @@ fn test_huge_pool_exact_bucket_restores_rejected_head() {
     // from `boxed_huge_segment` that this test exclusively owns until the
     // matching `pop` or the final `Box::from_raw`.
     unsafe {
-        assert!(pool.try_push(fitting, 0), "fitting segment must be cached");
+        assert!(
+            pool.try_push(fitting, NumaNodeId::ZERO),
+            "fitting segment must be cached"
+        );
         for small in [small_a, small_b, small_c] {
             assert!(
-                pool.try_push(small, 0),
+                pool.try_push(small, NumaNodeId::ZERO),
                 "undersized same-bucket segment must be cached"
             );
         }
@@ -93,7 +101,7 @@ fn test_huge_pool_exact_bucket_restores_rejected_head() {
 
     // SAFETY: `pop` hands the segment to this test as sole owner; it stays
     // a live Box allocation until the final `Box::from_raw`.
-    let popped = unsafe { pool.pop(20 * 1024, 0) }
+    let popped = unsafe { pool.pop(20 * 1024, NumaNodeId::ZERO) }
         .expect("same-size bucket must scan past undersized heads");
     assert_eq!(popped, fitting);
     // SAFETY: `popped` is the live Box allocation of `fitting`, owned by
@@ -122,13 +130,13 @@ fn test_huge_pool_exact_bucket_restores_rejected_head() {
     ] {
         // SAFETY: `pop` returns a segment this test pushed and again owns
         // exclusively; it stays a live Box allocation until `Box::from_raw`.
-        let restored = unsafe { pool.pop(16 * 1024 + 1, 0) }
+        let restored = unsafe { pool.pop(16 * 1024 + 1, NumaNodeId::ZERO) }
             .expect("rejected segment must be restored to the bucket");
         assert_eq!(restored, expected);
         // SAFETY: `restored` equals `expected`, a live Box allocation owned
         // by this test, so reading its metadata and link field is sound.
         unsafe {
-            assert_eq!((*restored).pages[0].block_size, expected_size);
+            assert_eq!((*restored).huge_mapping_bytes.get(), expected_size);
             assert_eq!(
                 (*restored)
                     .next_free_segment
@@ -142,7 +150,7 @@ fn test_huge_pool_exact_bucket_restores_rejected_head() {
     // SAFETY: the pool is empty, so `pop` returns `None` and transfers no
     // segment.
     assert!(
-        unsafe { pool.pop(16 * 1024, 0) }.is_none(),
+        unsafe { pool.pop(16 * 1024, NumaNodeId::ZERO) }.is_none(),
         "no segment may remain after all rejects were drained"
     );
 
@@ -177,7 +185,7 @@ fn test_huge_pool_admission_uses_actual_bucket_bytes() {
         // aliases it, which satisfies `try_push`'s exclusive-segment contract.
         unsafe {
             assert!(
-                pool.try_push(segment, 0),
+                pool.try_push(segment, NumaNodeId::ZERO),
                 "small same-bucket segment {index} must be cached"
             );
         }
@@ -193,7 +201,7 @@ fn test_huge_pool_admission_uses_actual_bucket_bytes() {
     // aliases it, which satisfies `try_push`'s exclusive-segment contract.
     unsafe {
         assert!(
-            pool.try_push(large_segment, 0),
+            pool.try_push(large_segment, NumaNodeId::ZERO),
             "a larger mapping must fit while the byte budget has room"
         );
     }
@@ -206,7 +214,7 @@ fn test_huge_pool_admission_uses_actual_bucket_bytes() {
     // SAFETY: `pop` transfers exclusive ownership of the returned segment to
     // this test; the pointer is a segment pushed above, so it is a live Box
     // allocation that stays valid until the final `Box::from_raw` below.
-    let popped_large = unsafe { pool.pop(LARGE_BLOCK_SIZE, 0) }
+    let popped_large = unsafe { pool.pop(LARGE_BLOCK_SIZE, NumaNodeId::ZERO) }
         .expect("the larger same-bucket mapping must remain retrievable");
     assert_eq!(popped_large, large_segment);
     assert_eq!(pool.retained_blocks(), small_count);
@@ -216,7 +224,7 @@ fn test_huge_pool_admission_uses_actual_bucket_bytes() {
         // SAFETY: `pop` transfers exclusive ownership of the returned segment to
         // this test; the pointer is a segment pushed above, so it is a live Box
         // allocation that stays valid until the `Box::from_raw` in this iteration.
-        let popped = unsafe { pool.pop(SMALL_BLOCK_SIZE, 0) }
+        let popped = unsafe { pool.pop(SMALL_BLOCK_SIZE, NumaNodeId::ZERO) }
             .expect("every small mapping must remain retrievable");
         assert_eq!(popped, expected);
         // SAFETY: `popped` came from `Box::into_raw` in `boxed_huge_segment`, the
@@ -258,13 +266,16 @@ fn test_huge_pool_pop_skips_over_provisioned_buckets() {
     // `boxed_huge_segment`; this test owns it exclusively and nothing else
     // aliases it, which satisfies `try_push`'s exclusive-segment contract.
     unsafe {
-        assert!(pool.try_push(oversized, 0), "16 MiB block must be cached");
+        assert!(
+            pool.try_push(oversized, NumaNodeId::ZERO),
+            "16 MiB block must be cached"
+        );
     }
     // SAFETY: `pop` hands over only the segment it returns, and this call
     // returns `None` (asserted below), so no ownership transfers and
     // `oversized` stays cached in the pool.
     assert!(
-        unsafe { pool.pop(20 * 1024, 0) }.is_none(),
+        unsafe { pool.pop(20 * 1024, NumaNodeId::ZERO) }.is_none(),
         "a block beyond the fit cap must miss, not over-provision"
     );
     // The miss leaves the oversized block cached.
@@ -279,12 +290,15 @@ fn test_huge_pool_pop_skips_over_provisioned_buckets() {
     // `boxed_huge_segment`; this test owns it exclusively and nothing else
     // aliases it, which satisfies `try_push`'s exclusive-segment contract.
     unsafe {
-        assert!(pool.try_push(medium, 0), "64 KiB block must be cached");
+        assert!(
+            pool.try_push(medium, NumaNodeId::ZERO),
+            "64 KiB block must be cached"
+        );
     }
     // SAFETY: `pop` transfers exclusive ownership of the returned segment to
     // this test; the pointer is a segment pushed above, so it is a live Box
     // allocation that stays valid until the final `Box::from_raw` below.
-    let popped = unsafe { pool.pop(20 * 1024, 0) }
+    let popped = unsafe { pool.pop(20 * 1024, NumaNodeId::ZERO) }
         .expect("a higher bucket within the fit cap must still serve the request");
     assert_eq!(popped, medium);
     assert_eq!(pool.retained_blocks(), 1);
@@ -295,7 +309,7 @@ fn test_huge_pool_pop_skips_over_provisioned_buckets() {
     // SAFETY: `pop` transfers exclusive ownership of the returned segment to
     // this test; the pointer is a segment pushed above, so it is a live Box
     // allocation that stays valid until the final `Box::from_raw` below.
-    let reclaimed = unsafe { pool.pop(16 * 1024 * 1024, 0) }
+    let reclaimed = unsafe { pool.pop(16 * 1024 * 1024, NumaNodeId::ZERO) }
         .expect("exact-bucket request must retrieve the 16 MiB block");
     assert_eq!(reclaimed, oversized);
     assert_eq!(pool.retained_blocks(), 0);
@@ -350,7 +364,7 @@ fn test_arena_stats_track_huge_pool_blocks_and_bytes() {
     // aliases it, which satisfies `try_push`'s exclusive-segment contract.
     unsafe {
         assert!(
-            FailingReleaseBackend::global_huge_pool().try_push(block, 0),
+            FailingReleaseBackend::global_huge_pool().try_push(block, NumaNodeId::ZERO),
             "huge block must be cached"
         );
     }
@@ -364,8 +378,9 @@ fn test_arena_stats_track_huge_pool_blocks_and_bytes() {
     // SAFETY: `pop` transfers exclusive ownership of the returned segment to
     // this test; the assertion below checks it is `block`, a live Box
     // allocation that stays valid until the final `Box::from_raw`.
-    let popped = unsafe { FailingReleaseBackend::global_huge_pool().pop(24 * 1024, 0) }
-        .expect("cached huge block must be retrievable");
+    let popped =
+        unsafe { FailingReleaseBackend::global_huge_pool().pop(24 * 1024, NumaNodeId::ZERO) }
+            .expect("cached huge block must be retrievable");
     assert_eq!(popped, block);
     let after = arena_memory_stats::<FailingReleaseBackend>();
     assert_eq!(after.retained_huge_blocks, before.retained_huge_blocks);

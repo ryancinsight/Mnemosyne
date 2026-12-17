@@ -2,6 +2,32 @@
 
 ## Unreleased
 
+### Breaking
+
+- [minor] `mnemosyne-memory-core` 0.4.0, `mnemosyne-arena` 0.9.0,
+  `mnemosyne-local` 0.9.0, `mnemosyne-heap` 0.9.0, `mnemosyne-decay` 0.5.0,
+  `mnemosyne-prof` 0.3.0, `mnemosyne-hardened` 0.3.0, and `mnemosyne-memory`
+  0.12.0. Domain newtypes replace the raw integers behind #306:
+  `BlockBytes` / `RequestedBytes` / `HugeMappingBytes` / `SampleInterval` /
+  `SampleWeight` / `ReclaimedBytes` (integer payloads until
+  [aequitas#223](https://github.com/ryancinsight/aequitas/issues/223)),
+  `Route` + `SizeClass`, `themis::NumaNodeId` on the segment header and the
+  huge-pool free path, a tagged `SegmentOwner` (pointer and thread id no
+  longer alias), and `Duration` for the purge cadence (`MnemosyneOptions::purge_cadence`,
+  `DecayInterval`). `PAGE_SIZE` is `ALLOC_PAGE_BYTES`; `OS_PAGE_BYTES` is the
+  native page. `Align` stands in for unstable `core::mem::Alignment`.
+  `mnemosyne-c-shim` 0.3.5 and `mnemosyne-backend` 0.6.1 keep their public
+  ABIs; the shim's `MALLOC_ALIGN` is `MIN_BLOCK_SIZE` and its errno values
+  are `libc`'s.
+- Downstream crates that name `MnemosyneOptions`, `SegmentOwner`,
+  `enable_profiling`, `on_alloc` / `on_free`, `Segment::numa_node`, or
+  `PAGE_SIZE` need a matching update. In this workspace that is every
+  Mnemosyne crate. Outside it, any consumer of `mnemosyne-memory` 0.11,
+  `mnemosyne-memory-core` 0.3, `mnemosyne-arena` 0.8, `mnemosyne-local` 0.8,
+  `mnemosyne-heap` 0.8, `mnemosyne-decay` 0.4, or `mnemosyne-prof` 0.2
+  (Moirai's loom job links the core crate) must move to these versions
+  together.
+
 ### Fixed
 
 - [patch] `mnemosyne-memory-core` 0.3.1 names its model-checking cfg

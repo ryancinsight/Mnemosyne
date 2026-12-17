@@ -29,7 +29,7 @@ fn owned_segment_list_is_doubly_linked_and_unlinks_in_place() {
         let ptr = slot.as_mut_ptr();
         // SAFETY: `ptr` is a unique, writable, suitably sized allocation.
         unsafe {
-            Segment::initialize(ptr, core::ptr::null_mut(), 0);
+            Segment::initialize(ptr, core::ptr::null_mut(), themis::NumaNodeId::ZERO);
             assert!(
                 Segment::owner_allocator(ptr).is_null(),
                 "initialized segment owner_allocator must start null"

@@ -3,8 +3,8 @@ use themis::NumaNodeId;
 pub(crate) const NUMA_BUCKETS: usize = 16;
 
 #[inline(always)]
-pub(crate) fn bucket_index(node: u32) -> usize {
-    NumaNodeId::new(node).bucket_index::<NUMA_BUCKETS>().index()
+pub(crate) fn bucket_index(node: NumaNodeId) -> usize {
+    node.bucket_index::<NUMA_BUCKETS>().index()
 }
 
 #[inline]
@@ -12,10 +12,7 @@ pub(crate) fn steal_from<T>(
     start_node: usize,
     mut pop_from_node: impl FnMut(usize) -> Option<T>,
 ) -> Option<T> {
-    let start = NumaNodeId::new(
-        u32::try_from(start_node).expect("invariant: NUMA node identifiers fit in u32"),
-    )
-    .bucket_index::<NUMA_BUCKETS>();
+    let start = themis::NumaBucketIndex::<NUMA_BUCKETS>::new(start_node);
     for offset in 1..NUMA_BUCKETS {
         if let Some(value) = pop_from_node(start.wrapping_add(offset).index()) {
             return Some(value);
@@ -57,8 +54,8 @@ mod tests {
 
     #[test]
     fn bucket_index_wraps_node_ids_into_the_fixed_bucket_count() {
-        assert_eq!(bucket_index(0), 0);
-        assert_eq!(bucket_index(15), 15);
-        assert_eq!(bucket_index(19), 3);
+        assert_eq!(bucket_index(NumaNodeId::new(0)), 0);
+        assert_eq!(bucket_index(NumaNodeId::new(15)), 15);
+        assert_eq!(bucket_index(NumaNodeId::new(19)), 3);
     }
 }

@@ -119,7 +119,7 @@ fn multi_heap_release_does_not_touch_other_heaps() {
     // Allow up to 10 retained segments so dropping the heap caches its segment
     mnemosyne_core::options::set_options(mnemosyne_core::options::MnemosyneOptions {
         max_retained_segments: 10,
-        purge_cadence_ms: 0,
+        purge_cadence: core::time::Duration::ZERO,
         enable_hugepage_hint: true,
     });
     mnemosyne_local::internal::mark_options_initialized();

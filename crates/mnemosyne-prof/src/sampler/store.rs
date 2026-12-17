@@ -2,14 +2,17 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
+use mnemosyne_core::SampleWeight;
+
 use super::hasher::FastBuildHasher;
 use super::stack_interner::{StackId, resolve_stack};
 
 /// Representation of a sampled memory allocation.
 #[derive(Clone, Copy)]
 pub struct Sample {
-    /// Allocated size of the block in bytes.
-    pub size: usize,
+    /// Byte weight of the sample. A profile folds these weights; it does not
+    /// count samples.
+    pub size: SampleWeight,
     /// Interned identity of the retained stack trace (resolve via the interner).
     pub stack: StackId,
 }
@@ -17,7 +20,7 @@ pub struct Sample {
 #[derive(Clone)]
 pub(super) struct ActiveSample {
     pub(super) ptr: usize,
-    pub(super) size: usize,
+    pub(super) size: SampleWeight,
     pub(super) stack: Arc<[usize]>,
 }
 
@@ -137,7 +140,7 @@ mod tests {
         assert_eq!(snapshot.len(), 1);
         assert!(has_active_sample_for(ptr as usize));
         assert_eq!(snapshot[0].ptr, ptr as usize);
-        assert_eq!(snapshot[0].size, 64);
+        assert_eq!(snapshot[0].size.get(), 64);
         assert!(
             !snapshot[0].stack.is_empty(),
             "snapshot must retain resolved stack frames"
@@ -150,7 +153,8 @@ mod tests {
         );
         assert!(!has_active_sample_for(ptr as usize));
         assert_eq!(
-            snapshot[0].size, 64,
+            snapshot[0].size.get(),
+            64,
             "snapshot must retain a value copy after the live sample is removed"
         );
 

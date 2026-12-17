@@ -1,6 +1,6 @@
 use crate::local_alloc::ThreadAllocator;
 use mnemosyne_arena::HasSegmentPool;
-use mnemosyne_core::constants::{PAGE_SIZE, PAGES_PER_SEGMENT};
+use mnemosyne_core::constants::{ALLOC_PAGE_BYTES, PAGES_PER_SEGMENT};
 #[cfg(test)]
 use mnemosyne_core::policy::AllocPolicy;
 use mnemosyne_core::types::{Segment, SegmentOwner};
@@ -176,7 +176,7 @@ impl<B: HasSegmentPool> ThreadAllocator<B> {
                 //   - per-thread seed: random per thread, potentially disclosable
                 //   - process key: random per process, independent of thread seeds
                 (*segment).keys[i] =
-                    (segment_addr.wrapping_add(i * PAGE_SIZE)) ^ seed ^ process_key;
+                    (segment_addr.wrapping_add(i * ALLOC_PAGE_BYTES)) ^ seed ^ process_key;
             }
         }
     }

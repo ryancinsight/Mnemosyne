@@ -63,7 +63,7 @@ fn stats_snapshot_counts_active_and_empty_page_lists() {
     assert_eq!(live_stats.size_class_occupancy[class].live_allocations, 1);
     assert_eq!(
         live_stats.size_class_occupancy[class].total_slots,
-        mnemosyne_core::constants::PAGE_SIZE / mnemosyne_core::constants::MIN_BLOCK_SIZE
+        mnemosyne_core::constants::ALLOC_PAGE_BYTES / mnemosyne_core::constants::MIN_BLOCK_SIZE
     );
 
     let ptr_val = ptr as usize;
@@ -135,7 +135,7 @@ fn test_page_recycling_different_classes() {
         (*block).set_next::<StandardPolicy>((*page).free, 0);
         (*page).free = Some(NonNull::new_unchecked(block));
         Page::set_alloc_count_in_segment(segment, page_index, 0); // Page is now empty
-        let class = (*page).size_class as usize;
+        let class = (*page).size_class.index();
         alloc.unlink_page(page, class);
         alloc.push_empty_page(NonNull::new_unchecked(page));
     }
@@ -164,8 +164,8 @@ fn test_page_recycling_different_classes() {
     let expected_class = size_to_class(32).expect("32 bytes is a small allocation");
 
     assert_eq!(segment_addr2, segment_addr);
-    assert_eq!(page2.size_class as usize, expected_class);
-    assert_eq!(page2.block_size as usize, class_to_size(expected_class));
+    assert_eq!(page2.size_class.index(), expected_class);
+    assert_eq!(page2.block_size.as_usize(), class_to_size(expected_class));
     assert!(
         page2.alloc_count > 0,
         "recycled page should hold at least one allocation but had {}",
@@ -212,8 +212,8 @@ fn smallest_class_page_saturates_without_duplicate_or_early_refill() {
     let max_blocks = unsafe { (*segment).pages[page_index].max_blocks() };
     assert_eq!(
         max_blocks,
-        mnemosyne_core::constants::PAGE_SIZE / mnemosyne_core::constants::MIN_BLOCK_SIZE,
-        "16-byte page capacity should equal PAGE_SIZE / MIN_BLOCK_SIZE"
+        mnemosyne_core::constants::ALLOC_PAGE_BYTES / mnemosyne_core::constants::MIN_BLOCK_SIZE,
+        "16-byte page capacity should equal ALLOC_PAGE_BYTES / MIN_BLOCK_SIZE"
     );
 
     let mut allocations = std::vec::Vec::with_capacity(max_blocks + 1);

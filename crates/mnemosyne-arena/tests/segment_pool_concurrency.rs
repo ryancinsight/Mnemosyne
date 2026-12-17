@@ -13,6 +13,7 @@ use mnemosyne_core::types::Segment;
 use std::collections::HashSet;
 use std::sync::{Arc, Barrier};
 use std::thread;
+use themis::NumaNodeId;
 
 /// Heap-allocates a dummy `Segment` on NUMA node 0. The pool reads only
 /// `numa_node` (for routing) and `next_free_segment` (the stack link).
@@ -24,7 +25,7 @@ fn boxed_segment(raw: usize) -> *mut Segment {
     // overwrite.
     let segment: *mut Segment = Box::into_raw(Box::new(unsafe { core::mem::zeroed() }));
     // SAFETY: `segment` is the live, uniquely-owned Box allocation just created.
-    unsafe { Segment::initialize(segment, raw as *mut u8, 0) };
+    unsafe { Segment::initialize(segment, raw as *mut u8, NumaNodeId::ZERO) };
     segment
 }
 

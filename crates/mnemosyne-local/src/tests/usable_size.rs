@@ -33,7 +33,8 @@ fn usable_size_returns_block_size_for_small_allocations() {
         let page_index = (ptr_val >> PAGE_SHIFT) & (PAGES_PER_SEGMENT - 1);
         let page = unsafe { &(*segment).pages[page_index] };
         assert_eq!(
-            reported, page.block_size as usize,
+            reported,
+            page.block_size.as_usize(),
             "usable_size disagrees with the page's recorded block_size"
         );
 
@@ -114,7 +115,7 @@ fn usable_size_returns_payload_remainder_for_huge_allocations() {
 
         let recovered = unsafe { *((ptr as *mut *mut Segment).sub(1)) };
         let actual_remaining = unsafe { (*recovered).raw_alloc_ptr } as usize
-            + unsafe { (*recovered).pages[0].block_size as usize }
+            + unsafe { (*recovered).huge_mapping_bytes.get() }
             - ptr as usize;
         assert_eq!(
             reported, actual_remaining,
@@ -152,7 +153,7 @@ fn usable_size_does_not_over_report_past_mapping_end_for_huge_allocations() {
         assert!(!ptr.is_null(), "huge allocation failed for align {align}");
 
         let recovered = unsafe { *((ptr as *mut *mut Segment).sub(1)) };
-        let huge_size = unsafe { (*recovered).pages[0].block_size as usize };
+        let huge_size = unsafe { (*recovered).huge_mapping_bytes.get() };
         let raw_ptr = unsafe { (*recovered).raw_alloc_ptr } as usize;
         let mapping_end = raw_ptr + huge_size;
         let actual_remaining = mapping_end - ptr as usize;
@@ -214,7 +215,7 @@ fn usable_size_ignores_payload_bytes_at_a_segment_aligned_huge_pointer() {
     unsafe { core::ptr::write_bytes(ptr, 0xAB, request) };
 
     let recovered = unsafe { *((ptr as *mut *mut Segment).sub(1)) };
-    let huge_size = unsafe { (*recovered).pages[0].block_size as usize };
+    let huge_size = unsafe { (*recovered).huge_mapping_bytes.get() };
     let mapping_end = unsafe { (*recovered).raw_alloc_ptr } as usize + huge_size;
     let actual_remaining = mapping_end - ptr as usize;
 

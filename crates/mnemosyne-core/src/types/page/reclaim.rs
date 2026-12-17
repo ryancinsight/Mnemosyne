@@ -123,9 +123,9 @@ impl Page {
         };
 
         // SAFETY: as above.
-        let block_size = unsafe { (*page).block_size } as usize;
+        let block_size = unsafe { (*page).block_size }.as_usize();
         let page_start = (segment as usize) + (page_index << crate::constants::PAGE_SHIFT);
-        let page_end = page_start + crate::constants::PAGE_SIZE;
+        let page_end = page_start + crate::constants::ALLOC_PAGE_BYTES;
 
         let mut last = block;
         let first_addr = last.as_ptr() as usize;

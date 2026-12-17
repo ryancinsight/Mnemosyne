@@ -89,6 +89,11 @@ dependencies = [
 ]
 
 [[package]]
+name = "melinoe"
+version = "0.10.2"
+source = "git+https://github.com/ryancinsight/melinoe.git#0f2e5aeade33e02d1ee1a659665854da920876d0"
+
+[[package]]
 name = "memchr"
 version = "2.8.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -99,6 +104,7 @@ name = "mnemosyne-loom-models"
 version = "0.0.0"
 dependencies = [
  "loom",
+ "themis-topology",
 ]
 
 [[package]]
@@ -171,6 +177,15 @@ name = "smallvec"
 version = "1.16.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f9395f0f0eee849a9b707b2f06bb92a6a422090e2123bb2ef8e87a0e61892a8e"
+
+[[package]]
+name = "themis-topology"
+version = "0.11.6"
+source = "git+https://github.com/ryancinsight/themis#4e1633c88ffd2f66361955fbfb97fef5c1dd8f4e"
+dependencies = [
+ "libc",
+ "melinoe",
+]
 
 [[package]]
 name = "thread_local"

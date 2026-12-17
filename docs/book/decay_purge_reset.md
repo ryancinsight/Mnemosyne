@@ -50,7 +50,7 @@ standard segments but still purges the huge cache.
 
 ## Runtime cadence
 
-The default `purge_cadence_ms` is zero, so no background thread is started.
+The default `purge_cadence` is zero, so no background thread is started.
 Enabling a positive cadence starts `mnemosyne-decay`, which runs the same
 backend sweep periodically. The worker adapts its interval: it backs off after
 a sweep that returns no bytes and speeds up when a sweep returns at least one
@@ -62,7 +62,7 @@ use mnemosyne::MnemosyneOptions;
 
 mnemosyne::configure(MnemosyneOptions {
     max_retained_segments: 1024,
-    purge_cadence_ms: 5000,
+    purge_cadence: core::time::Duration::from_secs(5),
     enable_hugepage_hint: true,
 });
 ```

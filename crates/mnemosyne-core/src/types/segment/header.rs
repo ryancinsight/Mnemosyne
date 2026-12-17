@@ -2,8 +2,10 @@
 //! the `initialize` / `huge_mapping_suffix_from` lifecycle methods.
 
 use super::SegmentOwnership;
-use crate::constants::{PAGE_SIZE, PAGES_PER_SEGMENT};
+use crate::constants::{ALLOC_PAGE_BYTES, PAGES_PER_SEGMENT};
+use crate::quantity::{HugeMappingBytes, RequestedBytes};
 use crate::types::Page;
+use themis::NumaNodeId;
 
 // The key mask is a repeated `01` bit pattern. Deriving it from the pointer
 // width keeps segment initialization valid for both 32-bit WASM and 64-bit
@@ -93,8 +95,21 @@ pub struct Segment {
     pub next_free_segment: crate::loom_shim::AtomicPtr<Segment>,
     /// If true, free list pointers in this segment are XOR-encrypted.
     pub free_list_encrypted: bool,
-    /// NUMA node ID where this segment was allocated.
-    pub numa_node: u32,
+    /// NUMA node where this segment was allocated.
+    pub numa_node: NumaNodeId,
+    /// OS mapping length of a large or huge allocation.
+    ///
+    /// Zero on an ordinary segment. This is not [`Page::block_size`]: that
+    /// field is a `u32` small-page stride and cannot hold a mapping above
+    /// 4 GiB.
+    ///
+    /// [`Page::block_size`]: crate::types::Page::block_size
+    pub huge_mapping_bytes: HugeMappingBytes,
+    /// Requested payload of a large or huge allocation.
+    ///
+    /// Zero on an ordinary segment. Distinct from [`Self::huge_mapping_bytes`],
+    /// which includes alignment slack.
+    pub requested_bytes: RequestedBytes,
     /// Mask tracking pages with active allocations.
     ///
     /// The current slicing segment may retain bits for pages that have
@@ -155,7 +170,9 @@ impl Default for Segment {
             prev_owned_segment: core::ptr::null_mut(),
             next_free_segment: crate::loom_shim::AtomicPtr::new(core::ptr::null_mut()),
             free_list_encrypted: false,
-            numa_node: 0,
+            numa_node: NumaNodeId::ZERO,
+            huge_mapping_bytes: HugeMappingBytes::ZERO,
+            requested_bytes: RequestedBytes::ZERO,
             page_occupied_mask: 0,
             page_linked_mask: 0,
             keys: [0; PAGES_PER_SEGMENT],
@@ -174,7 +191,11 @@ impl Segment {
     /// # Safety
     ///
     /// `aligned_ptr` must be aligned to `SEGMENT_ALIGN` and valid for write.
-    pub unsafe fn initialize(aligned_ptr: *mut Segment, raw_alloc_ptr: *mut u8, numa_node: u32) {
+    pub unsafe fn initialize(
+        aligned_ptr: *mut Segment,
+        raw_alloc_ptr: *mut u8,
+        numa_node: NumaNodeId,
+    ) {
         // SAFETY: aligned_ptr must point to a valid, exclusive, aligned memory segment.
         // We initialize the segment fields and establish parent/child pointers safely.
         unsafe {
@@ -188,6 +209,8 @@ impl Segment {
                 crate::loom_shim::AtomicPtr::new(core::ptr::null_mut());
             segment.free_list_encrypted = false;
             segment.numa_node = numa_node;
+            segment.huge_mapping_bytes = HugeMappingBytes::ZERO;
+            segment.requested_bytes = RequestedBytes::ZERO;
             segment.page_occupied_mask = 0;
             segment.page_linked_mask = 0;
             // Page 0 holds segment metadata and is never allocated from;
@@ -199,7 +222,7 @@ impl Segment {
             // down to `SEGMENT_ALIGN`.
             for i in 0..PAGES_PER_SEGMENT {
                 segment.keys[i] =
-                    (aligned_ptr as usize).wrapping_add(i * PAGE_SIZE) ^ PAGE_KEY_MASK;
+                    (aligned_ptr as usize).wrapping_add(i * ALLOC_PAGE_BYTES) ^ PAGE_KEY_MASK;
                 segment.pages[i] = Page::new();
                 segment.pages[i].page_index = i as u8;
             }
@@ -210,11 +233,11 @@ impl Segment {
     /// mapping for a huge allocation owned by this segment header.
     ///
     /// The mapping starts at `self.raw_alloc_ptr` and has length
-    /// `self.pages[0].block_size` (set to `total_alloc_size` by
+    /// [`Self::huge_mapping_bytes`] (set to `total_alloc_size` by
     /// `allocate_large_or_huge`). Callers that need the usable suffix of a
     /// huge allocation — `usable_size`, the `SecurePolicy` poisoning
     /// sizing, any future bounds-aware huge-alloc accessor — must use
-    /// this helper instead of computing `(self as usize) + block_size -
+    /// this helper instead of computing `(self as usize) + mapping_bytes -
     /// user_ptr`, because the segment header sits at `aligned_addr =
     /// align_up(raw_alloc_ptr, SEGMENT_ALIGN)`, which can be up to
     /// `SEGMENT_ALIGN - 1` bytes past `raw_alloc_ptr`. Using the
@@ -224,14 +247,14 @@ impl Segment {
     /// # Safety
     ///
     /// `self` must be a segment header initialized by `Segment::initialize`
-    /// for a *huge* allocation (`pages[0].block_size > 0`). `user_ptr`
-    /// must lie within `[raw_alloc_ptr, raw_alloc_ptr + block_size)`.
+    /// for a direct mapping (`huge_mapping_bytes` non-zero). `user_ptr`
+    /// must lie within `[raw_alloc_ptr, raw_alloc_ptr + huge_mapping_bytes)`.
     #[inline]
     pub unsafe fn huge_mapping_suffix_from(&self, user_ptr: *const u8) -> usize {
-        let huge_size = self.pages[0].block_size as usize;
+        let huge_size = self.huge_mapping_bytes.get();
         debug_assert!(
             huge_size > 0,
-            "huge_mapping_suffix_from called on a segment whose pages[0].block_size is zero"
+            "huge_mapping_suffix_from called on a segment whose huge_mapping_bytes is zero"
         );
         let raw_ptr_addr = self.raw_alloc_ptr as usize;
         let mapping_end = raw_ptr_addr

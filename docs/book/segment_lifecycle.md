@@ -12,8 +12,9 @@ The layout constants are defined once in `mnemosyne-core`:
 |---|---:|---|
 | `SEGMENT_SIZE` | 2 MiB | Usable, segment-aligned extent |
 | `SEGMENT_ALIGN` | 2 MiB | Address-rounding alignment |
-| `PAGE_SIZE` | 64 KiB | Segment page stride |
-| `PAGES_PER_SEGMENT` | 32 | `SEGMENT_SIZE / PAGE_SIZE` |
+| `ALLOC_PAGE_BYTES` | 64 KiB | Allocator page stride, not the OS page |
+| `OS_PAGE_BYTES` | 4 KiB | Minimum native OS page used by guards and binding |
+| `PAGES_PER_SEGMENT` | 32 | `SEGMENT_SIZE / ALLOC_PAGE_BYTES` |
 | `SEGMENT_MAPPING_SIZE` | 4 MiB | Raw mapping reserved for alignment slack |
 
 Page 0 carries the `Segment` header. Pages 1 through 31 carry size-class
@@ -87,7 +88,7 @@ retained standard segments, preserving their virtual mappings for warm reuse;
 it does not reset the separate huge-allocation cache.
 
 `decay` drives one synchronous sweep across the production backends. The
-background decay worker is enabled only when `purge_cadence_ms` is nonzero; it
+background decay worker is enabled only when `purge_cadence` is nonzero; it
 reclaims orphaned thread-owned segments and purges retained caches. A zero
 cadence starts no worker and leaves reclamation to allocation-path admission,
 explicit `purge`, `reset`, or a caller-driven `decay`.

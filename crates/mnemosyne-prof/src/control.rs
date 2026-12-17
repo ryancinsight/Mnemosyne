@@ -5,6 +5,8 @@
 use core::ffi::c_void;
 use core::sync::atomic::{AtomicBool, AtomicPtr, AtomicUsize, Ordering};
 
+use mnemosyne_core::SampleInterval;
+
 use crate::{cast, sampler};
 
 pub(crate) static ALLOC_HOOK: AtomicPtr<c_void> = AtomicPtr::new(core::ptr::null_mut());
@@ -64,9 +66,9 @@ pub fn register_free_hook(hook: Option<unsafe extern "C" fn(*mut core::ffi::c_vo
 }
 
 /// Enables the built-in Poisson heap sampler.
-pub fn enable_profiling(sample_interval: usize) {
+pub fn enable_profiling(sample_interval: SampleInterval) {
     store_flags_then_update_active(|| {
-        SAMPLE_INTERVAL.store(sample_interval, Ordering::Relaxed);
+        SAMPLE_INTERVAL.store(sample_interval.get(), Ordering::Relaxed);
         SAMPLING_EPOCH.fetch_add(1, Ordering::Release);
         PROFILING_ACTIVE.store(true, Ordering::Release);
     });
@@ -89,7 +91,7 @@ pub fn reset_profiler_for_testing() {
         LEAK_DETECTOR_ACTIVE.store(false, Ordering::Release);
         ALLOC_HOOK.store(core::ptr::null_mut(), Ordering::Release);
         FREE_HOOK.store(core::ptr::null_mut(), Ordering::Release);
-        SAMPLE_INTERVAL.store(512 * 1024, Ordering::Relaxed);
+        SAMPLE_INTERVAL.store(SampleInterval::DEFAULT.get(), Ordering::Relaxed);
         SAMPLING_EPOCH.fetch_add(1, Ordering::Release);
     });
     // Sampler-internal locks are taken outside `UPDATE_LOCK` to keep the

@@ -2,6 +2,7 @@ use core::sync::atomic::Ordering;
 
 use crate::control::SAMPLE_INTERVAL;
 use crate::tls::{debit_sampling_budget, set_sampling_budget};
+use mnemosyne_core::SampleWeight;
 
 use super::capture::{capture_stack, next_sample_interval};
 use super::stack_interner::{release_stack, reset_stack_interner_state};
@@ -19,7 +20,13 @@ pub(crate) fn sample_alloc_inner(ptr: *mut u8, size: usize, leak_active: bool) {
     }
 
     let stack = capture_stack();
-    if let Some(replaced) = insert_sample(ptr as usize, Sample { size, stack }) {
+    if let Some(replaced) = insert_sample(
+        ptr as usize,
+        Sample {
+            size: SampleWeight::new(size),
+            stack,
+        },
+    ) {
         release_stack(replaced.stack);
     }
 }

@@ -13,13 +13,13 @@ fn atomic_free_list_standard_mode_keeps_lifo_order_and_exact_count() {
     let layout = segment_layout();
     let segment_ptr = unsafe { alloc_zeroed(layout) as *mut Segment };
     assert!(!segment_ptr.is_null(), "segment allocation failed");
-    unsafe { Segment::initialize(segment_ptr, segment_ptr as *mut u8, 0) };
+    unsafe { Segment::initialize(segment_ptr, segment_ptr as *mut u8, NumaNodeId::ZERO) };
 
     const PAGE_INDEX: usize = 1;
     let page = unsafe { &raw mut (*segment_ptr).pages[PAGE_INDEX] };
     unsafe {
-        (*page).block_size = 16;
-        (*page).size_class = 0;
+        (*page).block_size = BlockBytes::new(16);
+        (*page).size_class = SizeClass::from_index(0).expect("size class");
     }
 
     let page_start = unsafe { Page::page_start_in_segment(segment_ptr, PAGE_INDEX) };
@@ -60,14 +60,14 @@ fn atomic_free_list_encrypted_mode_keeps_lifo_order_and_exact_count() {
     let layout = segment_layout();
     let segment_ptr = unsafe { alloc_zeroed(layout) as *mut Segment };
     assert!(!segment_ptr.is_null(), "segment allocation failed");
-    unsafe { Segment::initialize(segment_ptr, segment_ptr as *mut u8, 0) };
+    unsafe { Segment::initialize(segment_ptr, segment_ptr as *mut u8, NumaNodeId::ZERO) };
     unsafe { (*segment_ptr).free_list_encrypted = true };
 
     const PAGE_INDEX: usize = 1;
     let page = unsafe { &raw mut (*segment_ptr).pages[PAGE_INDEX] };
     unsafe {
-        (*page).block_size = 16;
-        (*page).size_class = 0;
+        (*page).block_size = BlockBytes::new(16);
+        (*page).size_class = SizeClass::from_index(0).expect("size class");
     }
 
     let page_start = unsafe { Page::page_start_in_segment(segment_ptr, PAGE_INDEX) };
@@ -119,13 +119,13 @@ fn atomic_free_list_rejects_duplicate_push_in_standard_mode() {
         let layout = segment_layout();
         let segment_ptr = unsafe { alloc_zeroed(layout) as *mut Segment };
         assert!(!segment_ptr.is_null(), "segment allocation failed");
-        unsafe { Segment::initialize(segment_ptr, segment_ptr as *mut u8, 0) };
+        unsafe { Segment::initialize(segment_ptr, segment_ptr as *mut u8, NumaNodeId::ZERO) };
 
         const PAGE_INDEX: usize = 1;
         let page = unsafe { &raw mut (*segment_ptr).pages[PAGE_INDEX] };
         unsafe {
-            (*page).block_size = 16;
-            (*page).size_class = 0;
+            (*page).block_size = BlockBytes::new(16);
+            (*page).size_class = SizeClass::from_index(0).expect("size class");
         }
 
         let page_start = unsafe { Page::page_start_in_segment(segment_ptr, PAGE_INDEX) };
@@ -170,15 +170,15 @@ fn atomic_free_list_rejects_duplicate_push_in_encrypted_mode() {
         let segment_ptr = unsafe { alloc_zeroed(layout) as *mut Segment };
         assert!(!segment_ptr.is_null(), "segment allocation failed");
         unsafe {
-            Segment::initialize(segment_ptr, segment_ptr as *mut u8, 0);
+            Segment::initialize(segment_ptr, segment_ptr as *mut u8, NumaNodeId::ZERO);
             (*segment_ptr).free_list_encrypted = true;
         }
 
         const PAGE_INDEX: usize = 1;
         let page = unsafe { &raw mut (*segment_ptr).pages[PAGE_INDEX] };
         unsafe {
-            (*page).block_size = 16;
-            (*page).size_class = 0;
+            (*page).block_size = BlockBytes::new(16);
+            (*page).size_class = SizeClass::from_index(0).expect("size class");
         }
 
         let page_start = unsafe { Page::page_start_in_segment(segment_ptr, PAGE_INDEX) };

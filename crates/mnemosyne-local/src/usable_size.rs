@@ -77,7 +77,7 @@ pub unsafe fn usable_size(ptr: *mut u8) -> usize {
         // the real header of the segment containing `ptr` and its page metadata
         // was initialized by `Segment::initialize`.
         let page = unsafe { (*segment).pages.get_unchecked(page_index) };
-        let size = page.block_size as usize;
+        let size = page.block_size.as_usize();
         if size > 0 {
             return size;
         }
