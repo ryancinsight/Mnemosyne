@@ -1,5 +1,7 @@
 name: Backend registry compatibility
 on:
+  push:
+    branches: ["fix/backend-06-core-compat"]
   pull_request:
     paths:
       - 'crates/mnemosyne-backend/**'
@@ -28,6 +30,9 @@ jobs:
         run: |
           set -euo pipefail
           rustup toolchain install 1.97.0 --profile minimal
+          rustup component add --toolchain 1.97.0 rustfmt clippy
+          cargo +1.97.0 fmt -p mnemosyne-backend -- --check
+          cargo +1.97.0 clippy --locked -p mnemosyne-backend --all-targets -- -D warnings
           cargo +1.97.0 package --locked -p mnemosyne-backend
           python - <<'PY'
           import os, pathlib, subprocess, tarfile, tempfile
