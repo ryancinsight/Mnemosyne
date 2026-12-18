@@ -38,6 +38,12 @@ pub(crate) fn do_allocate<B: MemoryBackend>(size: usize) -> *mut u8 {
     // (page-aligned, non-zero) is upheld by the trait-level safety
     // expectation on `allocate`.
     let ptr = unsafe { B::allocate(size) };
+    account_mapping(ptr, size)
+}
+
+/// Apply the same telemetry to successful mappings from either core.
+#[inline(always)]
+pub(crate) fn account_mapping(ptr: *mut u8, size: usize) -> *mut u8 {
     if !ptr.is_null() {
         record_map(size);
     }

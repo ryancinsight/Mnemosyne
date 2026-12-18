@@ -131,15 +131,16 @@ version = "0.9.0"
 dependencies = [
  "libc",
  "mnemosyne-backend",
- "mnemosyne-memory-core",
+ "mnemosyne-memory-core 0.4.0",
  "themis-topology",
 ]
 
 [[package]]
 name = "mnemosyne-backend"
-version = "0.6.1"
+version = "0.6.2"
 dependencies = [
- "mnemosyne-memory-core",
+ "mnemosyne-memory-core 0.3.1",
+ "mnemosyne-memory-core 0.4.0",
 ]
 
 [[package]]
@@ -153,7 +154,7 @@ dependencies = [
  "libc",
  "mnemosyne-backend",
  "mnemosyne-local",
- "mnemosyne-memory-core",
+ "mnemosyne-memory-core 0.4.0",
  "mnemosyne-prof",
 ]
 
@@ -163,7 +164,7 @@ version = "0.5.0"
 dependencies = [
  "mnemosyne-arena",
  "mnemosyne-backend",
- "mnemosyne-memory-core",
+ "mnemosyne-memory-core 0.4.0",
 ]
 
 [[package]]
@@ -173,7 +174,7 @@ dependencies = [
  "libc",
  "libfuzzer-sys",
  "mnemosyne-c-shim",
- "mnemosyne-memory-core",
+ "mnemosyne-memory-core 0.4.0",
 ]
 
 [[package]]
@@ -185,10 +186,16 @@ dependencies = [
  "mnemosyne-backend",
  "mnemosyne-build-util",
  "mnemosyne-decay",
- "mnemosyne-memory-core",
+ "mnemosyne-memory-core 0.4.0",
  "mnemosyne-prof",
  "themis-topology",
 ]
+
+[[package]]
+name = "mnemosyne-memory-core"
+version = "0.3.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "81ea4a99196d4984385aaf1865273d0feec9c03552b6edf84825f8e16f46f1e2"
 
 [[package]]
 name = "mnemosyne-memory-core"
@@ -203,7 +210,7 @@ version = "0.3.0"
 dependencies = [
  "backtrace",
  "mnemosyne-build-util",
- "mnemosyne-memory-core",
+ "mnemosyne-memory-core 0.4.0",
 ]
 
 [[package]]

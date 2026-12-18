@@ -16,9 +16,8 @@
   longer alias), and `Duration` for the purge cadence (`MnemosyneOptions::purge_cadence`,
   `DecayInterval`). `PAGE_SIZE` is `ALLOC_PAGE_BYTES`; `OS_PAGE_BYTES` is the
   native page. `Align` stands in for unstable `core::mem::Alignment`.
-  `mnemosyne-c-shim` 0.3.5 and `mnemosyne-backend` 0.6.1 keep their public
-  ABIs; the shim's `MALLOC_ALIGN` is `MIN_BLOCK_SIZE` and its errno values
-  are `libc`'s.
+  `mnemosyne-c-shim` 0.3.5 keeps its public ABI. The shim uses
+  `MIN_BLOCK_SIZE` for `MALLOC_ALIGN` and takes errno values from `libc`.
 - Downstream crates that name `MnemosyneOptions`, `SegmentOwner`,
   `enable_profiling`, `on_alloc` / `on_free`, `Segment::numa_node`, or
   `PAGE_SIZE` need a matching update. In this workspace that is every
@@ -29,6 +28,14 @@
   together.
 
 ### Fixed
+
+- [patch] `mnemosyne-backend` 0.6.2 restores the `MemoryBackend` implementation
+  required by memory-core 0.3 users (including arena 0.7 and 0.8) while
+  retaining the 0.4 implementation for arena 0.9. Backend 0.6.1 changed the
+  trait identity within a compatible Cargo version range, breaking fresh
+  resolutions of older consumers ([Métis #700](https://github.com/ryancinsight/metis/issues/700)).
+  Both implementations use the same mapping and release code. Each core's
+  Linux huge-page preference applies to its own calls.
 
 - [patch] `mnemosyne-memory-core` 0.3.1 names its model-checking cfg
   `mnemosyne_loom` instead of `loom`. `RUSTFLAGS` applies to every crate in a
