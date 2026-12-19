@@ -10,6 +10,7 @@ on:
       - "crates/**"
       - "rust-toolchain.toml"
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - ".github/workflows/msrv.yml"
       - "Cargo.lock"
@@ -30,6 +31,7 @@ concurrency:
 jobs:
   check:
     name: Rust 1.95 check
+    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.draft == false }}
     runs-on: ubuntu-latest
     env:
       # The install step sets a rustup *default*; the committed rust-toolchain.toml

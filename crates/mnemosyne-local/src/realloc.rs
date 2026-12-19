@@ -56,7 +56,7 @@ unsafe fn realloc_delta_init(
 /// True when `new_size` still fits in the block stride [`route`] chose for
 /// `layout`. A layout that is not a small class has no class block to reuse.
 ///
-/// [`route`]: mnemosyne_core::route
+/// [`route`]: mnemosyne_core::route()
 #[inline(always)]
 pub fn small_realloc_fits_existing_class(layout: Layout, new_size: usize) -> bool {
     // The existing block's stride is the class `route` chose. A request that

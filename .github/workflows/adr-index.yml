@@ -13,6 +13,7 @@ on:
       - 'docs/adr/**'
       - '.github/workflows/adr-index.yml'
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - 'docs/adr/**'
       - '.github/workflows/adr-index.yml'
