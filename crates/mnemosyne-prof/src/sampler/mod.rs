@@ -1,4 +1,5 @@
 mod capture;
+mod frame_ptr;
 mod hasher;
 mod report;
 mod sampling;

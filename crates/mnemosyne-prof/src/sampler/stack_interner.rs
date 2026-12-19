@@ -1,11 +1,12 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
+use super::frame_ptr::FramePtr;
 use super::hasher::FastBuildHasher;
 
 /// Interned identity of a captured stack trace.
 ///
-/// Samples store this `u32` handle instead of an owned `Box<[usize]>`, so the
+/// Samples store this `u32` handle instead of an owned `Box<[FramePtr]>`, so the
 /// per-live-allocation metadata is a fixed 4 bytes regardless of stack depth and
 /// the actual frame arrays are deduplicated: the leak detector's retained memory
 /// scales with the number of *distinct call sites*, not the number of live
@@ -45,21 +46,21 @@ impl StackId {
 
 /// Global stack-trace interner shared by every sampled allocation.
 ///
-/// Each distinct live frame sequence is stored exactly once as an `Arc<[usize]>`.
+/// Each distinct live frame sequence is stored exactly once as an `Arc<[FramePtr]>`.
 /// Repeat call sites increment a reference count without allocating; the last
 /// free removes the content-keyed entry and recycles the id slot.
 struct StackInternerShard {
-    forward: HashMap<Arc<[usize]>, StackId, FastBuildHasher>,
+    forward: HashMap<Arc<[FramePtr]>, StackId, FastBuildHasher>,
     entries: Vec<Option<StackEntry>>,
     free_ids: Vec<u32>,
 }
 
 struct StackEntry {
-    frames: Arc<[usize]>,
+    frames: Arc<[FramePtr]>,
     refs: usize,
 }
 
-type RetiredStack = (Arc<[usize]>, Arc<[usize]>);
+type RetiredStack = (Arc<[FramePtr]>, Arc<[FramePtr]>);
 
 #[repr(align(64))]
 struct InternerShard {
@@ -72,7 +73,7 @@ static STACK_INTERNER: [InternerShard; STACK_INTERNER_SHARDS] = [const {
     }
 }; STACK_INTERNER_SHARDS];
 
-fn stack_interner_shard(frames: &[usize]) -> usize {
+fn stack_interner_shard(frames: &[FramePtr]) -> usize {
     let mut hasher = <FastBuildHasher as std::hash::BuildHasher>::build_hasher(&FastBuildHasher);
     std::hash::Hash::hash(&frames, &mut hasher);
     (std::hash::Hasher::finish(&hasher) as usize) & (STACK_INTERNER_SHARDS - 1)
@@ -93,7 +94,7 @@ fn get_stack_interner(shard: usize) -> std::sync::MutexGuard<'static, Option<Sta
     lock
 }
 
-pub(super) fn resolve_stack(id: StackId) -> Option<Arc<[usize]>> {
+pub(super) fn resolve_stack(id: StackId) -> Option<Arc<[FramePtr]>> {
     let guard = STACK_INTERNER[id.shard()]
         .mutex
         .lock()
@@ -103,7 +104,7 @@ pub(super) fn resolve_stack(id: StackId) -> Option<Arc<[usize]>> {
 
 /// Interns `frames`, returning its stable [`StackId`]. Allocates only on a
 /// first-seen call site; repeat sites are a hash lookup with no allocation.
-pub(super) fn intern_stack(frames: &[usize]) -> StackId {
+pub(super) fn intern_stack(frames: &[FramePtr]) -> StackId {
     let shard = stack_interner_shard(frames);
     {
         let mut guard = get_stack_interner(shard);
@@ -115,7 +116,7 @@ pub(super) fn intern_stack(frames: &[usize]) -> StackId {
         }
     }
 
-    let arc: Arc<[usize]> = Arc::from(frames);
+    let arc: Arc<[FramePtr]> = Arc::from(frames);
     let mut guard = get_stack_interner(shard);
     let interner = guard
         .as_mut()
@@ -185,7 +186,7 @@ impl StackInternerShard {
         id
     }
 
-    fn resolve(&self, id: StackId) -> Option<Arc<[usize]>> {
+    fn resolve(&self, id: StackId) -> Option<Arc<[FramePtr]>> {
         self.entries
             .get(id.local_index())
             .and_then(Option::as_ref)
@@ -219,13 +220,16 @@ impl StackInternerShard {
 mod tests {
     use super::*;
 
-    fn frames_for_shards<const N: usize>() -> [(usize, [usize; 2]); N] {
-        let mut frames = [(usize::MAX, [0usize; 2]); N];
+    fn frames_for_shards<const N: usize>() -> [(usize, [FramePtr; 2]); N] {
+        let mut frames = [(usize::MAX, [FramePtr::NULL; 2]); N];
         let mut found = 0usize;
         for word in 1..16_384usize {
             // Synthetic frame values exercise shard diversity without relying
             // on a 64-bit virtual-address layout unavailable to wasm32.
-            let stack = [0x1000usize | word, usize::MAX - 0x1000];
+            let stack = [
+                FramePtr::from_test_addr(0x1000usize | word),
+                FramePtr::from_test_addr(usize::MAX - 0x1000),
+            ];
             let shard = stack_interner_shard(&stack);
             if frames[..found].iter().all(|(seen, _)| *seen != shard) {
                 frames[found] = (shard, stack);
@@ -238,14 +242,31 @@ mod tests {
         panic!("invariant: deterministic stack hash did not cover {N} distinct shards");
     }
 
-    fn distinct_frames_for_shard(shard: usize, excluded: &[usize]) -> [usize; 2] {
+    fn distinct_frames_for_shard(shard: usize, excluded: &[FramePtr]) -> [FramePtr; 2] {
         for word in 1..16_384usize {
-            let stack = [0x0010_0000usize | word, usize::MAX - 0x1000];
+            let stack = [
+                FramePtr::from_test_addr(0x0010_0000usize | word),
+                FramePtr::from_test_addr(usize::MAX - 0x1000),
+            ];
             if stack_interner_shard(&stack) == shard && stack.as_slice() != excluded {
                 return stack;
             }
         }
         panic!("invariant: deterministic stack hash did not find a distinct same-shard stack");
+    }
+
+    #[test]
+    fn frame_ptr_slice_hash_matches_usize_slice() {
+        use core::hash::BuildHasher;
+        let addrs = [0x1000_usize, 0x2000_usize, 0x3000_usize];
+        let frames = addrs.map(FramePtr::from_test_addr);
+        for len in 0..=addrs.len() {
+            assert_eq!(
+                FastBuildHasher.hash_one(&frames[..len]),
+                FastBuildHasher.hash_one(&addrs[..len]),
+                "FramePtr slice hashing must remain identical to usize slice hashing (len={len})"
+            );
+        }
     }
 
     #[test]
@@ -294,8 +315,13 @@ mod tests {
         let _guard = crate::tests::lock_profiler_state();
         crate::reset_profiler_for_testing();
 
-        let first = intern_stack(&[1, 2, 3]);
-        let repeat = intern_stack(&[1, 2, 3]);
+        let sample_frames = [
+            FramePtr::from_test_addr(1),
+            FramePtr::from_test_addr(2),
+            FramePtr::from_test_addr(3),
+        ];
+        let first = intern_stack(&sample_frames);
+        let repeat = intern_stack(&sample_frames);
         assert_eq!(first, repeat);
 
         {
@@ -341,7 +367,7 @@ mod tests {
             assert_eq!(interner.free_ids.as_slice(), &[first.local_id()]);
         }
 
-        let same_shard = distinct_frames_for_shard(first.shard(), &[1, 2, 3]);
+        let same_shard = distinct_frames_for_shard(first.shard(), &sample_frames);
         let reused = intern_stack(&same_shard);
         assert_eq!(
             reused, first,

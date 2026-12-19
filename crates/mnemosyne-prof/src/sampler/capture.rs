@@ -1,4 +1,5 @@
 use super::StackId;
+use super::frame_ptr::FramePtr;
 use super::stack_interner::intern_stack;
 
 /// Maximum captured stack depth (instruction pointers per sample).
@@ -9,13 +10,13 @@ pub(super) fn capture_stack() -> StackId {
     intern_stack(&frames[..len])
 }
 
-fn capture_stack_frames() -> ([usize; MAX_STACK_FRAMES], usize) {
-    let mut frames = [0usize; MAX_STACK_FRAMES];
+fn capture_stack_frames() -> ([FramePtr; MAX_STACK_FRAMES], usize) {
+    let mut frames = [FramePtr::NULL; MAX_STACK_FRAMES];
     let mut len = 0usize;
 
     backtrace::trace(|frame| {
-        let ip = frame.ip() as usize;
-        if ip != 0 {
+        let ip = FramePtr::new(frame.ip());
+        if !ip.is_null() {
             if len == MAX_STACK_FRAMES {
                 return false;
             }
