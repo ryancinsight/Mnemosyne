@@ -2,7 +2,7 @@
 
 use super::cold::thread_free_cold;
 use super::internal::do_local_free_internal_policy;
-use crate::free_helpers::{commit_in_place_free, free_large_or_huge_raw, resolve_owner_slot};
+use crate::free_helpers::{commit_in_place_free, resolve_owner_slot};
 use crate::{LocalAllocatorSelector, poison_freed_bytes};
 use core::ptr::NonNull;
 use mnemosyne_arena::HasSegmentPool;
@@ -32,7 +32,7 @@ pub(super) unsafe fn thread_free_classified<
     // the alloc/free boundary of the shared metadata-and-payload mapping.
     let page_ptr = unsafe { locate_page(segment, page_index) };
     if mnemosyne_prof::has_free_work(ptr.addr()) {
-        unsafe { record_free_profile(ptr, page_ptr, page_index) };
+        unsafe { record_free_profile(ptr, segment, page_ptr, page_index) };
     }
 
     // `page_index == 0` short-circuits before the metadata read: page 0 is
@@ -41,10 +41,15 @@ pub(super) unsafe fn thread_free_classified<
     // Reading `block_size` from it would interpret user bytes as page metadata.
     // See `usable_size` for the full argument.
     if !LAYOUT_PROVES_SMALL && (page_index == 0 || unsafe { (*page_ptr).block_size }.is_zero()) {
-        // SAFETY: huge-allocation metadata layout — segment pointer stored one
-        // slot before the payload; `free_large_or_huge_raw` reads and releases it.
+        // SAFETY: huge-allocation metadata layout — `segment` carries the full
+        // mapping donor provenance for the slot preceding `ptr`.
         unsafe {
-            free_large_or_huge_raw::<B>(ptr, P::ENABLE_POISONING, P::POISON_FREE_BYTE);
+            crate::free_helpers::free_large_or_huge_raw_with_donor::<B>(
+                segment.cast(),
+                ptr,
+                P::ENABLE_POISONING,
+                P::POISON_FREE_BYTE,
+            );
         }
         #[cfg(feature = "dealloc-probe")]
         crate::dealloc_counters::record(crate::dealloc_counters::DeallocPath::HugeClassifier);
@@ -225,28 +230,35 @@ pub(super) unsafe fn thread_free_classified<
         }
     }
 
-    // SAFETY: `ptr`/`page_ptr`/`block` are the function's validated
-    // contract inputs from the embodiment of `thread_free`'s `// # Safety`
-    // rustdoc; the `#[cold]` helper handles the cross-thread / re-entrant
-    // push path.
-    unsafe { thread_free_cold::<B>(ptr, page_ptr, block) };
+    // SAFETY: `block`/`page_ptr`/`segment`/`page_index` are the validated pair
+    // located for `ptr` above (`page_index > 0`); the `#[cold]` helper handles
+    // the cross-thread / re-entrant push path.
+    unsafe { thread_free_cold::<B>(block, page_ptr, segment, page_index) };
 }
 
 #[cold]
 #[inline(never)]
-unsafe fn record_free_profile(ptr: *mut u8, page: *const Page, page_index: usize) {
-    let block_size = unsafe { (*page).block_size };
-    let freed = if page_index == 0 || block_size.is_zero() {
-        // Large/huge allocation: recover the size from the shared metadata-slot
-        // accessor.
-        // SAFETY: `page_index == 0 || block_size == 0` identifies a large/huge
-        // allocation whose metadata slot precedes `ptr`, satisfying
-        // `huge_allocation_size`'s precondition.
-        mnemosyne_core::FreedExtent::Mapping(mnemosyne_core::HugeMappingBytes::new(unsafe {
-            crate::usable_size::huge_allocation_size(ptr)
-        }))
-    } else {
-        mnemosyne_core::FreedExtent::Block(block_size)
-    };
-    mnemosyne_prof::on_free(ptr, freed);
+unsafe fn record_free_profile(
+    ptr: *mut u8,
+    segment: *mut mnemosyne_core::types::Segment,
+    page: *const Page,
+    page_index: usize,
+) {
+    // Check `page_index > 0` before reading `(*page).block_size` so a
+    // segment-aligned huge payload is never read as page metadata.
+    if page_index > 0 {
+        // SAFETY: `page_index > 0`, so `page` is initialized metadata for `ptr`.
+        let block_size = unsafe { (*page).block_size };
+        if !block_size.is_zero() {
+            mnemosyne_prof::on_free(ptr, mnemosyne_core::FreedExtent::Block(block_size));
+            return;
+        }
+    }
+    // SAFETY: `page_index == 0 || block_size == 0` identifies a large/huge
+    // allocation, and `segment` carries its full mapping donor provenance.
+    let bytes = unsafe { crate::usable_size::huge_allocation_size_with_donor(segment.cast(), ptr) };
+    mnemosyne_prof::on_free(
+        ptr,
+        mnemosyne_core::FreedExtent::Mapping(mnemosyne_core::HugeMappingBytes::new(bytes)),
+    );
 }

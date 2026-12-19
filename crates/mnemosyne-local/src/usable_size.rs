@@ -91,7 +91,7 @@ pub unsafe fn usable_size(ptr: *mut u8) -> usize {
 }
 
 /// Returns the usable byte size of a large/huge allocation from its metadata
-/// slot.
+/// slot, reusing an already-resolved mapping `donor`.
 ///
 /// `pages[0].alloc_count` stores the requested payload size, not the allocator's
 /// reservation. Large and huge mappings may include alignment or prefix slack,
@@ -103,29 +103,15 @@ pub unsafe fn usable_size(ptr: *mut u8) -> usize {
 /// # Safety
 ///
 /// `ptr` must be a non-null user pointer from a live Mnemosyne *large/huge*
-/// allocation inside a registered mapping.
+/// allocation inside a registered mapping, and `donor` must carry full mapping
+/// provenance covering the metadata slot immediately before `ptr`.
 #[inline]
-pub(crate) unsafe fn huge_allocation_size(ptr: *mut u8) -> usize {
-    // SAFETY: per the contract, `ptr` is a live large/huge allocation inside a
-    // registered mapping whose metadata slot precedes `ptr`.
-    let segment = unsafe { mnemosyne_core::types::huge_back_pointer(ptr) };
+pub(crate) unsafe fn huge_allocation_size_with_donor(donor: *mut u8, ptr: *mut u8) -> usize {
+    // SAFETY: per the contract, `donor` covers the metadata slot before `ptr`.
+    let segment = unsafe { mnemosyne_core::types::huge_back_pointer_with_donor(donor, ptr) };
     // SAFETY: the segment's raw mapping length is authoritative for large/huge
     // allocations because it includes any prefix or alignment slack in addition
     // to the requested payload size.
-    unsafe { (*segment).huge_mapping_suffix_from(ptr) }
-}
-
-/// Same as [`huge_allocation_size`], reusing an already-resolved mapping `donor`.
-///
-/// # Safety
-///
-/// `donor` must carry full mapping provenance covering the metadata slot
-/// immediately before `ptr`, and `ptr` must satisfy [`huge_allocation_size`].
-#[inline]
-pub(crate) unsafe fn huge_allocation_size_with_donor(donor: *mut u8, ptr: *mut u8) -> usize {
-    // SAFETY: forwarded from caller.
-    let segment = unsafe { mnemosyne_core::types::huge_back_pointer_with_donor(donor, ptr) };
-    // SAFETY: see `huge_allocation_size`.
     unsafe { (*segment).huge_mapping_suffix_from(ptr) }
 }
 

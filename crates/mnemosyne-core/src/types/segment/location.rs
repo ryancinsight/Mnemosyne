@@ -1,7 +1,7 @@
 //! Address-arithmetic helpers: recovering a `(Segment, page_index)` pair or
 //! a page-metadata pointer from a user allocation pointer.
 //!
-//! These three free functions are the **single authoritative**
+//! These four free functions are the **single authoritative**
 //! pointer→(segment, page\_index) and pointer→page classifiers shared by the
 //! free, realloc, and usable-size fast paths.
 

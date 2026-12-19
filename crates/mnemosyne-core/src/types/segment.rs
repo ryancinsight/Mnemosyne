@@ -2,7 +2,8 @@
 //!
 //! Responsibility is split across focused submodules (private implementation
 //! submodules re-exported here, plus the public `registry` namespace):
-//! - `location` — `locate_segment` / `huge_back_pointer` / `locate_page` helpers.
+//! - `location` — `locate_segment` / `huge_back_pointer` /
+//!   `huge_back_pointer_with_donor` / `locate_page` helpers.
 //! - `freelist` — cookie derivation, mode validation, encryption-flag read.
 //! - `access` — ownership and current-slicing raw-pointer accessors.
 //! - `ownership` — the `SegmentOwnership` atomic pair type.

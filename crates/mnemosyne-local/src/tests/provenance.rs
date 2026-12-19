@@ -7,7 +7,8 @@
 //! outside those bytes, so the free path reaches it through the registered
 //! mapping, never the caller's provenance (ADR 0012). This case fails both
 //! Stacked Borrows and Tree Borrows on a tree that reads page metadata through
-//! the caller's pointer.
+//! the caller's pointer. The narrowed pointer still covers its whole block,
+//! which `thread_free` requires: the free-list link is written through it.
 
 use super::*;
 
@@ -59,6 +60,8 @@ fn small_blocks_freed_through_narrowed_pointers_are_reused_without_aliasing() {
         let ptr = unsafe { thread_alloc::<StandardPolicy, MemoryBackendWrapper>(SMALL_SIZE, 8) };
         assert!(!ptr.is_null(), "small allocation {byte} failed");
         // SAFETY: `ptr` is a fresh, exclusively owned `SMALL_SIZE`-byte block.
+        // `SMALL_SIZE` is a size class, so the narrowed pointer still covers
+        // the whole block, as `thread_free` requires.
         let ptr = unsafe { narrowed(ptr, SMALL_SIZE) };
         // SAFETY: as above.
         unsafe { fill(ptr, SMALL_SIZE, byte) };
@@ -92,4 +95,40 @@ fn small_blocks_freed_through_narrowed_pointers_are_reused_without_aliasing() {
         // SAFETY: each pointer is a live block of this allocator, freed once.
         unsafe { thread_free::<StandardPolicy, MemoryBackendWrapper>(ptr) };
     }
+}
+
+/// A request served by its own mapping, so the free reads the owning segment
+/// from the slot before the payload, outside the caller's bytes (ADR 0012).
+const HUGE_SIZE: usize = 4 * 1024 * 1024;
+
+#[test]
+fn huge_blocks_freed_through_narrowed_pointers_resolve_their_segment() {
+    let _guard = crate::local_alloc::TEST_LOCK
+        .lock()
+        .expect("invariant: a panicking test does not hold the lock");
+    for align in [8, mnemosyne_core::constants::SEGMENT_ALIGN] {
+        // SAFETY: non-zero size, power-of-two alignment.
+        let ptr = unsafe { thread_alloc::<StandardPolicy, MemoryBackendWrapper>(HUGE_SIZE, align) };
+        assert!(!ptr.is_null(), "huge allocation (align={align}) failed");
+        // SAFETY: `ptr` is the live huge allocation just returned.
+        let block_len = unsafe { usable_size(ptr) };
+        assert!(
+            block_len >= HUGE_SIZE,
+            "usable_size = {block_len} is below the huge request {HUGE_SIZE}"
+        );
+        // SAFETY: `ptr` is exclusively owned and valid for `block_len` bytes; the
+        // narrowed pointer covers the whole block and excludes the back-pointer slot.
+        let ptr = unsafe { narrowed(ptr, block_len) };
+        // SAFETY: as above.
+        assert_eq!(
+            unsafe { usable_size(ptr) },
+            block_len,
+            "the narrowed pointer (align={align}) resolved a different segment"
+        );
+        // SAFETY: a live block of this allocator, freed once.
+        unsafe { thread_free::<StandardPolicy, MemoryBackendWrapper>(ptr) };
+    }
+    // The huge pool retains the mappings by design; drain them so Miri reports no leak.
+    // SAFETY: the test lock is held, so no other test mutates the pool.
+    unsafe { mnemosyne_arena::purge_segment_pool::<MemoryBackendWrapper>() };
 }
