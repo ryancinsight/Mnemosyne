@@ -7,10 +7,19 @@
 //! not a reason to skip it: a written argument is exactly the kind that stays
 //! convincing after the code stops matching it.
 //!
-//! What is modelled is the pop side, because that is the lock-free part. Pushes
-//! hold `mutation_lock`, so at most one splice runs at a time and push-versus-
-//! push is not reachable; a single pusher is therefore a faithful stand-in for
-//! any number of them.
+//! In the shipped `TaggedSegmentStack`, every mutator (`push_chain`/`push`,
+//! `try_push_chain`/`try_push`, `pop`, and `take_all` at
+//! `tagged_stack.rs:144,162,178,233`) holds `mutation_lock`, so no two
+//! mutators overlap; `len` (`tagged_stack.rs:53`) is the one unlocked reader.
+//! This model drops `mutation_lock` on purpose and lets its `pop` and both
+//! tests (`a_popped_node_carries_the_link_its_pusher_published`,
+//! `concurrent_pops_never_hand_out_the_same_node`) run unlocked threads: a
+//! lock-faithful model would serialize the mutators and have nothing to
+//! explore. The unlocked model is a sound over-approximation of the modeled
+//! single-node push/pop head-and-link CAS protocol (it omits the lock itself,
+//! `take_all` reclamation, `count`/`len`, multi-node chains, overflow aborts,
+//! and node recycling), so a pass here covers that protocol on the shipped
+//! locked stack.
 //!
 //! # Fidelity
 //!
@@ -18,9 +27,10 @@
 //! links real `Segment`s through `next_free_segment`, and a `Segment` embeds
 //! `[Page; PAGES_PER_SEGMENT]`, so building one under loom creates an
 //! instrumented atomic per page. Nodes here are indices into a fixed array and
-//! their links live in `loom::cell::UnsafeCell`, while the orderings, the tag
-//! packing, and the CAS loops are exactly the shipped ones — in particular the
-//! `Acquire` *failure* ordering on pop, which is the argument under test.
+//! their links live in `AtomicUsize` (`links: [AtomicUsize; NODES]`), while the
+//! orderings, the tag packing, and the CAS loops are the shipped ones — in
+//! particular the `Acquire` *failure* ordering on pop, which is the argument
+//! under test.
 //!
 //! Run with:
 //!
