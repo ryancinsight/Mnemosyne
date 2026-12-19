@@ -60,7 +60,7 @@ fn cadence_millis(cadence: Duration) -> usize {
 
 /// Stores the background purge cadence.
 ///
-/// See [`cadence_millis`] for the rounding. Every whole-millisecond value
+/// See `cadence_millis` for the rounding. Every whole-millisecond value
 /// that previously fit in the `usize` option round-trips unchanged.
 #[inline]
 pub fn store_purge_cadence(cadence: Duration) {

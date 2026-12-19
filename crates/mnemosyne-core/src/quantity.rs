@@ -270,7 +270,7 @@ impl fmt::Display for SampleWeight {
 /// Bytes a decay step released back to the operating system.
 ///
 /// Not a millisecond count. The adaptive interval takes this and a
-/// [`crate::route`] is not involved; the two parameters of the old
+/// [`crate::route()`] is not involved; the two parameters of the old
 /// `next_interval(current_ms, base_ms, freed)` split so the byte argument
 /// cannot be passed as a duration.
 // TODO(aequitas#223): store an exact integer `Byte` count.
