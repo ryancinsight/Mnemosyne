@@ -1,4 +1,41 @@
 use super::*;
+use mnemosyne::{MnemosyneOptions, configure, get_options};
+
+/// Holds segment retention at one or more for a test that asserts the free
+/// pool caches a returned segment, restoring the prior options on drop.
+///
+/// Retention is configuration, not an invariant: Miri builds default it to
+/// zero (`mnemosyne_core::options`), so a test that asserts a cached segment
+/// establishes that precondition instead of inheriting the build's default.
+struct RetentionGuard(Option<MnemosyneOptions>);
+
+impl RetentionGuard {
+    fn retaining() -> Self {
+        let prior = get_options();
+        if prior.max_retained_segments >= 1 {
+            return Self(None);
+        }
+        let MnemosyneOptions {
+            max_retained_segments: _,
+            purge_cadence,
+            enable_hugepage_hint,
+        } = prior;
+        configure(MnemosyneOptions {
+            max_retained_segments: 1,
+            purge_cadence,
+            enable_hugepage_hint,
+        });
+        Self(Some(prior))
+    }
+}
+
+impl Drop for RetentionGuard {
+    fn drop(&mut self) {
+        if let Some(prior) = self.0 {
+            configure(prior);
+        }
+    }
+}
 
 #[test]
 fn test_segment_reclamation() {
@@ -95,6 +132,7 @@ fn test_memory_stats_retention_bound() {
 #[test]
 fn test_purge() {
     let _guard = lock_test();
+    let _retention = RetentionGuard::retaining();
     // Clear any existing segments in the pool.
     purge();
 
@@ -138,6 +176,7 @@ fn test_purge() {
 #[test]
 fn test_reset_keeps_segments_cached_and_records_telemetry() {
     let _guard = lock_test();
+    let _retention = RetentionGuard::retaining();
     // Start from a clean pool so the retention count is deterministic.
     purge();
 

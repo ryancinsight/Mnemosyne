@@ -27,7 +27,7 @@ after a milestone carry follow-on hardening or defects discovered after it close
 | --- | --- | --- |
 | **0.10.2** [baseline] | Recover the Memory and Arena publication receipts, check the normalized package graph and rerun the exact-version Eunomia scratch consumer. Classify [MNEM-PROVIDER-PUBLISH-1](#mnem-provider-publish-1) against the actual archives. | Published source SHA, checksum, non-yanked status, archive API baseline and fresh graph are recorded. Open work is assigned to the package that owns the defect. |
 | **0.10.3** [patch, if needed] | Classify [MN-RESCUE-QUEUE](#MN-RESCUE-QUEUE), [MN-RESCUE-REFS](#MN-RESCUE-REFS) and [MN-RESCUE-PRS](#MN-RESCUE-PRS) hunk by hunk. Take reproduced, compatible layout, provenance or reclamation fixes first. Resolve the Loom test-graph and benchmark naming changes through #291 if accepted. | Each hunk has a regression, landed-source receipt or retirement rationale. A compatible fix passes the focused native and applicable safety tests and preserves the public API. |
-| **0.11.0** [minor] | Close **M-core-allocation**. Specify valid layout, zero-size handling by API, allocation failure, alignment, ownership and realloc rollback across core, arena, local, explicit/branded heap and the facade. Plan a compatible allocator cohort across decay and the C shim so pool owners resolve together. Resolve [MN-LOCAL-MIRI-TREE](#MN-LOCAL-MIRI-TREE) and [MN-PROF-MIRI-FRAMES](#MN-PROF-MIRI-FRAMES) on the real facade and classify [MN-LOCAL-MIRI-UB](#MN-LOCAL-MIRI-UB) against current tooling. | Small/large/huge and over-aligned paths, remote frees and thread exit pass conservation and failure-oracle checks. The real Moirai task workload returns allocations to baseline after drain. |
+| **0.11.0** [minor] | Close **M-core-allocation**. Specify valid layout, zero-size handling by API, allocation failure, alignment, ownership and realloc rollback across core, arena, local, explicit/branded heap and the facade. Plan a compatible allocator cohort across decay and the C shim so pool owners resolve together. (`MN-LOCAL-MIRI-TREE` and `MN-PROF-MIRI-FRAMES` closed under ADR 0012 / M1b / M1d.) Classify [MN-LOCAL-MIRI-UB](#MN-LOCAL-MIRI-UB) against current tooling. | Small/large/huge and over-aligned paths, remote frees and thread exit pass conservation and failure-oracle checks. The real Moirai task workload returns allocations to baseline after drain. |
 | **0.11.1** [patch] | Harden scratch growth/reset/release, queued frees, decay and telemetry. Finish the [Apollo scratch item](#MN-SCRATCH-RELEASE-2026-09-03) and profiler accounting across TLS teardown. | Scratch warm reuse allocates zero additional bytes, explicit reclamation meets the documented provision, and before/after ownership and profiler accounting agree. |
 | **0.11.2** [patch] | Stabilize the 0.11 consumer closure. Qualify one resolved or public type identity per scenario, including registry-normalized Themis/Melinoe and the Eunomia 0.10/0.11/0.12 boundary. Verify build helpers and the build-util release route, plus C-shim dependency fixes where needed. | Fresh registry facade and direct-component consumers pass. Replay Apollo, Coeus, Moirai, Kwavers and RITK paths on the locked closure. Route any public type break to the component minor sprint. |
 | **0.12.0** [minor] | Close **M-policies-backends**. Review policy, backend, TLS, guard, placement, profiling, decay and C ABI contracts. Assign an owner and support level per platform/feature. Approve migration for any API break, including a possible build-util TLS helper change. | A common allocation trace checks alignment, failure, reclamation and peak live bytes under each supported policy/backend. Publish a capability matrix and the proposed per-crate stable surface. |
@@ -124,35 +124,6 @@ route before its first candidate bump in 0.11.2 and repeat the check in 0.12.2.
   **Next step:** compare `rescue/mnemosyne-219-whole-block-frees` with #218 and #219 (it holds a commit titled like #219 whose head is not its ancestor), then the rest.
   basis: origin/main 75ee517b.
 
-<a id="MN-LOCAL-MIRI-TREE"></a>
-### MN-LOCAL-MIRI-TREE — make `global_alloc_tests` Tree-Borrows-clean and run it in the CI Miri job — todo
-  priority: correctness; milestone: M-core-allocation; needs: none; scope: `crates/mnemosyne-local/src/free/classified.rs`,
-  `crates/mnemosyne-local/src/local_alloc/page/allocation.rs`, `crates/mnemosyne/tests/global_alloc_tests/`, `.github/workflows/ci.yml`.
-  **Outcome:** any program that allocates through `Mnemosyne` is Miri-clean under Tree Borrows. At the basis Tree Borrows rejects the page-metadata read at `free/classified.rs:101` and the `alloc_count` update at `local_alloc/page/allocation.rs:57`,
-  and `ci.yml:498-522` runs only `counting_allocator` from the facade. ADR 0012 accepts the registry through which `locate_segment` reaches page metadata; its code is at `refs/pull/220`, `/218`, `/219`, `/222` and the CI step at `/216`, the same refs MN-RESCUE-PRS classifies.
-  **Reproduce:** `MIRIFLAGS="-Zmiri-disable-isolation -Zmiri-tree-borrows" cargo +nightly miri test -p mnemosyne-memory --test global_alloc_tests -- basic::test_basic_allocation`.
-  **Acceptance:** with the `MIRIFLAGS` above, `cargo +nightly miri nextest run -p mnemosyne-memory --profile miri -E 'binary(global_alloc_tests) & not test(/^leak::/) & not test(=policy::test_cuda_backends)'` passes at the default seed and `-Zmiri-seed=1` to `4` (ADR 0012, Miri fact 2),
-  and a step of the CI `miri` job runs it: `git grep -nF "binary(global_alloc_tests) & not test(/^leak::/) & not test(=policy::test_cuda_backends)'" -- .github/workflows/ci.yml` prints one line (nothing at the basis).
-  Only those two exclusions are admitted: `leak::` until MN-PROF-MIRI-FRAMES, and `policy::test_cuda_backends`, which reaches `dlopen` (`crates/mnemosyne-backend/src/backends/cuda/loader.rs:88`) through `is_cuda_available` (`policy.rs:80`);
-  that Miri lacks `dlopen` on Linux is the claim of the step comment at `refs/pull/216/head`, not reproduced here. `cargo +nightly miri nextest list -p mnemosyne-memory -E 'binary(global_alloc_tests)'` (same `MIRIFLAGS`) names every test that `cargo nextest list -p mnemosyne-memory -E 'binary(global_alloc_tests)'` names at the basis (list recorded in the closing PR),
-  and `git grep -nE "cfg(_attr)?[!(].*miri|#\[ignore" -- crates/mnemosyne/tests/global_alloc_tests crates/mnemosyne/tests/global_alloc_tests.rs crates/mnemosyne-local/src/free/classified.rs crates/mnemosyne-local/src/local_alloc/page/allocation.rs` prints nothing (nothing at the basis), so neither a test nor the scoped free path leaves the run through a Miri gate.
-  `git grep -n "stay out until MN-LOCAL-MIRI-UB" -- .github/workflows/ci.yml` prints nothing (`ci.yml:502` at the basis): the `ci.yml:498-507` comment no longer keeps the facade's other tests out.
-  **Next step:** port the registry slices in the ADR's order, one PR each of at most 400 changed lines, then the CI step.
-  basis: origin/main 9dc65dd0263f00bc8fb7ee7dcfde2d06e51feb78.
-
-<a id="MN-PROF-MIRI-FRAMES"></a>
-- [ ] [correctness] **MN-PROF-MIRI-FRAMES — keep captured frame provenance in `mnemosyne-prof`.**
-  priority: correctness; milestone: M-core-allocation; status: todo; needs: MN-LOCAL-MIRI-TREE; scope:
-  `crates/mnemosyne-prof/src/sampler/`, `.github/workflows/ci.yml`.
-  **Outcome:** the sampler stores captured frames as pointers rather than `usize`, so `backtrace::resolve` receives the provenance `frame.ip()` carried.
-  Once MN-LOCAL-MIRI-TREE lets `global_alloc_tests` run under Miri, `leak::test_leak_detector_integration` reaches Undefined Behavior under Tree Borrows (carried from the earlier item, not re-run; its Stacked Borrows run belongs to MN-LOCAL-MIRI-UB)
-  in `backtrace`'s `miri_resolve_frame`, called from `sampler/report.rs:133` with an address that has no provenance.
-  **Acceptance:** with `MIRIFLAGS="-Zmiri-disable-isolation -Zmiri-tree-borrows"`, `cargo +nightly miri nextest run -p mnemosyne-memory --profile miri -E 'binary(global_alloc_tests) & not test(=policy::test_cuda_backends)'` passes, so `leak::` runs
-  (MN-LOCAL-MIRI-TREE's `policy::test_cuda_backends` exclusion stays), and `cargo +nightly miri nextest list -p mnemosyne-memory -E 'binary(global_alloc_tests)'` names `leak::test_leak_detector_integration`.
-  The `miri` job's Tree Borrows step runs that filter: `git grep -nF "binary(global_alloc_tests) & not test(=policy::test_cuda_backends)'" -- .github/workflows/ci.yml` prints one line (nothing at the basis) and `git grep -n "leak::" -- .github/workflows/ci.yml` prints nothing.
-  MN-LOCAL-MIRI-TREE's `cfg`/`ignore` grep still prints nothing. That run also guards the sampler's TLS copy-out fix, which only `leak::` reaches under Miri.
-  **Next step:** replace the interner's `[usize]` frame type with a pointer newtype, keeping its hash and the shard selection unchanged.
-
 <a id="MN-LOOM-STACK-MODEL"></a>
 - [ ] [verification] **MN-LOOM-STACK-MODEL — state in the loom model's doc that it over-approximates the locked stack.**
   priority: verification; milestone: M-core-allocation; status: todo; needs: none; scope:
@@ -178,19 +149,6 @@ route before its first candidate bump in 0.11.2 and repeat the check in 0.12.2.
   **Acceptance:** the doc states `k`, `α`, the seeds and the bound; a Miri run of the same mutant over those seeds fails the conservation assertion (`tests.rs:224-227`) on every one, recorded in the closing PR; the constant changes only if the stated bound is unacceptable for a stated reason.
   **Next step:** choose `k` and `α`, then run the mutant over that many `-Zmiri-seed` values.
   basis: origin/main 7f2d1b55130119790953a773b59a854b4f18c936.
-
-<a id="MN-CI-DRAFT-READY"></a>
-### MN-CI-DRAFT-READY — skip heavy CI jobs on draft PRs and run CI when a PR becomes ready — todo
-  priority: verification; milestone: M-core-allocation; needs: none; scope: `.github/workflows/ci.yml`, `.github/workflows/msrv.yml`.
-  **Outcome:** a draft PR whose head has `code=true` in `ci.yml`'s classifier (a path matching `crates/*`, `fuzz/*`, `Cargo.toml`, `Cargo.lock`, `rust-toolchain.toml`, `deny.toml`, `scripts/*` or `.github/workflows/*`, `ci.yml:73`) runs no heavy job and fails `CI aggregate`; marking it ready starts the full run.
-  At the basis `ci.yml:4` and `msrv.yml:12` list no `types`, so `ready_for_review` starts no run, and no job of either file tests `pull_request.draft`. A `code=true` draft head runs `verify`, `supply-chain`, `loom`, `miri`, `test-aarch64`, `benchmark-hygiene` and `test-tsan` (`ci.yml:115,205,230,295,527,576,601`);
-  `lockfile` and `semver` also run when `manifest` is `'true'` (`ci.yml:92,104`), which `ci.yml:78` sets only for `Cargo.toml`, `Cargo.lock`, `rust-toolchain.toml`, `deny.toml` and `.github/workflows/*`. `msrv.yml`'s `check` runs on a draft touching its `paths` (`msrv.yml:13-18`: `.github/workflows/msrv.yml`, `Cargo.lock`, `Cargo.toml`, `crates/**`, `rust-toolchain.toml`),
-  not one touching only `scripts/*` or `ci.yml`; a head touching none of the `ci.yml` paths skips the nine jobs behind `changes` through the classifier (`changes` and `aggregate` still run). `adr-index.yml:32` carries the gate; `msrv.yml` is in scope.
-  **Acceptance:** `python -c "import yaml;[print(f,(yaml.safe_load(open(f))[True]['pull_request'] or {}).get('types'),[j for j,v in yaml.safe_load(open(f))['jobs'].items() if j not in ('changes','aggregate') and 'draft == false' not in str(v.get('if'))]) for f in ('.github/workflows/ci.yml','.github/workflows/msrv.yml')]"`
-  prints the four types `opened`, `synchronize`, `reopened`, `ready_for_review` and `[]` for both files (`None` and nine names, then `None` and `['check']`, at the basis); and `python -c "import yaml;print(any('pull_request.draft' in str(s.get('if')) and 'exit 1' in str(s.get('run')) for s in yaml.safe_load(open('.github/workflows/ci.yml'))['jobs']['aggregate']['steps']))"` prints `True` (`False` at the basis);
-  on a draft PR touching `crates/**`, `verify`, `miri`, `loom` and `test-tsan` conclude `skipped` and `CI aggregate` fails, and marking it ready starts a run (event `pull_request`, action `ready_for_review`) in which they run; both run links in the closing PR.
-  **Next step:** add the `types` list to both workflows, `github.event.pull_request.draft == false` (the form of `adr-index.yml:32`) to each job's `if:`, and a failing draft step to `aggregate`.
-  basis: origin/main 9dc65dd0263f00bc8fb7ee7dcfde2d06e51feb78.
 
 <a id="MN-HUGE-POOL-TEST-SEGMENT"></a>
 ### MN-HUGE-POOL-TEST-SEGMENT — build the test `Segment` once, with no integer-to-pointer cast — todo
@@ -257,7 +215,7 @@ route before its first candidate bump in 0.11.2 and repeat the check in 0.12.2.
 
 <a id="MN-436-CLOSEOUT"></a>
 ### MN-436-CLOSEOUT — collect hosted full-suite Miri result for MN-436 — todo
-  priority: correctness; milestone: M-core-allocation; status: todo; needs: MN-LOCAL-MIRI-TREE, MN-PROF-MIRI-FRAMES; scope: `.github/workflows/ci.yml`.
+  priority: correctness; milestone: M-core-allocation; status: todo; needs: none; scope: `.github/workflows/ci.yml`.
   Folded from retired `checklist.md` (owner: codex; the provenance-recovery and raw-projection steps are already complete).
   - Collect the hosted full-suite Miri result, then close the lease and board item with the merged source commit.
 
@@ -287,12 +245,12 @@ route before its first candidate bump in 0.11.2 and repeat the check in 0.12.2.
 
 <a id="MN-LOCAL-MIRI-UB"></a>
 ### MN-LOCAL-MIRI-UB — run the facade under Stacked Borrows and let `counting_allocator` wrap `Mnemosyne` under Miri — blocked
-  priority: correctness; milestone: M-core-allocation; needs: MN-LOCAL-MIRI-TREE, MN-PROF-MIRI-FRAMES; scope: `crates/mnemosyne/tests/global_alloc_tests/`, `crates/mnemosyne/tests/counting_allocator.rs`, `.github/workflows/ci.yml`.
+  priority: correctness; milestone: M-core-allocation; needs: none; scope: `crates/mnemosyne/tests/global_alloc_tests/`, `crates/mnemosyne/tests/counting_allocator.rs`, `.github/workflows/ci.yml`.
   **Blocker:** rust-lang/miri#2686, "Refresh provenance of global allocator" (`gh issue view 2686 -R rust-lang/miri --json title,state` prints state OPEN at the basis). Under Stacked Borrows the facade's `dealloc` and in-place `realloc`
   receive std's narrowed pointers and write past them (ADR 0012, Miri fact 3), so facade Stacked Borrows coverage stays zero. **Re-open trigger:** the same command prints state CLOSED.
-  **Outcome:** `global_alloc_tests` passes Miri under Stacked Borrows with `leak::` included (it needs MN-PROF-MIRI-FRAMES; only `policy::test_cuda_backends` stays out, as in MN-LOCAL-MIRI-TREE), and `counting_allocator` wraps `Mnemosyne` under Miri, dropping its `cfg(miri)` `System` inner (`counting_allocator.rs:24,28,35`).
+  **Outcome:** `global_alloc_tests` passes Miri under Stacked Borrows with `leak::` included (only `policy::test_cuda_backends` stays out), and `counting_allocator` wraps `Mnemosyne` under Miri, dropping its `cfg(miri)` `System` inner (`counting_allocator.rs:24,28,35`).
   **Acceptance:** `MIRIFLAGS=-Zmiri-disable-isolation cargo +nightly miri nextest run -p mnemosyne-memory --profile miri -E 'binary(global_alloc_tests) & not test(=policy::test_cuda_backends)'` passes and `cargo +nightly miri nextest list` with that filter names `leak::test_leak_detector_integration`;
-  the CI `miri` job has that step (`git grep -nF "binary(global_alloc_tests) & not test(=policy::test_cuda_backends)'" -- .github/workflows/ci.yml` prints two lines: the Tree Borrows step of MN-PROF-MIRI-FRAMES and this one);
+  the CI `miri` job has that step (`git grep -nF "binary(global_alloc_tests) & not test(=policy::test_cuda_backends)'" -- .github/workflows/ci.yml` prints two lines: the Tree Borrows step and this one);
   `git grep -nE "cfg\((not\()?miri" -- crates/mnemosyne/tests/counting_allocator.rs` prints nothing (3 lines at the basis); the comments citing this ID (`ci.yml`, `counting_allocator.rs:8-13`) are rewritten: `git grep -n "MN-LOCAL-MIRI-UB" -- crates .github` prints nothing.
   **Next step:** none until the blocker clears; then add the step and run the acceptance command.
   basis: origin/main 9dc65dd0263f00bc8fb7ee7dcfde2d06e51feb78.
