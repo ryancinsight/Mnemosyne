@@ -2,7 +2,7 @@
 //!
 //! Responsibility is split across focused submodules (private implementation
 //! submodules re-exported here, plus the public `registry` namespace):
-//! - `location` — `locate_segment` / `locate_page` address-arithmetic helpers.
+//! - `location` — `locate_segment` / `huge_back_pointer` / `locate_page` helpers.
 //! - `freelist` — cookie derivation, mode validation, encryption-flag read.
 //! - `access` — ownership and current-slicing raw-pointer accessors.
 //! - `ownership` — the `SegmentOwnership` atomic pair type.
@@ -21,5 +21,5 @@ pub mod registry;
 
 pub use access::OccupiedPageBits;
 pub use header::Segment;
-pub use location::{locate_page, locate_segment};
+pub use location::{huge_back_pointer, huge_back_pointer_with_donor, locate_page, locate_segment};
 pub use ownership::SegmentOwnership;

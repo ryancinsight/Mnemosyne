@@ -17,7 +17,7 @@
 /// Public because the address-packing invariant is enforced from
 /// `mnemosyne-arena`'s segment-pool head as well as from this crate's
 /// free-list head; both must terminate under the same policy.
-#[inline(always)]
+#[inline(never)]
 #[cold]
 pub fn abort_on_corruption(msg: &str) -> ! {
     #[cfg(any(feature = "std", test))]
