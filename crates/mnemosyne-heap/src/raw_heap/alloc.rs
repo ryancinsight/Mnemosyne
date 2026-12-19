@@ -44,12 +44,15 @@ impl<P: AllocPolicy, B: HasSegmentPool + LocalAllocatorSelector<B>> RawHeap<P, B
     #[inline(always)]
     pub(super) unsafe fn alloc_inner(&self, layout: Layout) -> *mut u8 {
         ensure_options_initialized();
-        if !is_valid_layout_alloc_request(layout.size(), layout.align()) {
-            return core::ptr::null_mut();
-        }
-
         let size = layout.size();
         let align = layout.align();
+        if !is_valid_layout_alloc_request(size, align) {
+            return core::ptr::null_mut();
+        }
+        // Per-policy allocation size limit (zero means no limit beyond the global ceiling).
+        if P::MAX_ALLOC_SIZE_LIMIT != 0 && size > P::MAX_ALLOC_SIZE_LIMIT {
+            return core::ptr::null_mut();
+        }
         let adjusted_size = core::cmp::max(size, align);
         let Some(class) = small_path_class(size, align) else {
             // SAFETY: The request was validated above and adjusting the size

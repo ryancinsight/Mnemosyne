@@ -19,5 +19,5 @@ pub use control::{
     is_leak_detector_enabled, is_profiling_enabled, register_alloc_hook, register_free_hook,
     reset_profiler_for_testing,
 };
-pub use hooks::{on_alloc, on_free};
+pub use hooks::{has_free_work, on_alloc, on_free};
 pub use sampler::{Sample, StackId, dump_leaks, dump_profile};

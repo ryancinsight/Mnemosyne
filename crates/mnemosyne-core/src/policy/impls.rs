@@ -107,3 +107,15 @@ const _: () = assert!(
     HardenedPolicy::MITIGATION_FLAGS == mitigations::IMPLEMENTED,
     "HardenedPolicy::MITIGATION_FLAGS must equal mitigations::IMPLEMENTED"
 );
+const _: () = assert!(
+    StandardPolicy::MAX_ALLOC_SIZE_LIMIT == 0,
+    "StandardPolicy must leave MAX_ALLOC_SIZE_LIMIT = 0 (zero-cost guarantee)"
+);
+const _: () = assert!(
+    SecurePolicy::MAX_ALLOC_SIZE_LIMIT == 0,
+    "SecurePolicy must leave MAX_ALLOC_SIZE_LIMIT = 0 (zero-cost guarantee)"
+);
+const _: () = assert!(
+    HardenedPolicy::MAX_ALLOC_SIZE_LIMIT == 0,
+    "HardenedPolicy must leave MAX_ALLOC_SIZE_LIMIT = 0 (zero-cost guarantee)"
+);

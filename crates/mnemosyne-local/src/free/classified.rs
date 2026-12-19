@@ -31,7 +31,7 @@ pub(super) unsafe fn thread_free_classified<
     // `locate_page` avoids retaining a reference-derived metadata tag across
     // the alloc/free boundary of the shared metadata-and-payload mapping.
     let page_ptr = unsafe { locate_page(segment, page_index) };
-    if mnemosyne_prof::is_active() {
+    if mnemosyne_prof::has_free_work(ptr.addr()) {
         unsafe { record_free_profile(ptr, page_ptr, page_index) };
     }
 
@@ -197,14 +197,27 @@ pub(super) unsafe fn thread_free_classified<
             // Page is full, transitions to active (count > 1 is guaranteed since
             // max_blocks >= 8, so it never empties directly). This is the
             // full→active branch of the shared `do_local_free_internal` commit.
-            // SAFETY: this thread's own slot (offset-0 invariant), and the gate
-            // read false, so no other `&mut` to this cache is live.
+            // Raise the re-entrancy gate symmetrically with `ActiveFreeLastBlock`
+            // before forming `&mut ThreadAllocator`.
+            // SAFETY: `owner_allocator` is non-null and belongs to this thread
+            // (`is_owner` branch), so flipping its TLS re-entrancy flag is a
+            // same-thread write on a slot that outlives this call.
+            unsafe {
+                crate::tls_slot::LocalAllocatorSlot::<B>::set_allocating(owner_allocator, true)
+            };
+            // SAFETY: this thread's own slot (offset-0 invariant), gate checked
+            // and raised so no other `&mut` to this cache is live.
             let alloc =
                 unsafe { crate::tls_slot::LocalAllocatorSlot::<B>::allocator_mut(owner_allocator) };
             // SAFETY: as above — validated free-path inputs and the owning
-            // `alloc`, satisfying `do_local_free_internal`'s contract.
+            // `alloc`, satisfying `do_local_free_internal_policy`'s contract.
             let _became_empty = unsafe {
                 do_local_free_internal_policy::<P, B>(alloc, block, page_ptr, segment, page_index)
+            };
+            // SAFETY: matching clear for the same-thread re-entrancy gate raised
+            // above; `alloc` is no longer used after this point.
+            unsafe {
+                crate::tls_slot::LocalAllocatorSlot::<B>::set_allocating(owner_allocator, false)
             };
             #[cfg(feature = "dealloc-probe")]
             crate::dealloc_counters::record(crate::dealloc_counters::DeallocPath::FullToActive);
