@@ -4,8 +4,6 @@ Status: Accepted
 
 Date: 2026-09-06
 
-Board item: [MN-WASM-2026-09-06](../../backlog.md#mn-wasm-2026-09-06)
-
 ## Context
 
 The default memory backend selected Unix or Windows mapping primitives. That
@@ -67,3 +65,14 @@ and `cargo clippy --all-targets -- -D warnings` of `mnemosyne-backend` for
 `wasm32-unknown-unknown`; both exit 0. They ran overlay-free against the
 committed lock on an export of the tree of the pull request that delivers the
 rename, and its description records the commands and results.
+
+Ongoing compilation coverage runs in `.github/workflows/ci.yml` inside the
+`verify` (`Rust verification`) job, which is listed in `aggregate`'s `needs`
+and gated on non-draft PRs with `code == 'true'` (or `schedule`): it installs
+the `wasm32-unknown-unknown` target and, after native tests, doctests, and
+`cargo doc`, runs the `Check wasm32-unknown-unknown compilation` step
+(`cargo check --locked --target wasm32-unknown-unknown` with default features
+over `mnemosyne-memory-core@0.4.0`, `mnemosyne-backend`, `mnemosyne-arena`,
+`mnemosyne-decay`, `mnemosyne-local`, `mnemosyne-heap`, and
+`mnemosyne-memory`). That step checks compilation only, not link-safety or
+browser runtime behavior.
