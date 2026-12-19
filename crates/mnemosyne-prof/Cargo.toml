@@ -1,7 +1,7 @@
 [package]
 name = "mnemosyne-prof"
 license = "MIT OR Apache-2.0"
-version = "0.3.0"
+version = "0.3.1"
 edition = "2024"
 rust-version.workspace = true
 repository.workspace = true
@@ -29,7 +29,7 @@ std_tls = []
 mnemosyne = { package = "mnemosyne-memory", path = "../mnemosyne" }
 mnemosyne-local = { path = "../mnemosyne-local" }
 mnemosyne-heap = { path = "../mnemosyne-heap" }
-mnemosyne-backend = { version = "0.6.1", path = "../mnemosyne-backend" }
+mnemosyne-backend = { version = "0.7.0", path = "../mnemosyne-backend" }
 
 [lints]
 workspace = true

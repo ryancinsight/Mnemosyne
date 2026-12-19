@@ -1,5 +1,18 @@
 # Changelog
 
+## mnemosyne-backend 0.7.0 and its dependents — Unreleased
+
+### Changed
+
+- [breaking] `mnemosyne-backend` 0.7.0 carries the 0.6.1 changes: Memory Core
+  0.4, and the platform backends are named `DefaultBackend`. 0.6.1 shipped
+  them as a patch, so fresh builds of the 0.6 line, which Arena 0.6-0.8 and
+  Memory 0.9-0.11 use, compiled two `MemoryBackend` traits (E0277). Backend
+  0.6.2 restores 0.6.0's source for that line.
+- Arena 0.9.1, Local 0.9.1, Heap 0.9.1, Decay 0.5.1, Prof 0.3.1, Memory 0.12.1
+  and the C shim 0.3.6 require Backend 0.7.0 and the patched siblings. Their
+  own APIs are unchanged.
+
 ## Unreleased
 
 ### Breaking
