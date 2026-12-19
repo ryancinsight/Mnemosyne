@@ -1,5 +1,16 @@
 # Changelog
 
+## mnemosyne-backend 0.6.2 — Unreleased
+
+### Fixed
+
+- Restore the 0.6 line's contract. Backend 0.6.1 moved to
+  `mnemosyne-memory-core` 0.4 and renamed `UnixBackend`, `WindowsBackend` and
+  `WasmBackend` to `DefaultBackend`. Those are breaking changes, and fresh
+  builds of Arena 0.6-0.8 and Memory 0.9-0.11 compiled two `MemoryBackend`
+  traits (E0277). 0.6.2 is 0.6.0's source on Memory Core 0.3. The 0.6.1
+  changes continue as Backend 0.7.0.
+
 ## Unreleased
 
 ### Added
