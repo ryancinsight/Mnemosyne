@@ -137,18 +137,27 @@ impl HasSegmentPool for GuardRecordingBackend {
 
 #[test]
 fn purge_retains_segment_when_backend_release_fails() {
-    let mut segment = core::mem::MaybeUninit::<Segment>::uninit();
-    let segment_ptr = segment.as_mut_ptr();
+    use mnemosyne_core::types::segment::registry;
 
+    let size = crate::SEGMENT_MAPPING_SIZE;
+    let layout = std::alloc::Layout::from_size_align(size, SEGMENT_ALIGN)
+        .expect("segment fixture layout is valid");
+    // SAFETY: `size > 0`; `raw` is live for this test and freed below.
+    let raw = unsafe { std::alloc::alloc(layout) };
+    assert!(!raw.is_null(), "segment fixture allocation failed");
+    let segment_ptr = raw.cast::<Segment>();
+
+    // SAFETY: `raw` is a live `SEGMENT_ALIGN`-aligned mapping of `size` bytes
+    // with full provenance over the whole span, popped, unregistered, and freed below.
     unsafe {
-        Segment::initialize(segment_ptr, segment_ptr.cast(), NumaNodeId::ZERO);
+        Segment::initialize(segment_ptr, raw, NumaNodeId::ZERO);
+        crate::mapping::register_fixture_mapping(raw, size);
         FailingReleaseBackend::global_segment_pool().push_unbounded(segment_ptr);
     }
 
     let before = arena_memory_stats::<FailingReleaseBackend>();
-    unsafe {
-        purge_segment_pool::<FailingReleaseBackend>();
-    }
+    // SAFETY: `FailingReleaseBackend`'s pool holds only the live fixture above.
+    unsafe { purge_segment_pool::<FailingReleaseBackend>() };
     let after = arena_memory_stats::<FailingReleaseBackend>();
 
     assert_eq!(after.retained_free_segments, before.retained_free_segments);
@@ -156,11 +165,16 @@ fn purge_retains_segment_when_backend_release_fails() {
     assert_eq!(after.purged_segments, before.purged_segments);
     assert_eq!(after.purged_bytes, before.purged_bytes);
     assert_eq!(FAILING_DEALLOC_CALLS.load(Ordering::Relaxed), 1);
-
+    assert_eq!(registry::mapping_donor(raw.addr()), raw);
     assert!(
         FailingReleaseBackend::global_segment_pool().pop().is_some(),
         "failed release segment was not retained in the pool"
     );
+    // SAFETY: `raw`/`size` matches `register_fixture_mapping`, segment was popped, and no frees follow.
+    unsafe {
+        registry::unregister_mapping(raw, size);
+        std::alloc::dealloc(raw, layout);
+    }
 }
 
 #[test]
