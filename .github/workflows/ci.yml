@@ -353,7 +353,7 @@ jobs:
       # page size; leak checking stays on, since a leak is precisely what this
       # allocator must never do.
       #
-      # The `*_concurrency` integration binaries are excluded. They are stress
+      # The two in-crate `tests_huge_pool::concurrency` stress tests are excluded. They are stress
       # tests sized for native execution — 8 threads x 50,000 iterations for the
       # huge pool, 4 x 20,000 for the segment pool — and Miri interprets every
       # instruction while preempting at every atomic, so the huge-pool one ran
@@ -369,7 +369,7 @@ jobs:
           MIRIFLAGS: -Zmiri-disable-isolation
         run: >-
           cargo +nightly miri nextest run -p mnemosyne-arena --locked
-          --profile miri -E 'not binary(/concurrency/)'
+          --profile miri -E 'not test(tests_huge_pool::concurrency::)'
 
       # Backend 0.6.2 also links registry memory-core 0.3.1 for its legacy
       # trait, so the workspace crate is named with its version.

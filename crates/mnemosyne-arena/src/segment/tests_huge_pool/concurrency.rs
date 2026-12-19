@@ -1,38 +1,24 @@
-//! Concurrency stress test for the reclamation-safe huge-allocation cache.
+//! Concurrency stress tests for the reclamation-safe huge and segment pools.
 //!
-//! Its subtlest path is the exact-bucket first-fit, which pops
-//! heads until one fits while stashing undersized segments in a private chain
-//! and restoring them. This test hammers that path from
-//! multiple threads and asserts the pool's core invariant: under arbitrary
-//! interleaving, no cached segment is ever lost or duplicated and every popped
-//! block satisfies its size request.
-//!
-//! The repo has no `loom` harness; consistent with the existing
-//! `concurrent_push_pop_conserves_every_segment`, this is a std-thread + `Barrier` stress test
-//! that exercises real interleavings on the public `GlobalHugePool` API.
+//! `huge_pool_concurrent_push_pop_conserves_every_segment` hammers the
+//! exact-bucket first-fit path, which pops heads until one fits while stashing
+//! undersized segments in a private chain and restoring them.
+//! `segment_pool_concurrent_push_pop_conserves_every_segment` hammers concurrent
+//! pop/push on `NodeSegmentPool`, which protects every head/link observation
+//! with its stack's lifetime lock and retains a wrapping mutation tag in the
+//! packed head. Both assert the core invariant: under arbitrary interleaving,
+//! no cached segment is ever lost or duplicated (and every popped huge block
+//! satisfies its size request).
 
-use mnemosyne_arena::GlobalHugePool;
+use super::super::pool::{GlobalHugePool, GlobalSegmentPool};
+use super::boxed_huge_segment;
 use mnemosyne_core::types::Segment;
+use std::boxed::Box;
 use std::collections::HashSet;
 use std::sync::{Arc, Barrier};
 use std::thread;
+use std::vec::Vec;
 use themis::NumaNodeId;
-
-/// Heap-allocates a dummy huge `Segment` carrying its mapping length. The
-/// pool reads `huge_mapping_bytes`, `next_free_segment`, and `raw_alloc_ptr`.
-fn boxed_huge_segment(raw: usize, block_size: usize) -> *mut Segment {
-    // SAFETY: `Segment` is composed entirely of pointers, integers, bools, and
-    // arrays thereof, so an all-zero bit pattern is a valid starting value for
-    // the initializer to overwrite.
-    let segment: *mut Segment = Box::into_raw(Box::new(unsafe { core::mem::zeroed() }));
-    // SAFETY: `segment` was just allocated and is exclusively owned here.
-    unsafe { Segment::initialize(segment, raw as *mut u8, NumaNodeId::ZERO) };
-    // SAFETY: `segment` was just allocated and is exclusively owned here.
-    unsafe {
-        (*segment).huge_mapping_bytes = mnemosyne_core::HugeMappingBytes::new(block_size);
-    }
-    segment
-}
 
 #[test]
 fn huge_pool_concurrent_push_pop_conserves_every_segment() {
@@ -141,6 +127,89 @@ fn huge_pool_concurrent_push_pop_conserves_every_segment() {
     for seg in originals {
         // SAFETY: each original was created by `Box::into_raw`, drained back out
         // exactly once above, and is freed exactly once here.
+        unsafe {
+            let _ = Box::from_raw(seg);
+        }
+    }
+}
+
+#[test]
+fn segment_pool_concurrent_push_pop_conserves_every_segment() {
+    const THREADS: usize = 4;
+    const SEGMENTS: usize = 12;
+    const ITERS: usize = 20_000;
+
+    let pool = Arc::new(GlobalSegmentPool::new());
+
+    let mut originals: Vec<*mut Segment> = Vec::with_capacity(SEGMENTS);
+    for i in 0..SEGMENTS {
+        let seg = boxed_huge_segment(0x10_000 + i * 0x1_000, 0);
+        originals.push(seg);
+        // SAFETY: `seg` is a freshly-owned segment; ownership transfers to the
+        // pool. `push_unbounded` applies no cap.
+        unsafe {
+            pool.push_unbounded(seg);
+        }
+    }
+
+    let barrier = Arc::new(Barrier::new(THREADS));
+    let mut handles = Vec::with_capacity(THREADS);
+    for _ in 0..THREADS {
+        let pool = Arc::clone(&pool);
+        let barrier = Arc::clone(&barrier);
+        handles.push(thread::spawn(move || {
+            barrier.wait();
+            for _ in 0..ITERS {
+                if let Some(seg) = pool.pop() {
+                    // SAFETY: `seg` is exclusively owned until re-pushed within
+                    // this same iteration; ownership transfers back to the pool.
+                    unsafe {
+                        pool.push_unbounded(seg);
+                    }
+                }
+            }
+        }));
+    }
+    for h in handles {
+        h.join().expect("a worker thread panicked");
+    }
+
+    // Every worker re-pushes whatever it pops within the same iteration, so all
+    // SEGMENTS are cached again. Drain and assert exact conservation.
+    let mut drained: HashSet<*mut Segment> = HashSet::with_capacity(SEGMENTS);
+    while let Some(seg) = pool.pop() {
+        assert!(
+            drained.insert(seg),
+            "segment {seg:?} drained twice — duplication or a cycle in the stack"
+        );
+        // SAFETY: `seg` is exclusively owned after the pop; a popped node must
+        // have a cleared link.
+        unsafe {
+            assert_eq!(
+                (*seg)
+                    .next_free_segment
+                    .load(core::sync::atomic::Ordering::Relaxed),
+                core::ptr::null_mut(),
+                "popped segment {seg:?} still has a dangling next link"
+            );
+        }
+    }
+    assert_eq!(
+        drained.len(),
+        SEGMENTS,
+        "lost or leaked a segment under contention (recovered {})",
+        drained.len()
+    );
+    for seg in &originals {
+        assert!(
+            drained.contains(seg),
+            "original segment {seg:?} was not recovered"
+        );
+    }
+
+    for seg in originals {
+        // SAFETY: each original was created by `Box::into_raw`, drained exactly
+        // once above, and is freed exactly once here.
         unsafe {
             let _ = Box::from_raw(seg);
         }
