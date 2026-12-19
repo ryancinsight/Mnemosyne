@@ -402,3 +402,62 @@ fn reentrant_leak_dump_returns_would_block_without_touching_the_report() {
     );
     std::fs::remove_file(path).expect("clean up leak snapshot");
 }
+
+#[test]
+fn free_after_disable_leak_detector_evicts_resident_sample() {
+    let _lock = TEST_LOCK.lock().expect("profiler test lock");
+    let _reset = ProfilerResetGuard::new();
+    let path = report_path("post_disable_evict");
+
+    mnemosyne_prof::enable_leak_detector();
+    // SAFETY: The allocation uses a valid layout and the wrapper frees it.
+    let allocation = unsafe { ThreadAllocation::new(64, 16) };
+    let ptr_addr = allocation.ptr.addr();
+    assert!(mnemosyne_prof::has_free_work(ptr_addr));
+
+    mnemosyne_prof::disable_leak_detector();
+    assert!(
+        !mnemosyne_prof::is_active(),
+        "aggregate active flag turns false immediately on disable"
+    );
+    assert!(
+        mnemosyne_prof::has_free_work(ptr_addr),
+        "free gate must stay true while a sampled allocation remains resident"
+    );
+    assert_eq!(read_leak_count(&path), 1);
+
+    drop(allocation);
+    assert!(
+        !mnemosyne_prof::has_free_work(ptr_addr),
+        "free gate must return false once the last resident sample is evicted"
+    );
+    assert_eq!(read_leak_count(&path), 0);
+    std::fs::remove_file(path).expect("clean up leak snapshot");
+}
+
+#[test]
+fn free_hook_bit_and_sample_interleaving_keeps_has_free_work_coherent() {
+    unsafe extern "C" fn noop_free(_: *mut core::ffi::c_void, _: usize) {}
+
+    let _lock = TEST_LOCK.lock().expect("profiler test lock");
+    let _reset = ProfilerResetGuard::new();
+
+    register_free_hook(Some(noop_free));
+    assert!(mnemosyne_prof::has_free_work(0x2000));
+    register_free_hook(None);
+    assert!(!mnemosyne_prof::has_free_work(0x2000));
+
+    register_free_hook(Some(noop_free));
+    mnemosyne_prof::enable_leak_detector();
+    // SAFETY: The allocation uses a valid layout and the wrapper frees it.
+    let allocation = unsafe { ThreadAllocation::new(64, 16) };
+    let ptr_addr = allocation.ptr.addr();
+    assert!(mnemosyne_prof::has_free_work(ptr_addr));
+
+    register_free_hook(None);
+    mnemosyne_prof::disable_leak_detector();
+    assert!(mnemosyne_prof::has_free_work(ptr_addr));
+
+    drop(allocation);
+    assert!(!mnemosyne_prof::has_free_work(ptr_addr));
+}

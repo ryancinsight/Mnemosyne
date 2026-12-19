@@ -4,7 +4,8 @@
 use core::sync::atomic::Ordering;
 
 use crate::control::{
-    ALLOC_HOOK, FREE_HOOK, LEAK_DETECTOR_ACTIVE, PROFILING_ACTIVE, PROFILING_OR_HOOKS_ACTIVE,
+    ALLOC_HOOK, FREE_HOOK, FREE_HOOK_BIT, FREE_WORK_STATE, LEAK_DETECTOR_ACTIVE, PROFILING_ACTIVE,
+    PROFILING_OR_HOOKS_ACTIVE,
 };
 use crate::sampler;
 use crate::tls::{HookGuard, should_skip_alloc_fast_path};
@@ -65,6 +66,21 @@ fn on_alloc_cold(ptr: *mut u8, size: usize) {
     }
 }
 
+/// Returns whether deallocating `ptr_addr` must invoke [`on_free`].
+///
+/// Unlike [`is_active`](crate::is_active), this stays `true` while sampled
+/// allocations remain resident even after profiling or leak detection has been
+/// disabled, so frees drain stale samples instead of leaking them into a later
+/// [`dump_leaks`](crate::dump_leaks).
+#[inline(always)]
+pub fn has_free_work(ptr_addr: usize) -> bool {
+    let state = FREE_WORK_STATE.0.load(Ordering::Relaxed);
+    if state == 0 {
+        return false;
+    }
+    (state & FREE_HOOK_BIT) != 0 || sampler::has_active_sample_for(ptr_addr)
+}
+
 /// Entry point invoked on every successful memory deallocation.
 ///
 /// Calls any registered custom user hook and removes the sampled allocation
@@ -77,7 +93,7 @@ pub fn on_free(ptr: *mut u8, freed: FreedExtent) {
     // The cold path has work exactly when a free hook is registered or a
     // resident sample may need eviction; the profiling/leak flags are
     // irrelevant to frees (see `on_free_cold`).
-    if FREE_HOOK.load(Ordering::Relaxed).is_null() && !sampler::has_active_sample_for(ptr.addr()) {
+    if !has_free_work(ptr.addr()) {
         return;
     }
 
@@ -90,6 +106,10 @@ fn on_free_cold(ptr: *mut u8, size: usize) {
         return;
     }
 
+    // Pairs with `FREE_WORK_STATE.0.fetch_or(FREE_HOOK_BIT, Release)` in
+    // `register_free_hook` so observing `FREE_HOOK_BIT` implies observing the
+    // `FREE_HOOK` store that preceded it.
+    core::sync::atomic::fence(Ordering::Acquire);
     let hook_ptr = FREE_HOOK.load(Ordering::Relaxed);
     // Sample removal is state hygiene, not sampling: a block recorded while
     // the sampler or leak detector was active must still be evicted when it

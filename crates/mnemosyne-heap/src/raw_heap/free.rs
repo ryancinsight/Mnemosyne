@@ -38,12 +38,11 @@ impl<P: AllocPolicy, B: HasSegmentPool + LocalAllocatorSelector<B>> RawHeap<P, B
         // MN-438/MN-443 removed elsewhere.
         let page = unsafe { mnemosyne_core::types::locate_page(segment, page_index) };
 
-        if mnemosyne_prof::is_active() {
+        if mnemosyne_prof::has_free_work(ptr.addr()) {
             // SAFETY: `ptr`, `page`, and `page_index` are the live triple just
-            // derived from a valid allocation; `allocation_size` only reads
+            // derived from a valid allocation; `record_free_profile` only reads
             // metadata inside the originating segment/mapping.
-            let freed = unsafe { allocation_size(ptr, page, page_index) };
-            mnemosyne_prof::on_free(ptr, freed);
+            unsafe { record_free_profile(ptr, page, page_index) };
         }
 
         // SAFETY: `page` is the live page projection recovered above; its
@@ -191,4 +190,21 @@ unsafe fn huge_or_large_size(ptr: *mut u8, segment: *mut Segment) -> usize {
     // large/huge block is the raw mapping suffix, which may exceed the
     // requested payload size when alignment or prefix slack is present.
     unsafe { (*segment).huge_mapping_suffix_from(ptr) }
+}
+
+/// # Safety
+///
+/// `ptr`, `page`, and `page_index` must be the live triple recovered for a
+/// valid allocation in `free_owned_unchecked`.
+#[cold]
+#[inline(never)]
+unsafe fn record_free_profile(
+    ptr: *mut u8,
+    page: *const mnemosyne_core::types::Page,
+    page_index: usize,
+) {
+    // SAFETY: forwarded from `free_owned_unchecked`; `allocation_size` only
+    // reads metadata inside the live segment/mapping.
+    let freed = unsafe { allocation_size(ptr, page, page_index) };
+    mnemosyne_prof::on_free(ptr, freed);
 }

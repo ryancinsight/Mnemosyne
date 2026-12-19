@@ -15,6 +15,20 @@ pub(crate) static FREE_HOOK: AtomicPtr<c_void> = AtomicPtr::new(core::ptr::null_
 pub(crate) static PROFILING_ACTIVE: AtomicBool = AtomicBool::new(false);
 pub(crate) static LEAK_DETECTOR_ACTIVE: AtomicBool = AtomicBool::new(false);
 pub(crate) static PROFILING_OR_HOOKS_ACTIVE: AtomicBool = AtomicBool::new(false);
+/// Cache-line-isolated atomic word so shard 0↔1 transitions and hook updates
+/// never invalidate the read-mostly control-plane flags (`PROFILING_OR_HOOKS_ACTIVE`,
+/// `SAMPLING_EPOCH`, `FREE_HOOK`, `ALLOC_HOOK`).
+#[repr(align(64))]
+pub(crate) struct CacheAlignedUsize(pub(crate) AtomicUsize);
+
+const _: () = assert!(core::mem::align_of::<CacheAlignedUsize>() == 64);
+
+/// High bit records whether `FREE_HOOK` is non-null; lower bits hold the
+/// exact count of non-empty shards (`0..=64`) in `sampler::store::ACTIVE_SAMPLES`.
+/// Packing both into one word lets idle frees pay a single relaxed load while
+/// avoiding per-sample global RMW contention in leak-detector mode.
+pub(crate) const FREE_HOOK_BIT: usize = 1usize << (usize::BITS - 1);
+pub(crate) static FREE_WORK_STATE: CacheAlignedUsize = CacheAlignedUsize(AtomicUsize::new(0));
 pub(crate) static SAMPLE_INTERVAL: AtomicUsize = AtomicUsize::new(512 * 1024); // Default 512 KB
 pub(crate) static SAMPLING_EPOCH: AtomicUsize = AtomicUsize::new(0);
 
@@ -62,7 +76,16 @@ pub fn register_free_hook(hook: Option<unsafe extern "C" fn(*mut core::ffi::c_vo
         Some(f) => cast::hook_slot_pointer(f),
         None => core::ptr::null_mut(),
     };
-    store_flags_then_update_active(|| FREE_HOOK.store(ptr, Ordering::Release));
+    store_flags_then_update_active(|| {
+        FREE_HOOK.store(ptr, Ordering::Release);
+        if ptr.is_null() {
+            FREE_WORK_STATE
+                .0
+                .fetch_and(!FREE_HOOK_BIT, Ordering::Release);
+        } else {
+            FREE_WORK_STATE.0.fetch_or(FREE_HOOK_BIT, Ordering::Release);
+        }
+    });
 }
 
 /// Enables the built-in Poisson heap sampler.
@@ -91,6 +114,9 @@ pub fn reset_profiler_for_testing() {
         LEAK_DETECTOR_ACTIVE.store(false, Ordering::Release);
         ALLOC_HOOK.store(core::ptr::null_mut(), Ordering::Release);
         FREE_HOOK.store(core::ptr::null_mut(), Ordering::Release);
+        FREE_WORK_STATE
+            .0
+            .fetch_and(!FREE_HOOK_BIT, Ordering::Release);
         SAMPLE_INTERVAL.store(SampleInterval::DEFAULT.get(), Ordering::Relaxed);
         SAMPLING_EPOCH.fetch_add(1, Ordering::Release);
     });

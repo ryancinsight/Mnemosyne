@@ -115,6 +115,10 @@ pub unsafe fn thread_alloc_layout<
     if !is_valid_layout_alloc_request(size, align) {
         return core::ptr::null_mut();
     }
+    // Per-policy allocation size limit (zero means no limit beyond the global ceiling).
+    if P::MAX_ALLOC_SIZE_LIMIT != 0 && size > P::MAX_ALLOC_SIZE_LIMIT {
+        return core::ptr::null_mut();
+    }
 
     debug_assert!(
         align != 0 && align.is_power_of_two(),

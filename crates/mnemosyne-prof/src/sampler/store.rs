@@ -58,20 +58,34 @@ pub(super) fn reset_active_samples() {
             .mutex
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        *lock = None;
+        let was_non_empty = lock.take().is_some_and(|map| !map.is_empty());
         shard.active.store(false, Ordering::Release);
+        if was_non_empty {
+            let prev = crate::control::FREE_WORK_STATE
+                .0
+                .fetch_sub(1, Ordering::Release);
+            debug_assert!(
+                (prev & !crate::control::FREE_HOOK_BIT) >= 1,
+                "FREE_WORK_STATE non-empty shard count underflowed"
+            );
+        }
     }
 }
 
 pub(super) fn insert_sample(ptr: usize, sample: Sample) -> Option<Sample> {
     let shard = sample_shard(ptr);
     let mut lock = get_map(shard);
-    let replaced = if let Some(ref mut map) = *lock {
-        map.insert(ptr, sample)
-    } else {
-        None
-    };
-    if replaced.is_none() {
+    let map = (*lock).as_mut()?;
+    let was_empty = map.is_empty();
+    let replaced = map.insert(ptr, sample);
+    if replaced.is_none() && was_empty {
+        let prev = crate::control::FREE_WORK_STATE
+            .0
+            .fetch_add(1, Ordering::Release);
+        debug_assert!(
+            (prev & !crate::control::FREE_HOOK_BIT) < SHARDS,
+            "FREE_WORK_STATE non-empty shard count exceeded SHARDS"
+        );
         ACTIVE_SAMPLES[shard].active.store(true, Ordering::Release);
     }
     replaced
@@ -88,6 +102,13 @@ pub(super) fn remove_sample(ptr: usize) -> Option<Sample> {
     let became_empty = removed.is_some() && map.is_empty();
     if became_empty {
         ACTIVE_SAMPLES[shard].active.store(false, Ordering::Release);
+        let prev = crate::control::FREE_WORK_STATE
+            .0
+            .fetch_sub(1, Ordering::Release);
+        debug_assert!(
+            (prev & !crate::control::FREE_HOOK_BIT) >= 1,
+            "FREE_WORK_STATE non-empty shard count underflowed"
+        );
     }
     removed
 }
