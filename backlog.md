@@ -186,14 +186,6 @@ route before its first candidate bump in 0.11.2 and repeat the check in 0.12.2.
   **Next step:** add the job gated on `code=true`; `cargo check` proves compilation, not link-safety (no host `getenv` import), which needs a linked artifact and is outside this item.
   basis: origin/main 9dc65dd0263f00bc8fb7ee7dcfde2d06e51feb78.
 
-<a id="MN-WARM-THREAD-TEST"></a>
-### MN-WARM-THREAD-TEST — assert the one allocation and one free `warm_current_thread` records — todo
-  priority: verification; milestone: M-core-allocation; needs: none; scope: `crates/mnemosyne/src/allocator.rs`, `crates/mnemosyne/tests/`.
-  **Outcome:** a test fails under each mutant below. `tests/counting_allocator.rs` calls `warm_current_thread` only to move initialization out of its window; with the `CountingAllocator` wrapping `Mnemosyne`, the call's own allocation bypasses the wrapper, so no assertion depends on it. The function performs one `Mnemosyne.alloc` and, for a non-null pointer, one `Mnemosyne.dealloc`; both land in the per-class counters, whose live estimate is allocations minus deallocations (`crates/mnemosyne-local/src/bin_stats/api.rs:39` is the live-estimate formula; `total_live_bytes` is at `:75-80`).
-  **Acceptance:** `cargo nextest run -p mnemosyne-memory` passes unmutated and fails for each mutant, applied alone to `warm_current_thread`: M1 the `Mnemosyne.alloc(layout)` call replaced by a null pointer, M2 the `Mnemosyne.dealloc(ptr, layout)` call removed; the killing test is named in the closing PR. At present both mutants pass all 44 tests.
-  **Next step:** on a fresh thread, `flush_tls_stats`, read `total_alloc_count` and `total_live_bytes`, call `warm_current_thread`, flush, and assert the allocation count rose and the live bytes did not: M1 leaves the allocation count unchanged (`total_alloc_count` sums `ALLOC_COUNT`, `api.rs:84-86`, and the null pointer skips the free; derived, unrun), M2 raises the live bytes by one 16-byte class-0 block (the 8-byte request maps to class 0 and `MIN_BLOCK_SIZE` is 16, `crates/mnemosyne-core/src/constants.rs:34`; derived, unrun). The counters are process-wide statics, so the test needs its own test binary or serialization against other allocating tests. Whether the call warms anything is not claimed; do not weaken the existing window tests.
-  basis: origin/main b8a9fb20437d83effd10b63868d6aa04baeb728d.
-
 <a id="MN-MODULE-ROOT-BODIES"></a>
 ### MN-MODULE-ROOT-BODIES — move the bodies of three module roots into leaf modules — todo
   priority: tightening; milestone: M-core-allocation; needs: none; scope: `crates/mnemosyne-arena/src/segment/pool.rs`, `crates/mnemosyne-backend/src/backends/cuda.rs`, `crates/mnemosyne-core/src/types/page.rs` and the leaves beside them.
