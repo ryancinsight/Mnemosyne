@@ -19,7 +19,7 @@ a dependency-floor fix needed by fresh consumers. Move a breaking 0.x change
 to the affected package's next minor, with an API diff and migration note. When
 a candidate is dropped, retarget any dependent version floor to a real artifact
 and record the next unused patch on that line. Finish each sprint with its
-[checklist evidence](checklist.md#stable-release-checklist).
+[release handoffs and evidence](docs/atlas-v1-handoffs.md).
 Close known correctness defects before the milestone they affect. Patch slots
 after a milestone carry follow-on hardening or defects discovered after it closes.
 
@@ -28,7 +28,7 @@ after a milestone carry follow-on hardening or defects discovered after it close
 | **0.10.2** [baseline] | Recover the Memory and Arena publication receipts, check the normalized package graph and rerun the exact-version Eunomia scratch consumer. Classify [MNEM-PROVIDER-PUBLISH-1](#mnem-provider-publish-1) against the actual archives. | Published source SHA, checksum, non-yanked status, archive API baseline and fresh graph are recorded. Open work is assigned to the package that owns the defect. |
 | **0.10.3** [patch, if needed] | Classify [MN-RESCUE-QUEUE](#MN-RESCUE-QUEUE), [MN-RESCUE-REFS](#MN-RESCUE-REFS) and [MN-RESCUE-PRS](#MN-RESCUE-PRS) hunk by hunk. Take reproduced, compatible layout, provenance or reclamation fixes first. Resolve the Loom test-graph and benchmark naming changes through #291 if accepted. | Each hunk has a regression, landed-source receipt or retirement rationale. A compatible fix passes the focused native and applicable safety tests and preserves the public API. |
 | **0.11.0** [minor] | Close **M-core-allocation**. Specify valid layout, zero-size handling by API, allocation failure, alignment, ownership and realloc rollback across core, arena, local, explicit/branded heap and the facade. Plan a compatible allocator cohort across decay and the C shim so pool owners resolve together. Resolve [MN-LOCAL-MIRI-TREE](#MN-LOCAL-MIRI-TREE) and [MN-PROF-MIRI-FRAMES](#MN-PROF-MIRI-FRAMES) on the real facade and classify [MN-LOCAL-MIRI-UB](#MN-LOCAL-MIRI-UB) against current tooling. | Small/large/huge and over-aligned paths, remote frees and thread exit pass conservation and failure-oracle checks. The real Moirai task workload returns allocations to baseline after drain. |
-| **0.11.1** [patch] | Harden scratch growth/reset/release, queued frees, decay and telemetry. Finish the [Apollo scratch item](checklist.md#mn-scratch-release-2026-09-03-owner-unclaimed) and profiler accounting across TLS teardown. | Scratch warm reuse allocates zero additional bytes, explicit reclamation meets the documented provision, and before/after ownership and profiler accounting agree. |
+| **0.11.1** [patch] | Harden scratch growth/reset/release, queued frees, decay and telemetry. Finish the [Apollo scratch item](#MN-SCRATCH-RELEASE-2026-09-03) and profiler accounting across TLS teardown. | Scratch warm reuse allocates zero additional bytes, explicit reclamation meets the documented provision, and before/after ownership and profiler accounting agree. |
 | **0.11.2** [patch] | Stabilize the 0.11 consumer closure. Qualify one resolved or public type identity per scenario, including registry-normalized Themis/Melinoe and the Eunomia 0.10/0.11/0.12 boundary. Verify build helpers and the build-util release route, plus C-shim dependency fixes where needed. | Fresh registry facade and direct-component consumers pass. Replay Apollo, Coeus, Moirai, Kwavers and RITK paths on the locked closure. Route any public type break to the component minor sprint. |
 | **0.12.0** [minor] | Close **M-policies-backends**. Review policy, backend, TLS, guard, placement, profiling, decay and C ABI contracts. Assign an owner and support level per platform/feature. Approve migration for any API break, including a possible build-util TLS helper change. | A common allocation trace checks alignment, failure, reclamation and peak live bytes under each supported policy/backend. Publish a capability matrix and the proposed per-crate stable surface. |
 | **0.12.1** [patch] | Correct native guard-page geometry, placement/fallback, profiling/decay accounting and hardening behavior if qualification finds regressions. Resolve [MN-CI-WASM-CHECK](#MN-CI-WASM-CHECK) and record a real wasm link probe. | Native Linux, Windows and macOS evidence covers the declared support matrix and real page sizes. WASM compile/link evidence is labeled separately from runtime evidence. Device claims have real runs or an explicit unsupported/preview disposition. |
@@ -99,7 +99,7 @@ route before its first candidate bump in 0.11.2 and repeat the check in 0.12.2.
   **Next step:** one slice per PR, at most 400 changed lines; move main's files, never copy #190's older bodies.
   Unported: build-util tests split
   with `emit_nightly_tls_cfg()` -> `nightly_tls_directives() -> Vec<&'static str>` and its three `build.rs` callers (public
-  break of published `mnemosyne-build-util` 0.2.1: [major] ADR first); delete `checklist.md` after folding its open entries (the `MN-SCRATCH-RELEASE-2026-09-03` section, the Apollo retention and warm-pass boxes; the `MN-436` section; the `Blocked — packed tagged pool state` section) into item blocks.
+  break of published `mnemosyne-build-util` 0.2.1: [major] ADR first). Root `checklist.md` is retired with its open entries folded into `MN-SCRATCH-RELEASE-2026-09-03`, `MN-436-CLOSEOUT`, and existing `MNEM-TAGGED-POOL-PACK-1`.
   Obsolete, reject with this reason: #190's rustfmt-only hunks, already on main or in files main removed or rewrote (`tls/os_helpers.rs`, `tls/native.rs`).
   basis: origin/main d9ddf96d.
 
@@ -246,6 +246,20 @@ route before its first candidate bump in 0.11.2 and repeat the check in 0.12.2.
   `cargo nextest list -p mnemosyne-memory-core -p mnemosyne-arena -p mnemosyne-backend` names the same tests before and after; no `pub` item changes path (`cargo semver-checks` clean).
   **Next step:** one leaf per operation family: `pool.rs` the `BackendPools` type and the `HasSegmentPool` impls, `cuda.rs` the `CudaAllocOps` trait and the `impl_device_tier_backend` and `impl_cuda_memory_backend` macros, `page.rs` the `Page` constructors and `impl` blocks beside `init`, `occupancy` and `reclaim`; one PR each, at most 400 changed lines.
   basis: origin/main 656a6c105ef49beaa962d06f379cf1014ae438eb.
+
+<a id="MN-SCRATCH-RELEASE-2026-09-03"></a>
+### MN-SCRATCH-RELEASE-2026-09-03 — bound Apollo worker scratch retention — todo
+  priority: tightening; milestone: M-core-allocation; status: todo; needs: none; scope: `crates/mnemosyne-arena/src/scratch/`.
+  Folded from retired `checklist.md` (owner: unclaimed).
+  - Measure Apollo's long-lived worker scratch retention and confirm the second pass remains allocation-free.
+  - Select the consumer-controlled reclamation trigger without adding work to the `with_scratch` steady-state path.
+  - Verify release behavior with a paired retention/allocation probe.
+
+<a id="MN-436-CLOSEOUT"></a>
+### MN-436-CLOSEOUT — collect hosted full-suite Miri result for MN-436 — todo
+  priority: correctness; milestone: M-core-allocation; status: todo; needs: MN-LOCAL-MIRI-TREE, MN-PROF-MIRI-FRAMES; scope: `.github/workflows/ci.yml`.
+  Folded from retired `checklist.md` (owner: codex; the provenance-recovery and raw-projection steps are already complete).
+  - Collect the hosted full-suite Miri result, then close the lease and board item with the merged source commit.
 
 ## Blocked
 
