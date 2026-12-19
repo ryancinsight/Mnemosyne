@@ -48,31 +48,30 @@ pub(crate) unsafe fn is_sole_active_page(
 /// # Safety
 ///
 /// `block` must be a live, non-null block previously allocated in `page` (its
-/// double-free/underflow guards must already have passed), `page_free`/`cookie`
-/// must be `page`'s current free-list head and encryption cookie, and
-/// `page_alloc_count` must be `page.alloc_count` (`>= 1`).
+/// double-free/underflow guards must already have passed), `cookie` must be
+/// `page`'s encryption cookie (`0` when `!encrypted`), and `page_alloc_count`
+/// must be `page.alloc_count` (`>= 1`).
 #[inline(always)]
 pub(crate) unsafe fn commit_in_place_free(
     block: *mut Block,
     page: *mut Page,
-    _page_free: Option<NonNull<Block>>,
     cookie: usize,
     encrypted: bool,
-    page_alloc_count: usize,
+    page_alloc_count: u32,
     randomized: bool,
 ) {
     // SAFETY: `block` is a live, non-null block owned by `page` per the caller's
     // contract; the free-list head mutation stays inside that page.
     unsafe {
-        let (current_head, use_secondary) =
-            Page::choose_free_head(page, page_alloc_count, randomized);
+        let count_usize = usize::try_from(page_alloc_count).unwrap_or(usize::MAX);
+        let (current_head, use_secondary) = Page::choose_free_head(page, count_usize, randomized);
         (*block).set_next_dynamic(current_head, encrypted, cookie);
         if use_secondary {
             (*page).secondary_free = Some(NonNull::new_unchecked(block));
         } else {
             (*page).free = Some(NonNull::new_unchecked(block));
         }
-        (*page).alloc_count = (page_alloc_count - 1) as u32;
+        (*page).alloc_count = page_alloc_count - 1;
     }
 }
 

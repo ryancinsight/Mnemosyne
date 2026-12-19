@@ -112,7 +112,16 @@ unsafe fn do_local_free_internal_raw<B: HasSegmentPool>(
     // SAFETY: `segment` is the live segment header owning `page` per the
     // `# Safety` contract and `page_index` is this page's index.
     let encrypted = unsafe { Segment::free_list_encrypted(segment) };
-    let cookie = unsafe { Segment::cookie_for_dynamic(segment, encrypted, page_index) };
+    // SAFETY: `segment` is the live, initialized, published segment header
+    // owning `page` per the `# Safety` contract, and `page_index` is this
+    // page's in-range index (`< PAGES_PER_SEGMENT`), satisfying both
+    // `cookie_for_dynamic` and `free_list_mode_matches`.
+    let cookie = if encrypted || enable_encryption {
+        unsafe { Segment::cookie_for_dynamic(segment, encrypted, page_index) }
+    } else {
+        debug_assert!(unsafe { Segment::free_list_mode_matches(segment, false) });
+        0
+    };
 
     // Backward-edge canary check: only when the policy enables free-list
     // encryption (HardenedPolicy). Dead code for StandardPolicy/SecurePolicy.

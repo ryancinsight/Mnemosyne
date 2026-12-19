@@ -192,3 +192,81 @@ fn test_dealloc_path() {
     assert!(!ptr.is_null());
     unsafe { thread_free::<StandardPolicy, MemoryBackendWrapper>(ptr) };
 }
+
+#[test]
+fn bin_stats_dealloc_matches_page_size_class_under_standard_and_hardened() {
+    use mnemosyne_core::policy::HardenedPolicy;
+    use mnemosyne_core::size_class::size_to_class_nonzero;
+
+    let _guard = crate::local_alloc::TEST_LOCK
+        .lock()
+        .expect("local allocator test lock was poisoned");
+
+    // Uses 10240 (8-16 KiB band) instead of 1024 to avoid colliding with
+    // `test_dealloc_path` under multi-threaded libtest runs.
+    let sizes = [16usize, 64, 256, 10240];
+    let baselines: [_; 4] = core::array::from_fn(|i| {
+        let class = size_to_class_nonzero(sizes[i]).expect("small size maps to a class");
+        (
+            class,
+            crate::bin_stats::bin_snapshot(class).expect("class snapshot exists"),
+        )
+    });
+
+    for &size in &sizes {
+        let std_ptr = unsafe { thread_alloc::<StandardPolicy, MemoryBackendWrapper>(size, 8) };
+        let hard_ptr = unsafe { thread_alloc::<HardenedPolicy, MemoryBackendWrapper>(size, 8) };
+        assert!(!std_ptr.is_null() && !hard_ptr.is_null());
+        unsafe { thread_free::<StandardPolicy, MemoryBackendWrapper>(std_ptr) };
+        unsafe { thread_free::<HardenedPolicy, MemoryBackendWrapper>(hard_ptr) };
+    }
+    crate::bin_stats::flush_tls_stats();
+
+    for (class, before) in baselines {
+        let after = crate::bin_stats::bin_snapshot(class).expect("class snapshot exists");
+        let delta = after.saturating_delta(&before);
+        assert_eq!(delta.alloc_count, 2, "class {class} alloc delta");
+        assert_eq!(delta.dealloc_count, 2, "class {class} dealloc delta");
+    }
+}
+
+#[test]
+fn in_place_small_free_and_realloc_under_standard_and_hardened() {
+    use core::alloc::Layout;
+    use mnemosyne_core::policy::{HardenedPolicy, SecurePolicy};
+
+    let _guard = crate::local_alloc::TEST_LOCK
+        .lock()
+        .expect("local allocator test lock was poisoned");
+
+    // Keeps `anchor` live (`alloc_count > 1`) and pre-frees `seed` so
+    // `page_free.is_some()` holds even on a fresh unrandomized page, ensuring
+    // both `realloc.rs` and `classified.rs` hit `commit_in_place_free`.
+    fn exercise<
+        P: mnemosyne_core::policy::AllocPolicy
+            + crate::tls_slot::PolicySlotSelection<MemoryBackendWrapper>,
+    >() {
+        let anchor = unsafe { thread_alloc::<P, MemoryBackendWrapper>(32, 8) };
+        let target = unsafe { thread_alloc::<P, MemoryBackendWrapper>(32, 8) };
+        let seed = unsafe { thread_alloc::<P, MemoryBackendWrapper>(32, 8) };
+        assert!(!anchor.is_null() && !target.is_null() && !seed.is_null());
+        unsafe { thread_free::<P, MemoryBackendWrapper>(seed) };
+        unsafe { core::ptr::write_bytes(target, 0xA5, 32) };
+
+        let layout = Layout::from_size_align(32, 8).expect("valid layout");
+        let grown = unsafe { thread_realloc::<P, MemoryBackendWrapper>(target, layout, 128) };
+        assert!(!grown.is_null());
+        let prefix = unsafe { core::slice::from_raw_parts(grown, 32) };
+        assert!(prefix.iter().all(|&b| b == 0xA5));
+
+        let spare = unsafe { thread_alloc::<P, MemoryBackendWrapper>(32, 8) };
+        assert!(!spare.is_null());
+        unsafe { thread_free::<P, MemoryBackendWrapper>(spare) };
+        unsafe { thread_free::<P, MemoryBackendWrapper>(grown) };
+        unsafe { thread_free::<P, MemoryBackendWrapper>(anchor) };
+    }
+
+    exercise::<StandardPolicy>();
+    exercise::<SecurePolicy>();
+    exercise::<HardenedPolicy>();
+}

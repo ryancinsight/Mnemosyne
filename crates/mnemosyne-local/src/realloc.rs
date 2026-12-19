@@ -279,12 +279,19 @@ pub unsafe fn thread_realloc<
                             new_ptr,
                             core::cmp::min(layout.size(), new_size),
                         );
-                        // SAFETY: `segment`/`page_index` identify the
-                        // live page and its key slot. Read the segment
-                        // metadata before materializing `page_ref`,
-                        // because the exclusive page borrow must not
-                        // overlap this shared parent-segment access.
-                        let cookie = Segment::cookie_for_dynamic(segment, encrypted, page_index);
+                        // SAFETY: `segment`/`page_index` identify the live,
+                        // initialized, published parent segment and its key
+                        // slot, satisfying both `cookie_for_dynamic` and
+                        // `free_list_mode_matches`. Read segment metadata
+                        // before materializing `page_ref`, because the
+                        // exclusive page borrow must not overlap this shared
+                        // parent-segment access.
+                        let cookie = if encrypted {
+                            Segment::cookie_for_dynamic(segment, true, page_index)
+                        } else {
+                            debug_assert!(Segment::free_list_mode_matches(segment, false));
+                            0
+                        };
                         // SAFETY: `page` is the exclusively-borrowed page
                         // owning the old block; reborrowing yields the sole
                         // live `&mut` for the free bookkeeping below.
@@ -296,10 +303,10 @@ pub unsafe fn thread_realloc<
                         }
                         let block = ptr as *mut Block;
                         let page_free = page_ref.free;
-                        let page_alloc_count = page_ref.alloc_count as usize;
+                        let page_alloc_count = page_ref.alloc_count;
                         let randomized = (P::RANDOMIZE_ALLOCATION && encrypted)
                             || page_ref.secondary_free.is_some();
-                        if page_ref.alloc_count == 0 {
+                        if page_alloc_count == 0 {
                             std::process::abort();
                         }
                         // SAFETY: `block` is the old user pointer, non-null
@@ -316,14 +323,13 @@ pub unsafe fn thread_realloc<
                             && (page_alloc_count != 1 || alloc.is_current_segment(segment))
                         {
                             // SAFETY: in-place free — `block` is the guarded
-                            // old block, `page_free`/`cookie` are `page_ref`'s
-                            // current head and cookie, and `page_alloc_count`
-                            // is its live count (`>= 1`), so the shared commit
-                            // stays inside this owned page.
+                            // old block, `cookie` is `page_ref`'s encryption
+                            // cookie (`0` when `!encrypted`), and
+                            // `page_alloc_count` is its live count (`>= 1`),
+                            // so the shared commit stays inside this owned page.
                             crate::free_helpers::commit_in_place_free(
                                 block,
                                 page_ref,
-                                page_free,
                                 cookie,
                                 encrypted,
                                 page_alloc_count,
