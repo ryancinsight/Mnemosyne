@@ -31,7 +31,7 @@ after a milestone carry follow-on hardening or defects discovered after it close
 | **0.11.1** [patch] | Harden scratch growth/reset/release, queued frees, decay and telemetry. Finish the [Apollo scratch item](#MN-SCRATCH-RELEASE-2026-09-03) and profiler accounting across TLS teardown. | Scratch warm reuse allocates zero additional bytes, explicit reclamation meets the documented provision, and before/after ownership and profiler accounting agree. |
 | **0.11.2** [patch] | Stabilize the 0.11 consumer closure. Qualify one resolved or public type identity per scenario, including registry-normalized Themis/Melinoe and the Eunomia 0.10/0.11/0.12 boundary. Verify build helpers and the build-util release route, plus C-shim dependency fixes where needed. | Fresh registry facade and direct-component consumers pass. Replay Apollo, Coeus, Moirai, Kwavers and RITK paths on the locked closure. Route any public type break to the component minor sprint. |
 | **0.12.0** [minor] | Close **M-policies-backends**. Review policy, backend, TLS, guard, placement, profiling, decay and C ABI contracts. Assign an owner and support level per platform/feature. Approve migration for any API break, including a possible build-util TLS helper change. | A common allocation trace checks alignment, failure, reclamation and peak live bytes under each supported policy/backend. Publish a capability matrix and the proposed per-crate stable surface. |
-| **0.12.1** [patch] | Correct native guard-page geometry, placement/fallback, profiling/decay accounting and hardening behavior if qualification finds regressions. Resolve [MN-CI-WASM-CHECK](#MN-CI-WASM-CHECK) and record a real wasm link probe. | Native Linux, Windows and macOS evidence covers the declared support matrix and real page sizes. WASM compile/link evidence is labeled separately from runtime evidence. Device claims have real runs or an explicit unsupported/preview disposition. |
+| **0.12.1** [patch] | Correct native guard-page geometry, placement/fallback, profiling/decay accounting and hardening behavior if qualification finds regressions. Record a real wasm link probe (compilation coverage is wired in CI `verify`). | Native Linux, Windows and macOS evidence covers the declared support matrix and real page sizes. WASM compile/link evidence is labeled separately from runtime evidence. Device claims have real runs or an explicit unsupported/preview disposition. |
 | **0.12.2** [patch] | Rehearse release packaging, TLS helper and C ABI consumers. Finish quiet-host performance and retained-memory comparisons. Qualify direct Atlas package consumers and the facade's full optional/default dependency closure. | Packaged consumers resolve cleanly, C callers validate ABI behavior, toolchains match declarations, and selected Criterion rows pass with complete, repeatable data. |
 | **1.0.0-beta.1** [major prerelease] | Freeze supported Rust API, C ABI where retained, features, MSRV, tier matrix, unsafe contracts, ownership/rollback behavior and migration notes. Confirm independent release or pre-1.0 disposition for each publishable component. | API/ABI inventory, exception owners and compatibility decisions are reviewed. Prerelease packages use an explicit prerelease dependency graph where needed. |
 | **1.0.0-rc.1** [major prerelease] | Rehearse the provider-first publish graph and rerun native, applicable safety, benchmark and Atlas consumer exits against exact candidate artifacts on a clean checkout. Increment RC on a code or contract change. | Unskipped required gates, independent review and all applicable Atlas evidence are attached to the candidate. Review any version-only tree delta required for stable packaging. |
@@ -99,7 +99,7 @@ route before its first candidate bump in 0.11.2 and repeat the check in 0.12.2.
   **Next step:** one slice per PR, at most 400 changed lines; move main's files, never copy #190's older bodies.
   Unported: build-util tests split
   with `emit_nightly_tls_cfg()` -> `nightly_tls_directives() -> Vec<&'static str>` and its three `build.rs` callers (public
-  break of published `mnemosyne-build-util` 0.2.1: [major] ADR first). Root `checklist.md` is retired with its open entries folded into `MN-SCRATCH-RELEASE-2026-09-03`, `MN-436-CLOSEOUT`, and existing `MNEM-TAGGED-POOL-PACK-1`.
+  break of published `mnemosyne-build-util` 0.2.1: [major] ADR first). Root `checklist.md` is retired with its open entries folded into `MN-SCRATCH-RELEASE-2026-09-03`, `MN-436-CLOSEOUT` (closed), and existing `MNEM-TAGGED-POOL-PACK-1`.
   Obsolete, reject with this reason: #190's rustfmt-only hunks, already on main or in files main removed or rewrote (`tls/os_helpers.rs`, `tls/native.rs`).
   basis: origin/main d9ddf96d.
 
@@ -150,23 +150,12 @@ route before its first candidate bump in 0.11.2 and repeat the check in 0.12.2.
   **Next step:** fold both stress tests into in-crate leaves (they use only `GlobalHugePool` and `GlobalSegmentPool`) so the builder in `tests_huge_pool.rs` serves them; a `tests/common` module would keep two builders. `loom_tagged_stack.rs` stays; update the `gap_audit.md:7` link.
   basis: origin/main 9dc65dd0263f00bc8fb7ee7dcfde2d06e51feb78.
 
-<a id="MN-CI-WASM-CHECK"></a>
-### MN-CI-WASM-CHECK — compile the wasm32 backend in CI — todo
-  priority: verification; milestone: M-core-allocation; needs: none; scope: `.github/workflows/ci.yml`, `docs/adr/0011-wasm-memory-backend.md`, and the crate the check names if it fails at the basis.
-  **Outcome:** a CI job compiles `mnemosyne-backend` and `mnemosyne-local` for `wasm32-unknown-unknown`, so the wasm32 backend (`crates/mnemosyne-backend/src/backends/mod.rs:19-22`) and the environment-reader gate (`crates/mnemosyne-local/src/options.rs:3`) cannot regress unseen.
-  At the basis `git grep -n wasm32 -- .github` prints nothing: no job builds any crate for that target. ADR 0011 (`:51`) records one `cargo check --target wasm32-unknown-unknown --offline`; its `Board item:` line (`:7`) links the removed block `backlog.md#mn-wasm-2026-09-06`.
-  **Acceptance:** `cargo check --locked --target wasm32-unknown-unknown -p mnemosyne-backend -p mnemosyne-local` exits 0, and the same command on a tree without `backends/mod.rs:19-22` exits nonzero (`mapping.rs:19`, compiled unconditionally by `lib.rs:36`, imports `DefaultBackend` from `lib.rs:43`; both runs recorded in the closing PR);
-  a `ci.yml` job runs it after `rustup target add wasm32-unknown-unknown` and is a `needs` entry of `aggregate` (`git grep -n "wasm32-unknown-unknown" -- .github/workflows/ci.yml` prints the install and the check; `ci.yml:650` lists the job);
-  `git grep -n "backlog.md#mn-wasm" -- docs` prints nothing (`docs/adr/0011-wasm-memory-backend.md:7` at the basis) and ADR 0011's Verification section names the job.
-  **Next step:** add the job gated on `code=true`; `cargo check` proves compilation, not link-safety (no host `getenv` import), which needs a linked artifact and is outside this item.
-  basis: origin/main 9dc65dd0263f00bc8fb7ee7dcfde2d06e51feb78.
-
 <a id="MN-MODULE-ROOT-BODIES"></a>
 ### MN-MODULE-ROOT-BODIES — move the bodies of three module roots into leaf modules — todo
   priority: tightening; milestone: M-core-allocation; needs: none; scope: `crates/mnemosyne-arena/src/segment/pool.rs`, `crates/mnemosyne-backend/src/backends/cuda.rs`, `crates/mnemosyne-core/src/types/page.rs` and the leaves beside them.
   **Outcome:** each of the three module roots is a manifest (module tree, curated re-exports, docs), not an implementation. Each held its body as `mod.rs` before the flat-module rename and was counted as implementation-bearing; it is still a module root with a child directory, but the scan keys on `mod.rs` and no longer counts it (`gap_audit.md`, implementation-bearing row).
   **Acceptance:** `manifest_body_lines` of `scripts/atlas-conformance.py` (Atlas) returns at most 20 for each file (53, 63 and 104 now), run from the Atlas root, where this checkout is `repos/mnemosyne`:
-  `python -I -c "import sys;sys.path.insert(0,'scripts');import importlib.util as u;s=u.spec_from_file_location('c','scripts/atlas-conformance.py');m=u.module_from_spec(s);sys.modules['c']=m;s.loader.exec_module(m);[print(f,m.manifest_body_lines(open(f,encoding='utf-8').read())) for f in sys.argv[1:]]" repos/mnemosyne/crates/mnemosyne-arena/src/segment/pool.rs repos/mnemosyne/crates/mnemosyne-backend/src/backends/cuda.rs repos/mnemosyne/crates/mnemosyne-core/src/types/page.rs`;
+  `python -I -c "import sys;sys.path.insert(0,'scripts');import importlib.util as u;s=u.spec_from_file_location('c','scripts/atlas-conformance.py');m=u.module_from_spec(s);sys.modules['c']=m;s.loader.exec_module(m);[print(f,m.manifest_body_lines(open(f,encoding='utf-8').read())) for f in sys.argv[1:]]" repos/mnemosyne/crates/mnemosyne-arena/src/segment/pool.rs repos/mnemosyne/crates/mnemosyne-backend/src/backends/cuda.rs repos/mnemosyne-core/src/types/page.rs`;
   `git grep -nE 'include!|#\[path|^[a-z_]+!(\(|\[|\{)' -- <the three paths relative to this repository>` prints nothing (seven `impl_has_segment_pool!` lines of `pool.rs` today), so a body cannot hide behind `include!`, a `#[path]` module or a line-leading, lowercase-and-underscore macro call; the pattern misses path-qualified (`crate::m!(`), indented and digit-named calls and a call with a space before its delimiter (`name! {`), and prints nothing when a path is missing, so run it at a checkout of the judged revision and confirm the three files exist;
   `cargo nextest list -p mnemosyne-memory-core -p mnemosyne-arena -p mnemosyne-backend` names the same tests before and after; no `pub` item changes path (`cargo semver-checks` clean).
   **Next step:** one leaf per operation family: `pool.rs` the `BackendPools` type and the `HasSegmentPool` impls, `cuda.rs` the `CudaAllocOps` trait and the `impl_device_tier_backend` and `impl_cuda_memory_backend` macros, `page.rs` the `Page` constructors and `impl` blocks beside `init`, `occupancy` and `reclaim`; one PR each, at most 400 changed lines.
@@ -179,12 +168,6 @@ route before its first candidate bump in 0.11.2 and repeat the check in 0.12.2.
   - Measure Apollo's long-lived worker scratch retention and confirm the second pass remains allocation-free.
   - Select the consumer-controlled reclamation trigger without adding work to the `with_scratch` steady-state path.
   - Verify release behavior with a paired retention/allocation probe.
-
-<a id="MN-436-CLOSEOUT"></a>
-### MN-436-CLOSEOUT — collect hosted full-suite Miri result for MN-436 — todo
-  priority: correctness; milestone: M-core-allocation; status: todo; needs: none; scope: `.github/workflows/ci.yml`.
-  Folded from retired `checklist.md` (owner: codex; the provenance-recovery and raw-projection steps are already complete).
-  - Collect the hosted full-suite Miri result, then close the lease and board item with the merged source commit.
 
 ## Blocked
 
