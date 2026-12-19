@@ -135,21 +135,6 @@ route before its first candidate bump in 0.11.2 and repeat the check in 0.12.2.
   **Next step:** choose `k` and `α`, then run the mutant over that many `-Zmiri-seed` values.
   basis: origin/main 7f2d1b55130119790953a773b59a854b4f18c936.
 
-<a id="MN-HUGE-POOL-TEST-SEGMENT"></a>
-### MN-HUGE-POOL-TEST-SEGMENT — build the test `Segment` once, with no integer-to-pointer cast — todo
-  priority: verification; milestone: M-core-allocation; needs: none; scope: `crates/mnemosyne-arena/tests/huge_pool_concurrency.rs`,
-  `crates/mnemosyne-arena/tests/segment_pool_concurrency.rs`, `crates/mnemosyne-arena/src/segment/tests_huge_pool.rs`, `gap_audit.md`.
-  **Outcome:** one function boxes a zeroed `Segment` and calls `Segment::initialize` for these tests; three do at the basis: `tests_huge_pool.rs:53-66`
-  (`core::ptr::without_provenance_mut(raw)`, `:58`), `huge_pool_concurrency.rs:24-37` and `segment_pool_concurrency.rs:19-29`, both with `raw as *mut u8` (`:30`, `:27`);
-  the first also widens `block_size as usize` (`:84`). Its module doc says "The repo has no `loom` harness" (`huge_pool_concurrency.rs:10`), false since `tests/loom_tagged_stack.rs` and the CI `loom` job (`ci.yml:227`).
-  **Acceptance** (P = `crates/mnemosyne-arena/tests crates/mnemosyne-arena/src/segment/tests_huge_pool.rs`): `git grep -cE "Segment::initialize[[:space:]]*\(" -- $P` prints one line, count 1 (three files at the basis);
-  `git grep -nE " as " -- $P | grep -vE ":[0-9]+:[[:space:]]*//"` prints nothing (3 lines: the two `raw as *mut u8` and `block_size as usize`); `git grep -nE "no .loom. harness" -- crates` prints nothing (1 line);
-  `git diff -U0 origin/main...HEAD -- crates | grep -E "^\+[[:space:]]*pub"` prints nothing; `cargo nextest list -p mnemosyne-arena` names both `*_concurrent_push_pop_conserves_every_segment` tests before and after.
-  `git grep -l "Segment::initialize" -- crates/mnemosyne-arena` lists only `src/arena.rs`, `src/arena/tests.rs`, `src/segment/alloc/allocate.rs`, `src/segment/pool/tagged_stack/tests.rs`, `src/segment/tests.rs` and `src/segment/tests_huge_pool.rs` (8 files at the basis; no new builder file);
-  `git diff -U0 origin/main...HEAD -- crates/mnemosyne-arena | grep -E "^\+[^+]" | grep -vE "^\+[[:space:]]*//" | grep -E " as "` prints nothing.
-  **Next step:** fold both stress tests into in-crate leaves (they use only `GlobalHugePool` and `GlobalSegmentPool`) so the builder in `tests_huge_pool.rs` serves them; a `tests/common` module would keep two builders. `loom_tagged_stack.rs` stays; update the `gap_audit.md:7` link.
-  basis: origin/main 9dc65dd0263f00bc8fb7ee7dcfde2d06e51feb78.
-
 <a id="MN-MODULE-ROOT-BODIES"></a>
 ### MN-MODULE-ROOT-BODIES — move the bodies of three module roots into leaf modules — todo
   priority: tightening; milestone: M-core-allocation; needs: none; scope: `crates/mnemosyne-arena/src/segment/pool.rs`, `crates/mnemosyne-backend/src/backends/cuda.rs`, `crates/mnemosyne-core/src/types/page.rs` and the leaves beside them.

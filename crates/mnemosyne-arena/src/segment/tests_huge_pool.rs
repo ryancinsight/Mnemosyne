@@ -9,6 +9,8 @@ use mnemosyne_core::types::Segment;
 use std::boxed::Box;
 use themis::NumaNodeId;
 
+mod concurrency;
+
 #[test]
 fn test_huge_pool_log2_bucketing() {
     use super::pool::huge_pool::huge_bucket_index;
