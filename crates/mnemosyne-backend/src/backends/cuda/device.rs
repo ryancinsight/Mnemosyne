@@ -3,8 +3,12 @@ use core::sync::atomic::Ordering;
 
 use mnemosyne_core::MemoryBackend;
 
-use super::registry::CUDA_DEVICE_ALLOCATIONS;
-use super::{CudaAllocOps, CudaAllocationRegistry, loader, managed_raw_alloc, managed_raw_free};
+use super::loader;
+use super::ops::{
+    CudaAllocOps, impl_cuda_memory_backend, impl_device_tier_backend, managed_raw_alloc,
+    managed_raw_free,
+};
+use super::registry::{CUDA_DEVICE_ALLOCATIONS, CudaAllocationRegistry};
 
 /// A memory backend allocating CUDA device memory.
 ///

@@ -1,8 +1,9 @@
 use core::ffi::c_void;
 use core::sync::atomic::Ordering;
 
-use super::registry::CUDA_HOST_PINNED_ALLOCATIONS;
-use super::{CudaAllocOps, CudaAllocationRegistry, loader};
+use super::loader;
+use super::ops::{CudaAllocOps, impl_cuda_memory_backend};
+use super::registry::{CUDA_HOST_PINNED_ALLOCATIONS, CudaAllocationRegistry};
 
 /// A memory backend allocating CUDA page-locked (pinned) host memory.
 ///
