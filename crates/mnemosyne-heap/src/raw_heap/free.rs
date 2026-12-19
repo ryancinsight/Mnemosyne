@@ -25,9 +25,9 @@ impl<P: AllocPolicy, B: HasSegmentPool + LocalAllocatorSelector<B>> RawHeap<P, B
         }
 
         // SAFETY: `ptr` was returned by this allocator, so it points into a
-        // live segment mapping; `locate_segment` derives the header pointer by
-        // `map_addr`, keeping the mapping's provenance rather than synthesizing
-        // it from an integer (MN-456), and returns the mask-bounded page index.
+        // live, registered segment mapping; `locate_segment` rebuilds the header
+        // pointer from the registry's copy of the mapping pointer, never from
+        // `ptr`'s provenance (ADR 0012), and returns the mask-bounded page index.
         let (segment, page_index) = unsafe { mnemosyne_core::types::locate_segment(ptr) };
         // SAFETY: `segment` is that live header and `page_index` is bounded by
         // the `(PAGES_PER_SEGMENT - 1)` mask, so it indexes the `pages` array.
@@ -39,10 +39,10 @@ impl<P: AllocPolicy, B: HasSegmentPool + LocalAllocatorSelector<B>> RawHeap<P, B
         let page = unsafe { mnemosyne_core::types::locate_page(segment, page_index) };
 
         if mnemosyne_prof::has_free_work(ptr.addr()) {
-            // SAFETY: `ptr`, `page`, and `page_index` are the live triple just
-            // derived from a valid allocation; `record_free_profile` only reads
-            // metadata inside the originating segment/mapping.
-            unsafe { record_free_profile(ptr, page, page_index) };
+            // SAFETY: `ptr`, `segment`, `page`, and `page_index` are the live
+            // values just derived from a valid allocation; `record_free_profile`
+            // only reads metadata inside the originating segment/mapping.
+            unsafe { record_free_profile(ptr, segment, page, page_index) };
         }
 
         // SAFETY: `page` is the live page projection recovered above; its
@@ -94,9 +94,12 @@ impl<P: AllocPolicy, B: HasSegmentPool + LocalAllocatorSelector<B>> RawHeap<P, B
             // invariant), so `new_unchecked` is sound and the page-local
             // atomic free list takes ownership of it.
             unsafe {
-                (*page)
-                    .thread_free
-                    .push_dynamic(NonNull::new_unchecked(block), encrypted);
+                (*page).thread_free.push_located(
+                    NonNull::new_unchecked(block),
+                    segment,
+                    page_index,
+                    encrypted,
+                );
             }
             return;
         }
@@ -151,33 +154,30 @@ impl<P: AllocPolicy, B: HasSegmentPool + LocalAllocatorSelector<B>> RawHeap<P, B
 
 /// # Safety
 ///
-/// # Safety
-///
-/// `ptr` must be a live block of this allocator and `page`/`page_index`
-/// the segment page recovered from it, as in `free_owned_unchecked`.
+/// `ptr` must be a live block of this allocator and `segment`/`page`/`page_index`
+/// the segment metadata recovered from it, as in `free_owned_unchecked`.
 #[inline(always)]
 unsafe fn allocation_size(
     ptr: *mut u8,
+    segment: *mut Segment,
     page: *const mnemosyne_core::types::Page,
     page_index: usize,
 ) -> mnemosyne_core::FreedExtent {
-    // SAFETY: the caller passes the live page projection matching `ptr`; the
-    // raw form keeps this read off a whole-`Page` reference so it composes
-    // with the segment-rooted writes on the free path.
-    if page_index == 0 || unsafe { (*page).block_size }.is_zero() {
-        // SAFETY: large/huge classification — the owning `*mut Segment` lives
-        // in the slot directly preceding the user payload (written at alloc
-        // time), so this read recovers the live segment pointer.
-        let segment = unsafe { *((ptr as *mut *mut Segment).sub(1)) };
-        // SAFETY: `ptr`/`segment` are the live block and its owning segment;
-        // `huge_or_large_size` reads only metadata inside that mapping.
-        mnemosyne_core::FreedExtent::Mapping(mnemosyne_core::HugeMappingBytes::new(unsafe {
-            huge_or_large_size(ptr, segment)
-        }))
-    } else {
-        // SAFETY: as above — `page` is the live projection for `ptr`.
-        mnemosyne_core::FreedExtent::Block(unsafe { (*page).block_size })
+    // Check `page_index > 0` before reading `(*page).block_size` so a
+    // segment-aligned huge payload is never read as page metadata.
+    if page_index > 0 {
+        // SAFETY: `page_index > 0`, so `page` is initialized metadata for `ptr`.
+        let block_size = unsafe { (*page).block_size };
+        if !block_size.is_zero() {
+            return mnemosyne_core::FreedExtent::Block(block_size);
+        }
     }
+    // SAFETY: `segment` carries the full mapping donor provenance for `ptr`.
+    let owner = unsafe { mnemosyne_core::types::huge_back_pointer_with_donor(segment.cast(), ptr) };
+    // SAFETY: `ptr`/`owner` are the live block and its owning segment.
+    mnemosyne_core::FreedExtent::Mapping(mnemosyne_core::HugeMappingBytes::new(unsafe {
+        huge_or_large_size(ptr, owner)
+    }))
 }
 
 /// # Safety
@@ -194,17 +194,18 @@ unsafe fn huge_or_large_size(ptr: *mut u8, segment: *mut Segment) -> usize {
 
 /// # Safety
 ///
-/// `ptr`, `page`, and `page_index` must be the live triple recovered for a
-/// valid allocation in `free_owned_unchecked`.
+/// `ptr`, `segment`, `page`, and `page_index` must be the live values recovered
+/// for a valid allocation in `free_owned_unchecked`.
 #[cold]
 #[inline(never)]
 unsafe fn record_free_profile(
     ptr: *mut u8,
+    segment: *mut Segment,
     page: *const mnemosyne_core::types::Page,
     page_index: usize,
 ) {
     // SAFETY: forwarded from `free_owned_unchecked`; `allocation_size` only
     // reads metadata inside the live segment/mapping.
-    let freed = unsafe { allocation_size(ptr, page, page_index) };
+    let freed = unsafe { allocation_size(ptr, segment, page, page_index) };
     mnemosyne_prof::on_free(ptr, freed);
 }
