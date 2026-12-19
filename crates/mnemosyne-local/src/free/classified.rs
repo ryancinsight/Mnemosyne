@@ -66,14 +66,22 @@ pub(super) unsafe fn thread_free_classified<
     );
 
     // Record per-size-class dealloc telemetry before poison overwrites the block.
-    // `size_to_class_nonzero` is a single table lookup (O(1)); Relaxed atomics
-    // mean no memory-fence overhead on the hot path.
+    // `Page::size_class` is cached once at page initialization, avoiding a
+    // hot-path `size_to_class_nonzero` lookup.
     {
-        use mnemosyne_core::size_class::size_to_class_nonzero;
-        let block_size = unsafe { (*page_ptr).block_size.as_usize() };
-        if let Some(class) = size_to_class_nonzero(block_size) {
-            crate::bin_stats::record_dealloc(class);
-        }
+        // SAFETY: `page_ptr` is a live small page (`LAYOUT_PROVES_SMALL` or
+        // `page_index > 0 && !block_size.is_zero()`); `setup_and_activate_page_dynamic`
+        // writes `block_size` and `size_class` once per activation before
+        // publishing the page, and neither changes while blocks are live.
+        let class = unsafe { (*page_ptr).size_class }.index();
+        debug_assert_eq!(
+            Some(class),
+            mnemosyne_core::size_class::size_to_class_nonzero(unsafe {
+                (*page_ptr).block_size.as_usize()
+            }),
+            "small page size_class must match block_size"
+        );
+        crate::bin_stats::record_dealloc(class);
     }
 
     // SAFETY: `ptr` is the block being freed — `block_size` bytes this free owns
@@ -125,10 +133,6 @@ pub(super) unsafe fn thread_free_classified<
         // thread's own live slot and no concurrent accessors exist.
         let is_allocating =
             unsafe { crate::tls_slot::LocalAllocatorSlot::<B>::is_allocating(owner_allocator) };
-        let page_free = unsafe { (*page_ptr).free };
-        // SAFETY: `segment`/`page_index` locate this page's parent header and its
-        // key slot, satisfying `cookie_for`'s contract.
-        let cookie = unsafe { Segment::cookie_for_dynamic(segment, encrypted, page_index) };
 
         if unsafe { (*page_ptr).list_state } != 2 {
             // Page is active
@@ -141,18 +145,28 @@ pub(super) unsafe fn thread_free_classified<
             // SAFETY: `is_owner` was confirmed above, so `segment` is this
             // thread's live, owned header.
             if page_alloc_count > 1 || unsafe { Segment::is_current(segment) } {
+                // SAFETY: `segment`/`page_index` locate this live, initialized,
+                // published parent header and its in-range key slot, satisfying
+                // both `cookie_for_dynamic` and `free_list_mode_matches`.
+                let cookie = if encrypted {
+                    unsafe { Segment::cookie_for_dynamic(segment, true, page_index) }
+                } else {
+                    debug_assert!(unsafe { Segment::free_list_mode_matches(segment, false) });
+                    0
+                };
                 // Free in-place (either remains active, or is current segment).
                 // SAFETY: `block` is non-null by the alloc_count / page.free
-                // corruption guards above, and `page_alloc_count == page.free`'s
-                // owning count; the shared commit stays inside this owned page.
+                // corruption guards above, `cookie` is `page`'s encryption
+                // cookie (`0` when `!encrypted`), and `page_alloc_count` is its
+                // live count (`>= 1`); the shared commit stays inside this
+                // owned page.
                 unsafe {
                     commit_in_place_free(
                         block,
                         page_ptr,
-                        page_free,
                         cookie,
                         encrypted,
-                        page_alloc_count as usize,
+                        page_alloc_count,
                         randomized,
                     )
                 };
