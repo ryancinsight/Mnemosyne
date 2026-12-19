@@ -1,0 +1,95 @@
+//! Frees through pointers whose provenance the caller narrowed to the
+//! allocation.
+//!
+//! A program reaches its allocations through references and `Box`es, which
+//! retag the pointer to the allocation's bytes alone; `Box<[T]>::into_vec`
+//! hands exactly such a pointer to `dealloc`. The allocator's metadata lies
+//! outside those bytes, so the free path reaches it through the registered
+//! mapping, never the caller's provenance (ADR 0012). This case fails both
+//! Stacked Borrows and Tree Borrows on a tree that reads page metadata through
+//! the caller's pointer.
+
+use super::*;
+
+/// Narrows `ptr` to its first `len` bytes, as `&mut [u8]` or `Box<[u8]>`
+/// does: the result's provenance covers those bytes and nothing else.
+///
+/// # Safety
+///
+/// `ptr` must be a live allocation of at least `len` bytes that the caller
+/// owns exclusively.
+unsafe fn narrowed(ptr: *mut u8, len: usize) -> *mut u8 {
+    // SAFETY: forwarded from this function's contract; `MaybeUninit<u8>`
+    // imposes no initialization requirement on the newly allocated bytes.
+    unsafe { core::slice::from_raw_parts_mut(ptr.cast::<core::mem::MaybeUninit<u8>>(), len) }
+        .as_mut_ptr()
+        .cast::<u8>()
+}
+
+/// Fills `len` bytes at `ptr` with `byte`.
+///
+/// # Safety
+///
+/// `ptr` must be valid for writes of `len` bytes.
+unsafe fn fill(ptr: *mut u8, len: usize, byte: u8) {
+    // SAFETY: forwarded from this function's contract.
+    unsafe { core::ptr::write_bytes(ptr, byte, len) };
+}
+
+/// Returns whether all `len` bytes at `ptr` equal `byte`.
+///
+/// # Safety
+///
+/// `ptr` must be valid for reads of `len` bytes.
+unsafe fn holds(ptr: *const u8, len: usize, byte: u8) -> bool {
+    // SAFETY: forwarded from this function's contract.
+    unsafe { core::slice::from_raw_parts(ptr, len) }
+        .iter()
+        .all(|&value| value == byte)
+}
+
+const SMALL_SIZE: usize = 32;
+const SMALL_BLOCKS: usize = 48;
+
+#[test]
+fn small_blocks_freed_through_narrowed_pointers_are_reused_without_aliasing() {
+    let mut first = [core::ptr::null_mut::<u8>(); SMALL_BLOCKS];
+    for (slot, byte) in first.iter_mut().zip(0u8..) {
+        // SAFETY: non-zero size, power-of-two alignment.
+        let ptr = unsafe { thread_alloc::<StandardPolicy, MemoryBackendWrapper>(SMALL_SIZE, 8) };
+        assert!(!ptr.is_null(), "small allocation {byte} failed");
+        // SAFETY: `ptr` is a fresh, exclusively owned `SMALL_SIZE`-byte block.
+        let ptr = unsafe { narrowed(ptr, SMALL_SIZE) };
+        // SAFETY: as above.
+        unsafe { fill(ptr, SMALL_SIZE, byte) };
+        *slot = ptr;
+    }
+    for ptr in first {
+        // SAFETY: each pointer is a live block of this allocator, freed once.
+        unsafe { thread_free::<StandardPolicy, MemoryBackendWrapper>(ptr) };
+    }
+
+    // The blocks just freed are handed out again. Each is filled with its own
+    // byte while all are live, so a free list corrupted by the narrowed frees
+    // shows up as two allocations sharing bytes.
+    let mut second = [core::ptr::null_mut::<u8>(); SMALL_BLOCKS];
+    for (slot, byte) in second.iter_mut().zip(0u8..) {
+        // SAFETY: non-zero size, power-of-two alignment.
+        let ptr = unsafe { thread_alloc::<StandardPolicy, MemoryBackendWrapper>(SMALL_SIZE, 8) };
+        assert!(!ptr.is_null(), "small reallocation {byte} failed");
+        // SAFETY: `ptr` is a fresh, exclusively owned `SMALL_SIZE`-byte block.
+        unsafe { fill(ptr, SMALL_SIZE, byte) };
+        *slot = ptr;
+    }
+    for (&ptr, byte) in second.iter().zip(0u8..) {
+        // SAFETY: every block is live and `SMALL_SIZE` bytes long.
+        assert!(
+            unsafe { holds(ptr, SMALL_SIZE, byte) },
+            "block {byte} at {ptr:?} was overwritten by another live allocation"
+        );
+    }
+    for ptr in second {
+        // SAFETY: each pointer is a live block of this allocator, freed once.
+        unsafe { thread_free::<StandardPolicy, MemoryBackendWrapper>(ptr) };
+    }
+}

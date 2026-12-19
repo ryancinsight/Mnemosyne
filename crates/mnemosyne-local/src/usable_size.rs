@@ -1,7 +1,7 @@
 use crate::{LocalAllocatorSelector, ThreadAllocator, ThreadAllocatorStats};
 use mnemosyne_arena::HasSegmentPool;
 use mnemosyne_core::policy::AllocPolicy;
-use mnemosyne_core::types::{Segment, locate_segment};
+use mnemosyne_core::types::locate_segment;
 
 /// Returns the actual usable byte count of the allocation at `ptr`.
 ///
@@ -83,12 +83,11 @@ pub unsafe fn usable_size(ptr: *mut u8) -> usize {
         }
     }
 
-    // Large/huge allocation: recover the size from the metadata-slot segment.
+    // Large/huge allocation: recover the size using `segment`'s mapping donor
+    // to avoid a second registry lookup.
     // SAFETY: `page.block_size == 0` (or `page_index == 0`) identifies a
-    // large/huge allocation, which stores its segment pointer in the metadata
-    // slot immediately preceding the user pointer — exactly
-    // `huge_allocation_size`'s precondition.
-    unsafe { huge_allocation_size(ptr) }
+    // live large/huge allocation, and `segment` carries its full mapping provenance.
+    unsafe { huge_allocation_size_with_donor(segment.cast(), ptr) }
 }
 
 /// Returns the usable byte size of a large/huge allocation from its metadata
@@ -103,17 +102,30 @@ pub unsafe fn usable_size(ptr: *mut u8) -> usize {
 ///
 /// # Safety
 ///
-/// `ptr` must be a non-null user pointer from a Mnemosyne *large/huge*
-/// allocation, so the pointer slot immediately preceding it holds a valid
-/// segment header (`(ptr as *mut *mut Segment).sub(1)`).
+/// `ptr` must be a non-null user pointer from a live Mnemosyne *large/huge*
+/// allocation inside a registered mapping.
 #[inline]
 pub(crate) unsafe fn huge_allocation_size(ptr: *mut u8) -> usize {
-    // SAFETY: per the contract, the slot one pointer before `ptr` holds the
-    // originating segment header written at `allocate_large_or_huge` time.
-    let segment = unsafe { *((ptr as *mut *mut Segment).sub(1)) };
+    // SAFETY: per the contract, `ptr` is a live large/huge allocation inside a
+    // registered mapping whose metadata slot precedes `ptr`.
+    let segment = unsafe { mnemosyne_core::types::huge_back_pointer(ptr) };
     // SAFETY: the segment's raw mapping length is authoritative for large/huge
     // allocations because it includes any prefix or alignment slack in addition
     // to the requested payload size.
+    unsafe { (*segment).huge_mapping_suffix_from(ptr) }
+}
+
+/// Same as [`huge_allocation_size`], reusing an already-resolved mapping `donor`.
+///
+/// # Safety
+///
+/// `donor` must carry full mapping provenance covering the metadata slot
+/// immediately before `ptr`, and `ptr` must satisfy [`huge_allocation_size`].
+#[inline]
+pub(crate) unsafe fn huge_allocation_size_with_donor(donor: *mut u8, ptr: *mut u8) -> usize {
+    // SAFETY: forwarded from caller.
+    let segment = unsafe { mnemosyne_core::types::huge_back_pointer_with_donor(donor, ptr) };
+    // SAFETY: see `huge_allocation_size`.
     unsafe { (*segment).huge_mapping_suffix_from(ptr) }
 }
 
