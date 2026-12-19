@@ -79,6 +79,26 @@ fn page_struct_size_stays_within_one_cache_line() {
         "Page exceeds one 64-byte cache line ({} bytes)",
         core::mem::size_of::<Page>()
     );
+    #[cfg(not(mnemosyne_loom))]
+    {
+        assert_eq!(core::mem::size_of::<Page>(), 64);
+        assert_eq!(core::mem::align_of::<Page>(), 64);
+    }
+}
+
+#[cfg(not(mnemosyne_loom))]
+#[test]
+fn segment_cache_line_layout_isolates_remote_owner_keys_and_pages() {
+    use core::mem::{align_of, offset_of, size_of};
+
+    assert_eq!(align_of::<Segment>(), 128);
+    assert!(size_of::<Segment>() <= crate::constants::ALLOC_PAGE_BYTES);
+    assert_eq!(offset_of!(Segment, ownership) / 64, 0);
+    assert_eq!(offset_of!(Segment, free_list_encrypted) / 64, 0);
+    assert_eq!(offset_of!(Segment, next_owned_segment), 128);
+    assert_eq!(offset_of!(Segment, page_occupied_mask) / 128, 1);
+    assert_eq!(offset_of!(Segment, keys), 256);
+    assert_eq!(offset_of!(Segment, pages) % 64, 0);
 }
 
 #[test]

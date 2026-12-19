@@ -14,6 +14,9 @@
     implementations, `src/compat.rs`, `tests/compat.rs`, and the obsolete
     `backend-compat.yml` workflow (`mnemosyne-backend 0.6.3` is the final
     `0.6.x` release retaining the core `0.3` compat shim).
+  - **Cache-line / sector-isolated layout (M2c)**: `Page` is now
+    `#[repr(C, align(64))]` and `Segment` is `#[repr(C, align(128))]` with
+    `SectorPad` isolating metadata regions (changes `#[repr(C)]` layout/ABI).
 
 ### Changed
 

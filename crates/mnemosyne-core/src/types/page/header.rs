@@ -21,11 +21,13 @@ const PARITY_MULTIPLIER: usize = 0x7F4A_7C15;
 
 /// Metadata representing a page of memory.
 ///
-/// Each page manages blocks of a single size class. The field layout keeps
-/// the eight-byte pointer/atomic fields contiguous so the struct stays within
-/// a single 64-byte cache line on 64-bit targets, and the back-pointer to the
-/// parent segment is omitted because every caller recovers it by rounding the
-/// page address down to `SEGMENT_ALIGN`.
+/// Each page manages blocks of a single size class. Outside Loom, `Page` is
+/// `#[repr(C, align(64))]` with pointer/atomic fields packed first, keeping
+/// the struct to exactly one 64-byte cache line and eliminating cross-page
+/// false sharing in `Segment::pages`. The back-pointer to the parent segment
+/// is omitted because every caller recovers it by rounding the page address
+/// down to `SEGMENT_ALIGN`.
+#[cfg_attr(not(mnemosyne_loom), repr(C, align(64)))]
 pub struct Page {
     /// Thread-local free list of blocks.
     pub free: Option<NonNull<Block>>,
@@ -41,6 +43,10 @@ pub struct Page {
     pub secondary_free: Option<NonNull<Block>>,
     /// Lock-free list of blocks freed by other threads.
     pub thread_free: AtomicFreeList,
+    /// Pointer to the next page in the thread-local size class list.
+    pub next_page: Option<NonNull<Page>>,
+    /// Pointer to the previous page in the thread-local size class list.
+    pub prev_page: Option<NonNull<Page>>,
     /// Size of the blocks allocated in this page.
     ///
     /// A small-page stride. A huge mapping length is
@@ -51,10 +57,6 @@ pub struct Page {
     pub alloc_count: u32,
     /// Number of blocks initialized so far (for lazy/bump-allocated fresh pages).
     pub initialized_blocks: u32,
-    /// Pointer to the next page in the thread-local size class list.
-    pub next_page: Option<NonNull<Page>>,
-    /// Pointer to the previous page in the thread-local size class list.
-    pub prev_page: Option<NonNull<Page>>,
     /// The size class of this page.
     pub size_class: SizeClass,
     /// Current list state of this page (0=None, 1=Active, 2=Full, 3=Empty).
@@ -62,6 +64,13 @@ pub struct Page {
     /// Index of this page in its parent segment.
     pub page_index: u8,
 }
+
+#[cfg(not(mnemosyne_loom))]
+const _: () = {
+    use core::mem::{align_of, size_of};
+    assert!(size_of::<Page>() == 64);
+    assert!(align_of::<Page>() == 64);
+};
 
 // SAFETY: `Page` is a metadata header embedded in its parent `Segment`. Its
 // `NonNull` fields (`free`, `next_page`, `prev_page`) and counters are mutated

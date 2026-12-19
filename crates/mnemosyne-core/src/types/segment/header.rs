@@ -12,10 +12,23 @@ use themis::NumaNodeId;
 // desktop targets without an overflowing literal.
 const PAGE_KEY_MASK: usize = usize::MAX / 3;
 
+/// Zero-sized marker that advances the next `#[repr(C)]` field to a fresh
+/// 128-byte destructive-interference sector outside Loom builds (isolating
+/// adjacent lines on 128B-line ARM64/POWER targets and Intel adjacent-line
+/// prefetchers).
+#[cfg_attr(not(mnemosyne_loom), repr(align(128)))]
+struct SectorPad;
+
 /// Metadata representing a segment of memory.
 ///
 /// A segment is a large, aligned virtual memory allocation (typically 2MB).
+/// Outside Loom, `Segment` is `#[repr(C, align(128))]` with ZST sector
+/// separators isolating remote-read metadata (sector 0), owner-mutated list
+/// pointers and masks (sector 1), immutable per-page encryption keys (offset
+/// 256), and 64-byte-aligned `Page` headers.
+#[cfg_attr(not(mnemosyne_loom), repr(C, align(128)))]
 pub struct Segment {
+    // -- Sector 0: read-mostly / remote-read metadata --
     /// The original raw allocation pointer returned by the OS.
     ///
     /// Used for tracking and deallocation since OS allocators might require
@@ -39,32 +52,25 @@ pub struct Segment {
     /// build a whole `Segment` — the embedded `[Page; PAGES_PER_SEGMENT]` would
     /// create one instrumented atomic per page — but it can build this.
     pub ownership: SegmentOwnership,
-    /// True while this segment is the owner's active page-slicing segment.
+    /// OS mapping length of a large or huge allocation.
     ///
-    /// Deliberately non-atomic, and private so that stays true: this is the one
-    /// header field written after publication that no remote thread reads. The
-    /// cross-thread free path (`thread_free_cold`) pushes into the page's
-    /// `AtomicFreeList` and touches nothing else in the header, and every
-    /// reader of this flag — the occupancy transitions, the local free fast
-    /// path, the defragmentation sweep — runs on the owning thread, most of
-    /// them already holding `&mut ThreadAllocator`.
+    /// Zero on an ordinary segment. This is not [`Page::block_size`]: that
+    /// field is a `u32` small-page stride and cannot hold a mapping above
+    /// 4 GiB.
     ///
-    /// Making it atomic would buy nothing and cost something: it sits on the
-    /// small-free fast path, and an atomic here would advertise a cross-thread
-    /// contract that does not exist, inviting exactly the remote access the
-    /// protocol forbids. What was missing was enforcement rather than
-    /// synchronization, so the field is private and reached only through
-    /// [`Segment::is_current`] / [`Segment::set_current`], whose `# Safety`
-    /// contracts state the owner-only requirement.
+    /// [`Page::block_size`]: crate::types::Page::block_size
+    pub huge_mapping_bytes: HugeMappingBytes,
+    /// Requested payload of a large or huge allocation.
     ///
-    /// The flag must be false whenever a segment crosses back to a global pool,
-    /// or the next thread to claim it would inherit a stale "currently being
-    /// sliced" state and skip occupancy bookkeeping for it. `reclaim_owned_segments`
-    /// upholds this by clearing the allocator's current segment before it walks
-    /// the owned chain and clearing the flag again on every node it orphans;
-    /// the defragmentation sweep upholds it by skipping the current segment
-    /// entirely.
-    pub(super) is_current: bool,
+    /// Zero on an ordinary segment. Distinct from [`Self::huge_mapping_bytes`],
+    /// which includes alignment slack.
+    pub requested_bytes: RequestedBytes,
+    /// NUMA node where this segment was allocated.
+    pub numa_node: NumaNodeId,
+    /// If true, free list pointers in this segment are XOR-encrypted.
+    pub free_list_encrypted: bool,
+    _owner_line_pad: SectorPad,
+    // -- Sector 1: owner-mutated / pool-list metadata --
     /// Pointer to the next segment owned by the same ThreadAllocator.
     pub next_owned_segment: *mut Segment,
     /// Pointer to the previous segment owned by the same ThreadAllocator.
@@ -93,23 +99,6 @@ pub struct Segment {
     /// through the head already synchronizes with the push that linked it. The
     /// atomic here is for the absence of a race, not for ordering.
     pub next_free_segment: crate::loom_shim::AtomicPtr<Segment>,
-    /// If true, free list pointers in this segment are XOR-encrypted.
-    pub free_list_encrypted: bool,
-    /// NUMA node where this segment was allocated.
-    pub numa_node: NumaNodeId,
-    /// OS mapping length of a large or huge allocation.
-    ///
-    /// Zero on an ordinary segment. This is not [`Page::block_size`]: that
-    /// field is a `u32` small-page stride and cannot hold a mapping above
-    /// 4 GiB.
-    ///
-    /// [`Page::block_size`]: crate::types::Page::block_size
-    pub huge_mapping_bytes: HugeMappingBytes,
-    /// Requested payload of a large or huge allocation.
-    ///
-    /// Zero on an ordinary segment. Distinct from [`Self::huge_mapping_bytes`],
-    /// which includes alignment slack.
-    pub requested_bytes: RequestedBytes,
     /// Mask tracking pages with active allocations.
     ///
     /// The current slicing segment may retain bits for pages that have
@@ -119,11 +108,53 @@ pub struct Segment {
     pub page_occupied_mask: u32,
     /// Mask tracking pages currently linked in the allocator's lists (active, full, empty).
     pub page_linked_mask: u32,
+    /// True while this segment is the owner's active page-slicing segment.
+    ///
+    /// Deliberately non-atomic, and private so that stays true: this is the one
+    /// header field written after publication that no remote thread reads. The
+    /// cross-thread free path (`thread_free_cold`) pushes into the page's
+    /// `AtomicFreeList` and touches nothing else in the header, and every
+    /// reader of this flag — the occupancy transitions, the local free fast
+    /// path, the defragmentation sweep — runs on the owning thread, most of
+    /// them already holding `&mut ThreadAllocator`.
+    ///
+    /// Making it atomic would buy nothing and cost something: it sits on the
+    /// small-free fast path, and an atomic here would advertise a cross-thread
+    /// contract that does not exist, inviting exactly the remote access the
+    /// protocol forbids. What was missing was enforcement rather than
+    /// synchronization, so the field is private and reached only through
+    /// [`Segment::is_current`] / [`Segment::set_current`], whose `# Safety`
+    /// contracts state the owner-only requirement.
+    ///
+    /// The flag must be false whenever a segment crosses back to a global pool,
+    /// or the next thread to claim it would inherit a stale "currently being
+    /// sliced" state and skip occupancy bookkeeping for it. `reclaim_owned_segments`
+    /// upholds this by clearing the allocator's current segment before it walks
+    /// the owned chain and clearing the flag again on every node it orphans;
+    /// the defragmentation sweep upholds it by skipping the current segment
+    /// entirely.
+    pub(super) is_current: bool,
+    _keys_line_pad: SectorPad,
+    // -- Sectors 2..: immutable per-page encryption keys and 64B-isolated pages --
     /// Per-page keys for free-list pointer encryption.
     pub keys: [usize; PAGES_PER_SEGMENT],
     /// The pages metadata array. Page 0 is reserved for segment metadata.
     pub pages: [Page; PAGES_PER_SEGMENT],
 }
+
+#[cfg(not(mnemosyne_loom))]
+const _: () = {
+    use core::mem::{align_of, offset_of, size_of};
+    assert!(align_of::<Segment>() == 128);
+    assert!(size_of::<Segment>() <= ALLOC_PAGE_BYTES);
+    assert!(offset_of!(Segment, ownership) / 64 == 0);
+    assert!(offset_of!(Segment, free_list_encrypted) / 64 == 0);
+    assert!(offset_of!(Segment, next_owned_segment) == 128);
+    assert!(offset_of!(Segment, page_occupied_mask) / 128 == 1);
+    assert!(offset_of!(Segment, is_current) / 128 == 1);
+    assert!(offset_of!(Segment, keys) == 256);
+    assert!(offset_of!(Segment, pages) % 64 == 0);
+};
 
 // SAFETY: `Segment` is a metadata header whose raw pointer fields
 // (`raw_alloc_ptr`, `owner_allocator`, the intrusive list links) and interior
@@ -165,16 +196,18 @@ impl Default for Segment {
         Self {
             raw_alloc_ptr: core::ptr::null_mut(),
             ownership: SegmentOwnership::unowned(),
-            is_current: false,
+            huge_mapping_bytes: HugeMappingBytes::ZERO,
+            requested_bytes: RequestedBytes::ZERO,
+            numa_node: NumaNodeId::ZERO,
+            free_list_encrypted: false,
+            _owner_line_pad: SectorPad,
             next_owned_segment: core::ptr::null_mut(),
             prev_owned_segment: core::ptr::null_mut(),
             next_free_segment: crate::loom_shim::AtomicPtr::new(core::ptr::null_mut()),
-            free_list_encrypted: false,
-            numa_node: NumaNodeId::ZERO,
-            huge_mapping_bytes: HugeMappingBytes::ZERO,
-            requested_bytes: RequestedBytes::ZERO,
             page_occupied_mask: 0,
             page_linked_mask: 0,
+            is_current: false,
+            _keys_line_pad: SectorPad,
             keys: [0; PAGES_PER_SEGMENT],
             // `from_fn` rather than an inline const block: under `cfg(mnemosyne_loom)`
             // `Page::new` is not `const` (loom's atomics have no const
