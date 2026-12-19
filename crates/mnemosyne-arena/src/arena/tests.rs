@@ -195,22 +195,42 @@ fn huge_allocation_rejects_request_exceeding_layout_bound() {
 
 #[test]
 fn huge_deallocation_returns_backend_release_status() {
-    let _guard = TEST_LOCK.lock().expect("arena test lock was poisoned");
-    let mut segment = core::mem::MaybeUninit::<Segment>::uninit();
-    let segment_ptr = segment.as_mut_ptr();
+    use mnemosyne_core::constants::SEGMENT_ALIGN;
+    use mnemosyne_core::types::segment::registry;
 
+    let _guard = TEST_LOCK.lock().expect("arena test lock was poisoned");
+    let size = SEGMENT_SIZE * 10;
+    let layout = std::alloc::Layout::from_size_align(size, SEGMENT_ALIGN)
+        .expect("10-segment huge layout is valid");
+    // SAFETY: `size > 0`; `raw` is live for this test and freed below.
+    let raw = unsafe { std::alloc::alloc(layout) };
+    assert!(!raw.is_null(), "huge fixture allocation failed");
+    let segment_ptr = raw.cast::<Segment>();
+
+    // SAFETY: `raw` is a live `SEGMENT_ALIGN`-aligned mapping of `size` bytes
+    // with full provenance over the whole span, unregistered and freed below.
     unsafe {
-        Segment::initialize(segment_ptr, segment_ptr as *mut u8, NumaNodeId::ZERO);
-        (*segment_ptr).huge_mapping_bytes =
-            mnemosyne_core::HugeMappingBytes::new(SEGMENT_SIZE * 10);
+        Segment::initialize(segment_ptr, raw, NumaNodeId::ZERO);
+        (*segment_ptr).huge_mapping_bytes = mnemosyne_core::HugeMappingBytes::new(size);
+        crate::mapping::register_fixture_mapping(raw, size);
     }
 
-    let released = unsafe {
-        deallocate_large_or_huge::<FailingHugeReleaseBackend>(segment_ptr.cast(), segment_ptr)
-    };
+    // SAFETY: `raw` and `segment_ptr` originate from the initialized fixture
+    // mapping above and no other thread frees it concurrently.
+    let released =
+        unsafe { deallocate_large_or_huge::<FailingHugeReleaseBackend>(raw, segment_ptr) };
 
     assert!(!released, "failing huge release backend reported success");
     assert_eq!(FAILING_HUGE_DEALLOC_CALLS.load(Ordering::Relaxed), 1);
+    assert_eq!(registry::mapping_donor(raw.addr()), raw);
+
+    // SAFETY: `raw`/`size` matches `register_fixture_mapping` above, no frees
+    // follow, and `raw` is released immediately afterwards.
+    unsafe {
+        registry::unregister_mapping(raw, size);
+        std::alloc::dealloc(raw, layout);
+    }
+    assert!(registry::mapping_donor(raw.addr()).is_null());
 }
 
 struct DecommitRecordingHugeBackend;
