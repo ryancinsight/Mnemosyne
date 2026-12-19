@@ -1,8 +1,9 @@
 use core::ffi::c_void;
 use core::sync::atomic::Ordering;
 
-use super::registry::CUDA_ALLOCATIONS;
-use super::{CudaAllocOps, CudaAllocationRegistry, loader, managed_raw_alloc, managed_raw_free};
+use super::loader;
+use super::ops::{CudaAllocOps, impl_cuda_memory_backend, managed_raw_alloc, managed_raw_free};
+use super::registry::{CUDA_ALLOCATIONS, CudaAllocationRegistry};
 
 /// A zero-copy memory backend mapping memory blocks directly using CUDA
 /// managed memory.
