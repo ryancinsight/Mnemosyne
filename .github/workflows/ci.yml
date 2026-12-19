@@ -101,7 +101,7 @@ jobs:
     name: Lockfile integrity
     needs: changes
     if: (github.event_name != 'pull_request' || github.event.pull_request.draft == false) && github.event_name != 'schedule' && needs.changes.outputs.manifest == 'true'
-    uses: ryancinsight/atlas/.github/workflows/lockfile-guard.yml@886d85b0e4bea20c8e5ec4b4239e6ba9cdbcf74d
+    uses: ryancinsight/atlas/.github/workflows/lockfile-guard.yml@8a47e50309b770b7e7a89c81fafc1d13039df568
     permissions:
       contents: read
 
