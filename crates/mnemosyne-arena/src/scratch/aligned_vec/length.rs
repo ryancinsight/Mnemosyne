@@ -30,7 +30,7 @@ impl<T: ScratchElement> AlignedVec<T> {
     /// provision that bounds the retained size is enforced by quiescent
     /// [`release`][super::super::pool] trimming, not by narrowing growth
     /// itself: an exact-growth variant was evaluated and rejected
-    /// (MN-SCRATCH-GROWTH-COST-2026-09-04) because it drops the amortized
+    /// because it drops the amortized
     /// doubling policy this method exists to provide.
     #[inline]
     pub fn ensure_len(&mut self, min_len: usize) {
