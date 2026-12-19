@@ -1189,11 +1189,11 @@ fn scratch_pool_preload_sets_capacity() {
     assert!(pool.slot_capacity(1) >= 128);
 }
 
-// ── MN-SCRATCH-GROWTH-COST: bounded path stays amortized; release trims ──────
+// ── Bounded path stays amortized; release trims ─────────────────────────────
 
 /// `with_scratch_bounded` grows geometrically like the unbounded path — an
 /// exact-growth variant (`ensure_len_exact`) was evaluated and rejected
-/// (MN-SCRATCH-GROWTH-COST-2026-09-04) because it drops the amortized
+/// because it drops the amortized
 /// doubling policy `ensure_len` exists to provide. The provision bound is
 /// enforced by `release`, which trims the slot back to exactly the recorded
 /// high-water request regardless of how far growth overshot it.

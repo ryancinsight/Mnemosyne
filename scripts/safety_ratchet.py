@@ -7,7 +7,7 @@ benchmark harness crate are outside the production surface — and reports each
 `unsafe {` whose preceding fourteen lines carry no `// SAFETY:` comment (the
 one sanctioned spelling; `// Safety:` was normalized away). The count only
 decreases: `check` fails when it exceeds `BASELINE`, and a pass that lowers it
-lowers `BASELINE` in the same change (MNEM-UNSAFE-DOC-1).
+lowers `BASELINE` in the same change.
 
     python scripts/safety_ratchet.py          # list the sites
     python scripts/safety_ratchet.py check    # exit 1 above the baseline

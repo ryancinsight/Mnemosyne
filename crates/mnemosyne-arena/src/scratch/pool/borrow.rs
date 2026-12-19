@@ -99,9 +99,8 @@ impl<T: ScratchElement> ScratchPool<T> {
             let vec = unsafe { &mut *self.slots[idx].get() };
             if n > vec.len() {
                 // Both paths use geometric growth so scratch reuse stays
-                // amortized (MN-SCRATCH-GROWTH-COST-2026-09-04: an
-                // exact-growth variant for the bounded path was rejected —
-                // it drops amortized doubling). The bounded path's
+                // amortized (an exact-growth variant for the bounded path was
+                // rejected — it drops amortized doubling). The bounded path's
                 // provision is enforced by quiescent `release`
                 // (`shrink_to(provision)`), not by narrowing growth here.
                 vec.ensure_len(n);

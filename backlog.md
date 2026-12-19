@@ -150,16 +150,6 @@ route before its first candidate bump in 0.11.2 and repeat the check in 0.12.2.
   **Next step:** fold both stress tests into in-crate leaves (they use only `GlobalHugePool` and `GlobalSegmentPool`) so the builder in `tests_huge_pool.rs` serves them; a `tests/common` module would keep two builders. `loom_tagged_stack.rs` stays; update the `gap_audit.md:7` link.
   basis: origin/main 9dc65dd0263f00bc8fb7ee7dcfde2d06e51feb78.
 
-<a id="MN-PROCESS-TAG-CITES"></a>
-### MN-PROCESS-TAG-CITES — drop comments that cite board items whose blocks are gone — todo
-  priority: verification; milestone: M-core-allocation; needs: none; scope: the seven lines named below.
-  **Outcome:** no comment names a deleted board ID, and each keeps its rationale. Sites at the basis: `crates/mnemosyne-arena/src/scratch/aligned_vec/length.rs:33`, `.../scratch/pool/borrow.rs:98` and `.../scratch/tests.rs:1126,1130` (MN-SCRATCH-GROWTH-COST),
-  `.github/workflows/ci.yml:143` and `scripts/safety_ratchet.py:10` (MNEM-UNSAFE-DOC-1), `ci.yml:467` (MN-459).
-  **Acceptance:** `git grep -nE "MN-459|MNEM-UNSAFE-DOC-1|MN-SCRATCH-GROWTH-COST" -- . ":!backlog.md"` prints nothing (7 lines at the basis); `git grep -c amortized -- crates/mnemosyne-arena/src/scratch/aligned_vec/length.rs crates/mnemosyne-arena/src/scratch/pool/borrow.rs crates/mnemosyne-arena/src/scratch/tests.rs`
-  still prints counts of at least 3, 2 and 2; `git diff -U0 origin/main...HEAD -- crates .github | grep -E "^[+-]" | grep -vE "^(\+\+\+|---)" | grep -vE "^[+-][[:space:]]*(//|#)"` prints nothing, so only comment lines change; `git grep -cE "baseline lives|lowers .BASELINE. in the same change|own test helpers pass both borrow" -- .github/workflows/ci.yml scripts` still prints `ci.yml:2` and one `scripts/` file with count 1 (the rationale of `ci.yml:143`, `:467` and `safety_ratchet.py:10` stays).
-  **Next step:** reword each comment to state its reason without the ID.
-  basis: origin/main 9dc65dd0263f00bc8fb7ee7dcfde2d06e51feb78.
-
 <a id="MN-CI-WASM-CHECK"></a>
 ### MN-CI-WASM-CHECK — compile the wasm32 backend in CI — todo
   priority: verification; milestone: M-core-allocation; needs: none; scope: `.github/workflows/ci.yml`, `docs/adr/0011-wasm-memory-backend.md`, and the crate the check names if it fails at the basis.
