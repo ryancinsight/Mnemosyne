@@ -2,6 +2,30 @@
 
 ## Unreleased
 
+### Changed
+
+- [patch] `mnemosyne-memory` 0.12.1, `mnemosyne-memory-core` 0.4.1,
+  `mnemosyne-prof` 0.3.1, `mnemosyne-backend` 0.6.3, `mnemosyne-arena` 0.9.1,
+  `mnemosyne-local` 0.9.1, and `mnemosyne-heap` 0.9.1 (all 7/7 pass
+  `cargo-semver-checks` 202/202 against their previous tags; unmodified crates
+  stay at their published versions).
+  - **ADR 0012 provenance registry**: chunk registry in
+    `mnemosyne-memory-core`, mapping registration in `mnemosyne-arena`,
+    whole-block free checks and single-lookup remote frees in
+    `mnemosyne-local`, and hosted Tree Borrows Miri coverage for
+    `global_alloc_tests`.
+  - **Profiling & bounds hardening**: provenance-preserving `FramePtr` in
+    `mnemosyne-prof` (Miri SB/TB enabled), single-word `FREE_WORK_STATE`
+    eviction gate, `MAX_ALLOC_SIZE_LIMIT` enforcement, and symmetric
+    `FullToActive` re-entrancy guard.
+  - **Hot-path performance (M2a/M2b)**: cache-line-padded `bin_stats`
+    counters with batched `requested_bytes` (`65 -> 2` `LOCK XADD` per 64
+    allocations), cached `Page::size_class` on the free path, `!encrypted`
+    cookie fast path, and `u32` `page_alloc_count` (removing 3 bare `as` casts).
+  - **Architecture cleanup**: moved `pool.rs`, `cuda.rs`, and `page.rs`
+    bodies into cohesive child modules (`MN-MODULE-ROOT-BODIES`), and consolidated
+    huge-pool concurrency tests under `src/segment/tests_huge_pool/`.
+
 ### Breaking
 
 - [minor] `mnemosyne-memory-core` 0.4.0, `mnemosyne-arena` 0.9.0,

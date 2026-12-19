@@ -217,7 +217,7 @@ jobs:
         run: cargo doc --locked --workspace --exclude mnemosyne-benchmarks --no-deps --all-features
 
       - name: Check wasm32-unknown-unknown compilation
-        run: cargo check --locked --target wasm32-unknown-unknown -p mnemosyne-memory-core@0.4.0 -p mnemosyne-backend -p mnemosyne-arena -p mnemosyne-decay -p mnemosyne-local -p mnemosyne-heap -p mnemosyne-memory
+        run: cargo check --locked --target wasm32-unknown-unknown -p mnemosyne-memory-core@0.4 -p mnemosyne-backend -p mnemosyne-arena -p mnemosyne-decay -p mnemosyne-local -p mnemosyne-heap -p mnemosyne-memory
 
   fuzz:
     name: libFuzzer targets
