@@ -323,6 +323,7 @@ jobs:
           echo "$changed" | grep -q '^crates/mnemosyne-core/' && groups="$groups core"
           echo "$changed" | grep -q '^crates/mnemosyne-local/' && groups="$groups local"
           echo "$changed" | grep -q '^crates/mnemosyne-heap/' && groups="$groups heap"
+          echo "$changed" | grep -q '^crates/mnemosyne-prof/' && groups="$groups prof"
           echo "$changed" | grep -qE '^crates/mnemosyne-(decay|backend)/' && groups="$groups decaybackend"
           echo "$changed" | grep -q '^crates/mnemosyne/' && groups="$groups facade"
           groups="$(echo "$groups" | xargs)"
@@ -466,13 +467,31 @@ jobs:
           cargo +nightly miri nextest run -p mnemosyne-heap --locked
           --profile miri
 
+      - name: Miri — prof (Stacked Borrows)
+        if: github.event_name != 'pull_request' || contains(steps.scope.outputs.groups, 'prof')
+        env:
+          MIRIFLAGS: -Zmiri-disable-isolation
+        run: >-
+          cargo +nightly miri nextest run -p mnemosyne-prof --locked
+          --profile miri
+
+      - name: Miri — prof (Tree Borrows)
+        if: github.event_name != 'pull_request' || contains(steps.scope.outputs.groups, 'prof')
+        env:
+          MIRIFLAGS: -Zmiri-disable-isolation -Zmiri-tree-borrows
+        run: >-
+          cargo +nightly miri nextest run -p mnemosyne-prof --locked
+          --profile miri
+
       # Heap joins under MN-459 after its own test helpers pass both borrow
-      # models. Decay and backend join under MN-436, which records this job's
-      # exclusions so none is silent and shrinks them as crates come clean.
-      # Measured rather than assumed: prof, c-shim and the top-level crate
-      # still report Undefined Behavior from pointers reconstructed out of
-      # exposed provenance, and stay out until that is migrated; hardened has
-      # no tests.
+      # models. Prof joins under MN-PROF-MIRI-FRAMES now that captured frames
+      # preserve provenance through `FramePtr`; `global_alloc_tests::leak`
+      # remains deferred until `MN-LOCAL-MIRI-TREE` lands. Decay and backend
+      # join under MN-436, which records this job's exclusions so none is silent
+      # and shrinks them as crates come clean.
+      # Measured rather than assumed: c-shim and the top-level crate still
+      # report Undefined Behavior from pointers reconstructed out of exposed
+      # provenance, and stay out until that is migrated; hardened has no tests.
       #
       # backend was reverted once (MN-454): it passed Miri on a Windows
       # development host and failed here, because that host compiles the

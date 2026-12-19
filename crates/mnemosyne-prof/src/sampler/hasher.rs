@@ -53,9 +53,9 @@ mod tests {
     use super::*;
     use core::hash::BuildHasher;
 
-    /// Hashes `words` exactly as the interner's `HashMap<Arc<[usize]>, _>` key
-    /// does: `Hash for [usize]` emits the length prefix plus one
-    /// `write_usize` per word.
+    /// Hashes `words` exactly as the interner's `HashMap<Arc<[FramePtr]>, _>`
+    /// key does: length prefix followed by the native-endian bytes of each
+    /// address via `Hash::hash_slice`.
     fn slice_hash(words: &[usize]) -> u64 {
         FastBuildHasher.hash_one(words)
     }

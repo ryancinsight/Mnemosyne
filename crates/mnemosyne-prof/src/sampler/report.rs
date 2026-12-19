@@ -1,4 +1,3 @@
-use core::ffi::c_void;
 use std::collections::HashMap;
 use std::fmt::Write as FmtWrite;
 use std::io::Write;
@@ -38,7 +37,7 @@ fn fold_sample_stack(sample: &ActiveSample, folded: &mut HashMap<String, SampleW
     let mut stack = String::new();
     for &ip in sample.stack.iter().rev() {
         let mut symbol = String::new();
-        backtrace::resolve(ip as *mut c_void, |resolved| {
+        backtrace::resolve(ip.as_ptr(), |resolved| {
             if let Some(name) = resolved.name() {
                 let _ = write!(symbol, "{name}");
             }
@@ -109,7 +108,7 @@ fn write_leak_sample(file: &mut std::fs::File, sample: &ActiveSample) -> std::io
         let mut name = String::new();
         let mut file_path = String::new();
         let mut line_opt = None;
-        backtrace::resolve(ip as *mut c_void, |symbol| {
+        backtrace::resolve(ip.as_ptr(), |symbol| {
             if let Some(symbol_name) = symbol.name() {
                 let _ = write!(name, "{symbol_name}");
             }

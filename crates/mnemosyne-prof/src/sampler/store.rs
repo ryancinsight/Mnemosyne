@@ -4,6 +4,7 @@ use std::sync::{Arc, Mutex};
 
 use mnemosyne_core::SampleWeight;
 
+use super::frame_ptr::FramePtr;
 use super::hasher::FastBuildHasher;
 use super::stack_interner::{StackId, resolve_stack};
 
@@ -21,7 +22,7 @@ pub struct Sample {
 pub(super) struct ActiveSample {
     pub(super) ptr: usize,
     pub(super) size: SampleWeight,
-    pub(super) stack: Arc<[usize]>,
+    pub(super) stack: Arc<[FramePtr]>,
 }
 
 const SHARDS: usize = 64;

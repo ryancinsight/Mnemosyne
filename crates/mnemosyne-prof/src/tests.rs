@@ -98,3 +98,61 @@ fn leak_detector_tracks_allocations_despite_stale_sampling_budget() {
 
     crate::reset_profiler_for_testing();
 }
+
+/// Regression test (`MN-PROF-MIRI-FRAMES`): resolving a live sample's frames in
+/// `dump_leaks` and `dump_profile` must keep the provenance `backtrace::trace`
+/// returned instead of reconstructing `*mut c_void` from `usize`.
+#[test]
+fn dump_leaks_and_dump_profile_preserve_frame_provenance() {
+    let _guard = lock_profiler_state();
+    crate::reset_profiler_for_testing();
+    crate::enable_leak_detector();
+
+    let ptr = core::ptr::without_provenance_mut(0x0008_0000);
+    crate::on_alloc(ptr, mnemosyne_core::RequestedBytes::new(128));
+    assert!(
+        crate::sampler::has_active_sample_for(ptr.addr()),
+        "leak detector must record the live allocation before dumping"
+    );
+
+    let pid = std::process::id();
+    let leaks_path = std::env::temp_dir().join(format!("mnemosyne_prof_miri_leaks_{pid}.txt"));
+    let profile_path = std::env::temp_dir().join(format!("mnemosyne_prof_miri_profile_{pid}.txt"));
+    let leaks_str = leaks_path
+        .to_str()
+        .expect("temporary leak-report path must be valid UTF-8");
+    let profile_str = profile_path
+        .to_str()
+        .expect("temporary profile path must be valid UTF-8");
+
+    let leaks_result = crate::dump_leaks(leaks_str);
+    let profile_result = crate::dump_profile(profile_str);
+    let leaks_content = std::fs::read_to_string(&leaks_path);
+    let profile_content = std::fs::read_to_string(&profile_path);
+    let _ = std::fs::remove_file(&leaks_path);
+    let _ = std::fs::remove_file(&profile_path);
+
+    crate::on_free(
+        ptr,
+        mnemosyne_core::FreedExtent::Block(mnemosyne_core::BlockBytes::new(128)),
+    );
+    crate::reset_profiler_for_testing();
+
+    let leaks = leaks_result.expect("dump_leaks must succeed on a writable path");
+    assert!(
+        leaks >= 1,
+        "expected at least one live leak record (got {leaks})"
+    );
+    profile_result.expect("dump_profile must succeed on a writable path");
+
+    let leaks_text = leaks_content.expect("leak report must be readable");
+    assert!(
+        leaks_text.contains("Leak of 128 bytes"),
+        "leak report missing expected allocation record: {leaks_text}"
+    );
+    let profile_text = profile_content.expect("profile report must be readable");
+    assert!(
+        !profile_text.is_empty(),
+        "profile report must not be empty for a live sampled allocation"
+    );
+}
