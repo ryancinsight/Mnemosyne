@@ -364,16 +364,17 @@ dependencies = [
  "eunomia",
  "libc",
  "mnemosyne-backend",
- "mnemosyne-memory-core",
+ "mnemosyne-memory-core 0.4.0",
  "themis-topology",
  "windows-sys",
 ]
 
 [[package]]
 name = "mnemosyne-backend"
-version = "0.6.1"
+version = "0.6.2"
 dependencies = [
- "mnemosyne-memory-core",
+ "mnemosyne-memory-core 0.3.1",
+ "mnemosyne-memory-core 0.4.0",
 ]
 
 [[package]]
@@ -387,7 +388,7 @@ dependencies = [
  "mnemosyne-build-util",
  "mnemosyne-local",
  "mnemosyne-memory",
- "mnemosyne-memory-core",
+ "mnemosyne-memory-core 0.4.0",
  "mnemosyne-prof",
  "rpmalloc",
  "serde_json",
@@ -407,7 +408,7 @@ dependencies = [
  "libc",
  "mnemosyne-backend",
  "mnemosyne-local",
- "mnemosyne-memory-core",
+ "mnemosyne-memory-core 0.4.0",
  "mnemosyne-prof",
 ]
 
@@ -418,14 +419,14 @@ dependencies = [
  "mnemosyne-arena",
  "mnemosyne-backend",
  "mnemosyne-local",
- "mnemosyne-memory-core",
+ "mnemosyne-memory-core 0.4.0",
 ]
 
 [[package]]
 name = "mnemosyne-hardened"
 version = "0.3.0"
 dependencies = [
- "mnemosyne-memory-core",
+ "mnemosyne-memory-core 0.4.0",
 ]
 
 [[package]]
@@ -438,7 +439,7 @@ dependencies = [
  "mnemosyne-backend",
  "mnemosyne-local",
  "mnemosyne-memory",
- "mnemosyne-memory-core",
+ "mnemosyne-memory-core 0.4.0",
  "mnemosyne-prof",
  "themis-topology",
 ]
@@ -453,7 +454,7 @@ dependencies = [
  "mnemosyne-build-util",
  "mnemosyne-decay",
  "mnemosyne-heap",
- "mnemosyne-memory-core",
+ "mnemosyne-memory-core 0.4.0",
  "mnemosyne-prof",
  "themis-topology",
 ]
@@ -468,9 +469,15 @@ dependencies = [
  "mnemosyne-decay",
  "mnemosyne-heap",
  "mnemosyne-local",
- "mnemosyne-memory-core",
+ "mnemosyne-memory-core 0.4.0",
  "mnemosyne-prof",
 ]
+
+[[package]]
+name = "mnemosyne-memory-core"
+version = "0.3.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "81ea4a99196d4984385aaf1865273d0feec9c03552b6edf84825f8e16f46f1e2"
 
 [[package]]
 name = "mnemosyne-memory-core"
@@ -489,7 +496,7 @@ dependencies = [
  "mnemosyne-heap",
  "mnemosyne-local",
  "mnemosyne-memory",
- "mnemosyne-memory-core",
+ "mnemosyne-memory-core 0.4.0",
 ]
 
 [[package]]
