@@ -1,50 +1,148 @@
+use core::mem::{align_of, size_of};
 use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use mnemosyne_core::constants::NUM_SIZE_CLASSES;
 
-// Two process-wide per-class atomic arrays. Allocation bytes are derived from
-// the immutable class stride when a snapshot is read.
-pub(super) static ALLOC_COUNT: [AtomicU64; NUM_SIZE_CLASSES] =
-    [const { AtomicU64::new(0) }; NUM_SIZE_CLASSES];
-pub(super) static DEALLOC_COUNT: [AtomicU64; NUM_SIZE_CLASSES] =
-    [const { AtomicU64::new(0) }; NUM_SIZE_CLASSES];
-/// Cumulative user-requested bytes per class; used to compute internal
-/// fragmentation: `(alloc_bytes - requested_bytes) / alloc_bytes`.
-///
-/// Updated with a direct relaxed `fetch_add` (not batched) because the
-/// request size varies per call and cannot be accumulated in the
-/// fixed-class `PendingCount` slots. The hot-path overhead is one extra
-/// `LOCK XADD` per allocation, which is dominated by the cache-line cost
-/// of the alloc itself.
-pub(super) static REQUESTED_BYTES: [AtomicU64; NUM_SIZE_CLASSES] =
-    [const { AtomicU64::new(0) }; NUM_SIZE_CLASSES];
+/// Producer-side per-class counters isolated on one 64-byte cache line so
+/// flushes update both `alloc_count` and `requested_bytes` in a single line
+/// fetch without false sharing against neighboring classes or deallocations.
+#[repr(align(64))]
+pub(super) struct AllocClassCounters {
+    pub(super) alloc_count: AtomicU64,
+    pub(super) requested_bytes: AtomicU64,
+}
+
+impl AllocClassCounters {
+    const fn new() -> Self {
+        Self {
+            alloc_count: AtomicU64::new(0),
+            requested_bytes: AtomicU64::new(0),
+        }
+    }
+}
+
+/// Consumer-side per-class counter isolated on its own 64-byte cache line to
+/// prevent producer-vs-consumer false sharing on the same size class.
+#[repr(align(64))]
+pub(super) struct DeallocClassCounter {
+    pub(super) dealloc_count: AtomicU64,
+}
+
+impl DeallocClassCounter {
+    const fn new() -> Self {
+        Self {
+            dealloc_count: AtomicU64::new(0),
+        }
+    }
+}
+
+// Process-wide cache-line-aligned per-class atomic arrays (3,328 B BSS each
+// for 52 size classes). Allocation bytes are derived from the immutable class
+// stride when a snapshot is read.
+pub(super) static ALLOC_COUNTERS: [AllocClassCounters; NUM_SIZE_CLASSES] =
+    [const { AllocClassCounters::new() }; NUM_SIZE_CLASSES];
+pub(super) static DEALLOC_COUNTERS: [DeallocClassCounter; NUM_SIZE_CLASSES] =
+    [const { DeallocClassCounter::new() }; NUM_SIZE_CLASSES];
 
 /// Process-wide reset generation counter. Incremented on every `reset_bin_stats()`.
 ///
 /// Each TLS batch records the generation it was started in. When a flush
 /// observes that this counter has advanced, the batch is discarded rather
-/// than adding stale pre-reset counts to the fresh global arrays.
+/// than adding stale pre-reset counts or requested bytes to the fresh global
+/// arrays.
 pub(super) static RESET_GENERATION: AtomicU32 = AtomicU32::new(0);
 
 // Eight direct-mapped entries cover the common case of one or a few active
-// size classes while keeping the per-thread footprint bounded at 256 bytes.
+// size classes while keeping the per-thread footprint bounded at 192 bytes
+// (down from 256 bytes, while now batching `requested_bytes` as well).
 // A class collision flushes the displaced entry; it never drops observations.
 const PENDING_SLOTS: usize = 8;
-pub(super) const FLUSH_BATCH: u32 = 64;
-const EMPTY_CLASS: usize = usize::MAX;
+pub(super) const FLUSH_BATCH: u16 = 64;
+const EMPTY_CLASS: u16 = u16::MAX;
 
 const _: () = assert!(PENDING_SLOTS.is_power_of_two());
+const _: () = assert!(FLUSH_BATCH > 0);
+const _: () = assert!(NUM_SIZE_CLASSES < 0xFFFF); // fits below EMPTY_CLASS (u16::MAX)
+const _: () = assert!(align_of::<AllocClassCounters>() == 64);
+const _: () = assert!(size_of::<AllocClassCounters>() == 64);
+const _: () = assert!(align_of::<DeallocClassCounter>() == 64);
+const _: () = assert!(size_of::<DeallocClassCounter>() == 64);
+const _: () = assert!(size_of::<PendingAlloc>() == 16);
+const _: () = assert!(size_of::<PendingDealloc>() == 8);
+const _: () = assert!(size_of::<ThreadBinStats>() == 192);
 
 #[derive(Clone, Copy)]
-pub(super) struct PendingCount {
-    pub(super) class: usize,
-    pub(super) count: u32,
+pub(super) struct PendingAlloc {
+    pub(super) class: u16,
+    pub(super) count: u16,
     /// The `RESET_GENERATION` value when this slot was first populated.
     /// If the global generation has since advanced, this batch is stale
     /// and will be discarded rather than flushed.
     generation: u32,
+    pub(super) requested_bytes: u64,
 }
 
-impl PendingCount {
+impl PendingAlloc {
+    pub(super) const fn new() -> Self {
+        Self {
+            class: EMPTY_CLASS,
+            count: 0,
+            generation: 0,
+            requested_bytes: 0,
+        }
+    }
+
+    #[inline(always)]
+    pub(super) fn record(
+        &mut self,
+        class: u16,
+        adjusted_bytes: u64,
+        global: &[AllocClassCounters; NUM_SIZE_CLASSES],
+    ) {
+        if self.class != class {
+            self.flush(global);
+            self.class = class;
+            // Stamp the generation when starting a new accumulation slot.
+            self.generation = RESET_GENERATION.load(Ordering::Relaxed);
+        }
+
+        self.count += 1;
+        self.requested_bytes = self.requested_bytes.saturating_add(adjusted_bytes);
+        if self.count == FLUSH_BATCH {
+            self.flush(global);
+        }
+    }
+
+    #[inline]
+    pub(super) fn flush(&mut self, global: &[AllocClassCounters; NUM_SIZE_CLASSES]) {
+        if self.count != 0 {
+            let current_gen = RESET_GENERATION.load(Ordering::Relaxed);
+            let class_idx = usize::from(self.class);
+            if current_gen == self.generation && class_idx < NUM_SIZE_CLASSES {
+                let entry = &global[class_idx];
+                entry
+                    .alloc_count
+                    .fetch_add(u64::from(self.count), Ordering::Relaxed);
+                entry
+                    .requested_bytes
+                    .fetch_add(self.requested_bytes, Ordering::Relaxed);
+            }
+            // Always reset regardless of whether we flushed.
+            self.count = 0;
+            self.requested_bytes = 0;
+            self.class = EMPTY_CLASS;
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct PendingDealloc {
+    pub(super) class: u16,
+    pub(super) count: u16,
+    /// The `RESET_GENERATION` value when this slot was first populated.
+    generation: u32,
+}
+
+impl PendingDealloc {
     pub(super) const fn new() -> Self {
         Self {
             class: EMPTY_CLASS,
@@ -54,11 +152,10 @@ impl PendingCount {
     }
 
     #[inline(always)]
-    pub(super) fn record(&mut self, class: usize, global: &[AtomicU64; NUM_SIZE_CLASSES]) {
+    pub(super) fn record(&mut self, class: u16, global: &[DeallocClassCounter; NUM_SIZE_CLASSES]) {
         if self.class != class {
             self.flush(global);
             self.class = class;
-            // Stamp the generation when starting a new accumulation slot.
             self.generation = RESET_GENERATION.load(Ordering::Relaxed);
         }
 
@@ -69,15 +166,15 @@ impl PendingCount {
     }
 
     #[inline]
-    pub(super) fn flush(&mut self, global: &[AtomicU64; NUM_SIZE_CLASSES]) {
+    pub(super) fn flush(&mut self, global: &[DeallocClassCounter; NUM_SIZE_CLASSES]) {
         if self.count != 0 {
-            // If the global reset generation has advanced past the one
-            // recorded when we started accumulating, discard the stale batch.
             let current_gen = RESET_GENERATION.load(Ordering::Relaxed);
-            if current_gen == self.generation && self.class < NUM_SIZE_CLASSES {
-                global[self.class].fetch_add(self.count as u64, Ordering::Relaxed);
+            let class_idx = usize::from(self.class);
+            if current_gen == self.generation && class_idx < NUM_SIZE_CLASSES {
+                global[class_idx]
+                    .dealloc_count
+                    .fetch_add(u64::from(self.count), Ordering::Relaxed);
             }
-            // Always reset regardless of whether we flushed.
             self.count = 0;
             self.class = EMPTY_CLASS;
         }
@@ -85,35 +182,39 @@ impl PendingCount {
 }
 
 struct ThreadBinStats {
-    alloc: [PendingCount; PENDING_SLOTS],
-    dealloc: [PendingCount; PENDING_SLOTS],
+    alloc: [PendingAlloc; PENDING_SLOTS],
+    dealloc: [PendingDealloc; PENDING_SLOTS],
 }
 
 impl ThreadBinStats {
     const fn new() -> Self {
         Self {
-            alloc: [PendingCount::new(); PENDING_SLOTS],
-            dealloc: [PendingCount::new(); PENDING_SLOTS],
+            alloc: [PendingAlloc::new(); PENDING_SLOTS],
+            dealloc: [PendingDealloc::new(); PENDING_SLOTS],
         }
     }
 
     #[inline(always)]
-    fn record_alloc(&mut self, class: usize) {
-        self.alloc[class & (PENDING_SLOTS - 1)].record(class, &ALLOC_COUNT);
+    fn record_alloc(&mut self, class: u16, adjusted_bytes: u64) {
+        self.alloc[usize::from(class) & (PENDING_SLOTS - 1)].record(
+            class,
+            adjusted_bytes,
+            &ALLOC_COUNTERS,
+        );
     }
 
     #[inline(always)]
-    fn record_dealloc(&mut self, class: usize) {
-        self.dealloc[class & (PENDING_SLOTS - 1)].record(class, &DEALLOC_COUNT);
+    fn record_dealloc(&mut self, class: u16) {
+        self.dealloc[usize::from(class) & (PENDING_SLOTS - 1)].record(class, &DEALLOC_COUNTERS);
     }
 
     #[inline]
     fn flush(&mut self) {
         for pending in &mut self.alloc {
-            pending.flush(&ALLOC_COUNT);
+            pending.flush(&ALLOC_COUNTERS);
         }
         for pending in &mut self.dealloc {
-            pending.flush(&DEALLOC_COUNT);
+            pending.flush(&DEALLOC_COUNTERS);
         }
     }
 }
@@ -131,32 +232,36 @@ std::thread_local! {
 
 #[inline]
 pub(super) fn allocation_bytes(alloc_count: u64, block_size: usize) -> u64 {
-    alloc_count.saturating_mul(block_size as u64)
+    alloc_count.saturating_mul(u64::try_from(block_size).unwrap_or(u64::MAX))
 }
 
 /// Records one allocation with the explicit adjusted request size.
 ///
-/// Updates both the batched alloc-count and the direct requested-bytes
-/// counter so per-class internal fragmentation can be measured.
+/// Batches both `alloc_count` and `requested_bytes` in TLS so the fast path
+/// performs zero global atomic RMWs until the slot flushes or collides.
 #[inline(always)]
 pub(crate) fn record_alloc_with_size(class: usize, adjusted_size: usize) {
-    if class < NUM_SIZE_CLASSES {
+    if class < NUM_SIZE_CLASSES
+        && let Ok(class_u16) = u16::try_from(class)
+    {
+        let adjusted_bytes = u64::try_from(adjusted_size).unwrap_or(u64::MAX);
         THREAD_STATS.with(|stats| {
             // SAFETY: `THREAD_STATS` is owned by the current thread.
-            unsafe { (*stats.get()).record_alloc(class) };
+            unsafe { (*stats.get()).record_alloc(class_u16, adjusted_bytes) };
         });
-        REQUESTED_BYTES[class].fetch_add(adjusted_size as u64, Ordering::Relaxed);
     }
 }
 
 /// Records one deallocation into `class`.
 #[inline(always)]
 pub(crate) fn record_dealloc(class: usize) {
-    if class < NUM_SIZE_CLASSES {
+    if class < NUM_SIZE_CLASSES
+        && let Ok(class_u16) = u16::try_from(class)
+    {
         THREAD_STATS.with(|stats| {
             // SAFETY: `THREAD_STATS` is owned by the current thread. The
             // closure cannot run concurrently for the same TLS value.
-            unsafe { (*stats.get()).record_dealloc(class) };
+            unsafe { (*stats.get()).record_dealloc(class_u16) };
         });
     }
 }

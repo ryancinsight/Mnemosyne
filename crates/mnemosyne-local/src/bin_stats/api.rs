@@ -1,22 +1,22 @@
 //! Public counter-reading API and internal helpers for [`super`]'s
 //! per-size-class allocation telemetry.
 
-use core::sync::atomic::{AtomicU64, Ordering};
+use core::sync::atomic::Ordering;
 use mnemosyne_core::constants::NUM_SIZE_CLASSES;
 use mnemosyne_core::size_class::class_to_size;
 
 use super::batch;
 use super::snapshot::BinSnapshot;
 
-/// Flushes the TLS batch then sums every entry of a global counter array.
+/// Flushes the TLS batch then sums one field across every class entry.
 ///
-/// Both [`total_alloc_count`] and [`total_requested_bytes`] share this body —
-/// the only difference between them is which array is summed.
+/// Both [`total_alloc_count`] and [`total_requested_bytes`] share this body.
 #[inline]
-fn sum_counter(arr: &[AtomicU64; NUM_SIZE_CLASSES]) -> u64 {
+fn sum_alloc_counter(read: impl Fn(&batch::AllocClassCounters) -> u64) -> u64 {
     batch::flush_current_thread();
-    arr.iter()
-        .map(|c| c.load(Ordering::Relaxed))
+    batch::ALLOC_COUNTERS
+        .iter()
+        .map(read)
         .fold(0u64, u64::saturating_add)
 }
 
@@ -27,14 +27,18 @@ fn sum_counter(arr: &[AtomicU64; NUM_SIZE_CLASSES]) -> u64 {
 /// Callers must flush the per-thread batch counters first.
 #[inline(always)]
 fn make_bin_snapshot(class: usize) -> BinSnapshot {
-    let alloc_count = batch::ALLOC_COUNT[class].load(Ordering::Relaxed);
-    let dealloc_count = batch::DEALLOC_COUNT[class].load(Ordering::Relaxed);
+    let alloc_entry = &batch::ALLOC_COUNTERS[class];
+    let alloc_count = alloc_entry.alloc_count.load(Ordering::Relaxed);
+    let requested_bytes = alloc_entry.requested_bytes.load(Ordering::Relaxed);
+    let dealloc_count = batch::DEALLOC_COUNTERS[class]
+        .dealloc_count
+        .load(Ordering::Relaxed);
     let block_size = class_to_size(class);
     BinSnapshot {
         alloc_count,
         dealloc_count,
         alloc_bytes: batch::allocation_bytes(alloc_count, block_size),
-        requested_bytes: batch::REQUESTED_BYTES[class].load(Ordering::Relaxed),
+        requested_bytes,
         block_size,
         live_estimate: alloc_count.saturating_sub(dealloc_count),
     }
@@ -82,7 +86,7 @@ pub fn total_live_bytes() -> u64 {
 /// Process-wide total allocation count across all small size classes.
 #[must_use]
 pub fn total_alloc_count() -> u64 {
-    sum_counter(&batch::ALLOC_COUNT)
+    sum_alloc_counter(|c| c.alloc_count.load(Ordering::Relaxed))
 }
 
 /// Resets all per-class counters to zero.
@@ -90,24 +94,24 @@ pub fn total_alloc_count() -> u64 {
 /// Useful for marking the start of a profiling window so subsequent
 /// snapshots reflect only activity since the reset.
 pub fn reset_bin_stats() {
-    // Advance the reset generation BEFORE zeroing, so any concurrent
-    // flush that reads the new generation discards its batch rather than
-    // flushing stale pre-reset counts that would be immediately zeroed.
+    // Advance the reset generation BEFORE zeroing, so any subsequent flush
+    // across a quiescent or externally synchronized boundary observes the new
+    // generation and discards stale pre-reset counts and requested bytes.
     //
-    // Relaxed is the whole requirement: the flush guard compares this one
-    // variable against its own stamped value, and single-variable
-    // modification-order coherence -- which Relaxed already guarantees --
-    // is what makes that comparison monotonic. No happens-before edge with
-    // the counters is needed, because every counter access is Relaxed and a
-    // flush that still reads the old generation only adds counts the
-    // zeroing below immediately erases. A stronger ordering here would not
-    // change what the Relaxed loads at the guard can observe.
+    // Relaxed suffices for that synchronized boundary: the flush guard compares
+    // this single variable against its own stamped value (coherence-ordered),
+    // and external synchronization orders the reset before the later flush.
+    // Without external quiescence, a concurrent flush preempted between its
+    // generation check and `fetch_add` can still land after the zeroing loop.
     batch::RESET_GENERATION.fetch_add(1, Ordering::Relaxed);
     batch::flush_current_thread();
     for class in 0..NUM_SIZE_CLASSES {
-        batch::ALLOC_COUNT[class].store(0, Ordering::Relaxed);
-        batch::DEALLOC_COUNT[class].store(0, Ordering::Relaxed);
-        batch::REQUESTED_BYTES[class].store(0, Ordering::Relaxed);
+        let alloc_entry = &batch::ALLOC_COUNTERS[class];
+        alloc_entry.alloc_count.store(0, Ordering::Relaxed);
+        alloc_entry.requested_bytes.store(0, Ordering::Relaxed);
+        batch::DEALLOC_COUNTERS[class]
+            .dealloc_count
+            .store(0, Ordering::Relaxed);
     }
 }
 
@@ -139,10 +143,11 @@ pub fn summary_line() -> std::string::String {
 
 /// Process-wide cumulative user-requested bytes across all small size classes.
 ///
-/// Zero until `record_alloc_with_size` call sites are wired (done in Phase 19).
+/// Populated by TLS-batched `record_alloc_with_size` calls on small
+/// allocations; calling this flushes the current thread's pending batches.
 #[must_use]
 pub fn total_requested_bytes() -> u64 {
-    sum_counter(&batch::REQUESTED_BYTES)
+    sum_alloc_counter(|c| c.requested_bytes.load(Ordering::Relaxed))
 }
 
 /// Process-wide internal fragmentation ratio:
@@ -204,10 +209,12 @@ pub fn alloc_distribution() -> [f64; NUM_SIZE_CLASSES] {
 
 #[cfg(test)]
 mod tests {
-    use core::sync::atomic::AtomicU64;
     use std::sync::{Arc, Barrier};
 
-    use super::batch::{FLUSH_BATCH, PendingCount, RESET_GENERATION, record_alloc_with_size};
+    use super::batch::{
+        AllocClassCounters, DeallocClassCounter, FLUSH_BATCH, PendingAlloc, PendingDealloc,
+        RESET_GENERATION, record_alloc_with_size,
+    };
     use super::{
         NUM_SIZE_CLASSES, all_bin_snapshots, bin_snapshot, class_to_size, flush_tls_stats,
         reset_bin_stats, reset_generation_count,
@@ -215,37 +222,81 @@ mod tests {
 
     #[test]
     fn pending_counts_flush_without_dropping_observations() {
-        let global = [const { AtomicU64::new(0) }; NUM_SIZE_CLASSES];
-        let mut pending = PendingCount::new();
+        let global = [const {
+            AllocClassCounters {
+                alloc_count: core::sync::atomic::AtomicU64::new(0),
+                requested_bytes: core::sync::atomic::AtomicU64::new(0),
+            }
+        }; NUM_SIZE_CLASSES];
+        let mut pending = PendingAlloc::new();
 
-        for _ in 0..FLUSH_BATCH {
-            pending.record(3, &global);
+        for i in 0..FLUSH_BATCH {
+            pending.record(3, u64::from(i) + 1, &global);
         }
 
+        let expected_bytes = u64::from(FLUSH_BATCH) * (u64::from(FLUSH_BATCH) + 1) / 2;
         assert_eq!(
-            global[3].load(core::sync::atomic::Ordering::Relaxed),
-            FLUSH_BATCH as u64
+            global[3]
+                .alloc_count
+                .load(core::sync::atomic::Ordering::Relaxed),
+            u64::from(FLUSH_BATCH)
+        );
+        assert_eq!(
+            global[3]
+                .requested_bytes
+                .load(core::sync::atomic::Ordering::Relaxed),
+            expected_bytes
         );
         assert_eq!(pending.count, 0);
+        assert_eq!(pending.requested_bytes, 0);
     }
 
     #[test]
     fn generation_counter_discards_stale_batches() {
-        // Build a pending slot with the CURRENT generation.
-        let global = [const { AtomicU64::new(0) }; NUM_SIZE_CLASSES];
-        let mut pending = PendingCount::new();
-        // Prime the slot so `generation` is stamped.
-        pending.record(2, &global);
+        // Build pending alloc and dealloc slots with the CURRENT generation.
+        let alloc_global = [const {
+            AllocClassCounters {
+                alloc_count: core::sync::atomic::AtomicU64::new(0),
+                requested_bytes: core::sync::atomic::AtomicU64::new(0),
+            }
+        }; NUM_SIZE_CLASSES];
+        let dealloc_global = [const {
+            DeallocClassCounter {
+                dealloc_count: core::sync::atomic::AtomicU64::new(0),
+            }
+        }; NUM_SIZE_CLASSES];
+        let mut pending_alloc = PendingAlloc::new();
+        let mut pending_dealloc = PendingDealloc::new();
+        // Prime both slots so `generation` is stamped.
+        pending_alloc.record(2, 48, &alloc_global);
+        pending_dealloc.record(2, &dealloc_global);
         // Advance the global generation (simulates a reset_bin_stats call).
         RESET_GENERATION.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
-        // Flush: the batch is stale and must be discarded.
-        pending.flush(&global);
-        // The global array must not have received the stale count.
+        // Flush: both batches are stale and must be discarded.
+        pending_alloc.flush(&alloc_global);
+        pending_dealloc.flush(&dealloc_global);
         assert_eq!(
-            global[2].load(core::sync::atomic::Ordering::Relaxed),
+            alloc_global[2]
+                .alloc_count
+                .load(core::sync::atomic::Ordering::Relaxed),
             0,
-            "stale batch must not flush after generation advance"
+            "stale alloc batch must not flush after generation advance"
         );
+        assert_eq!(
+            alloc_global[2]
+                .requested_bytes
+                .load(core::sync::atomic::Ordering::Relaxed),
+            0,
+            "stale requested_bytes must not flush after generation advance"
+        );
+        assert_eq!(
+            dealloc_global[2]
+                .dealloc_count
+                .load(core::sync::atomic::Ordering::Relaxed),
+            0,
+            "stale dealloc batch must not flush after generation advance"
+        );
+        assert_eq!(pending_alloc.requested_bytes, 0);
         // Undo the generation increment to avoid interfering with other tests.
         RESET_GENERATION.fetch_sub(1, core::sync::atomic::Ordering::Relaxed);
     }
@@ -280,6 +331,10 @@ mod tests {
                 snap.dealloc_count, 0,
                 "class {class} dealloc_count must be zero immediately after reset"
             );
+            assert_eq!(
+                snap.requested_bytes, 0,
+                "class {class} requested_bytes must be zero immediately after reset"
+            );
         }
     }
 
@@ -290,7 +345,7 @@ mod tests {
                 snapshot.alloc_bytes,
                 snapshot
                     .alloc_count
-                    .saturating_mul(snapshot.block_size as u64),
+                    .saturating_mul(u64::try_from(snapshot.block_size).unwrap_or(u64::MAX)),
                 "allocation bytes must be derived from the immutable class stride"
             );
         }
@@ -309,8 +364,8 @@ mod tests {
         const CLASS: usize = 5;
         // Both counts stay below FLUSH_BATCH, so neither batch flushes on its
         // own and only the explicit flushes move the global counter.
-        const PRE_RESET: u32 = FLUSH_BATCH / 2;
-        const POST_RESET: u32 = FLUSH_BATCH / 4;
+        const PRE_RESET: u16 = FLUSH_BATCH / 2;
+        const POST_RESET: u16 = FLUSH_BATCH / 4;
 
         let barrier = Arc::new(Barrier::new(2));
         let worker = {
@@ -342,7 +397,7 @@ mod tests {
         );
         assert_eq!(
             snapshot.requested_bytes,
-            u64::from(POST_RESET) * class_to_size(CLASS) as u64,
+            u64::from(POST_RESET) * u64::try_from(class_to_size(CLASS)).unwrap_or(u64::MAX),
         );
     }
 }
