@@ -1,7 +1,7 @@
 //! Segment metadata: the fixed-size mapping that owns a run of pages.
 //!
-//! Responsibility is split across focused submodules (each private; their
-//! public items are re-exported here):
+//! Responsibility is split across focused submodules (private implementation
+//! submodules re-exported here, plus the public `registry` namespace):
 //! - `location` — `locate_segment` / `locate_page` address-arithmetic helpers.
 //! - `freelist` — cookie derivation, mode validation, encryption-flag read.
 //! - `access` — ownership and current-slicing raw-pointer accessors.
@@ -9,12 +9,15 @@
 //! - `header` — the `Segment` struct shape, its `Send`/`Sync` impls,
 //!   `Default`, and the `initialize` / `huge_mapping_suffix_from` lifecycle
 //!   methods.
+//! - `registry` — two-level chunk registry supplying mapping provenance for
+//!   free-path metadata lookups (ADR 0012).
 
 mod access;
 mod freelist;
 mod header;
 mod location;
 mod ownership;
+pub mod registry;
 
 pub use access::OccupiedPageBits;
 pub use header::Segment;
