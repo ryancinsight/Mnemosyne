@@ -83,7 +83,7 @@ here asserts that any suite passes.
 | Registry metadata (description/readme/keywords/categories/license) | complete on all 11 published crates | `grep` over each `Cargo.toml` |
 | Production `unsafe {}` blocks | 742 (inline `#[cfg(test)] mod` regions excluded) | script scan |
 | …with no `// SAFETY:`/`// Safety:` comment within 14 lines | 84 (11%) | same scan |
-| Implementation-bearing `lib.rs`/`mod.rs` | Count: `atlas-conformance.py report --repo mnemosyne`, class `manifest_implementation`. The class keys on the file names `lib.rs` and `mod.rs`, so `segment/pool.rs`, `backends/cuda.rs` and `types/page.rs`, flat module roots whose bodies still exceed the manifest budget, are not counted since they left `mod.rs` ([MN-MODULE-ROOT-BODIES](backlog.md#MN-MODULE-ROOT-BODIES)) | `atlas-conformance.py report --repo mnemosyne` |
+| Implementation-bearing `lib.rs`/`mod.rs` | Count: `atlas-conformance.py report --repo mnemosyne`, class `manifest_implementation`. The class keys on the file names `lib.rs` and `mod.rs`; the three flat module roots (`segment/pool.rs`, `backends/cuda.rs`, and `types/page.rs`) now each have `manifest_body_lines == 0` | `atlas-conformance.py report --repo mnemosyne` |
 
 ### Verification infrastructure present (static inspection of `.github/workflows/`)
 

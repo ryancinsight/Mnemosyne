@@ -135,17 +135,6 @@ route before its first candidate bump in 0.11.2 and repeat the check in 0.12.2.
   **Next step:** choose `k` and `α`, then run the mutant over that many `-Zmiri-seed` values.
   basis: origin/main 7f2d1b55130119790953a773b59a854b4f18c936.
 
-<a id="MN-MODULE-ROOT-BODIES"></a>
-### MN-MODULE-ROOT-BODIES — move the bodies of three module roots into leaf modules — todo
-  priority: tightening; milestone: M-core-allocation; needs: none; scope: `crates/mnemosyne-arena/src/segment/pool.rs`, `crates/mnemosyne-backend/src/backends/cuda.rs`, `crates/mnemosyne-core/src/types/page.rs` and the leaves beside them.
-  **Outcome:** each of the three module roots is a manifest (module tree, curated re-exports, docs), not an implementation. Each held its body as `mod.rs` before the flat-module rename and was counted as implementation-bearing; it is still a module root with a child directory, but the scan keys on `mod.rs` and no longer counts it (`gap_audit.md`, implementation-bearing row).
-  **Acceptance:** `manifest_body_lines` of `scripts/atlas-conformance.py` (Atlas) returns at most 20 for each file (53, 63 and 104 now), run from the Atlas root, where this checkout is `repos/mnemosyne`:
-  `python -I -c "import sys;sys.path.insert(0,'scripts');import importlib.util as u;s=u.spec_from_file_location('c','scripts/atlas-conformance.py');m=u.module_from_spec(s);sys.modules['c']=m;s.loader.exec_module(m);[print(f,m.manifest_body_lines(open(f,encoding='utf-8').read())) for f in sys.argv[1:]]" repos/mnemosyne/crates/mnemosyne-arena/src/segment/pool.rs repos/mnemosyne/crates/mnemosyne-backend/src/backends/cuda.rs repos/mnemosyne-core/src/types/page.rs`;
-  `git grep -nE 'include!|#\[path|^[a-z_]+!(\(|\[|\{)' -- <the three paths relative to this repository>` prints nothing (seven `impl_has_segment_pool!` lines of `pool.rs` today), so a body cannot hide behind `include!`, a `#[path]` module or a line-leading, lowercase-and-underscore macro call; the pattern misses path-qualified (`crate::m!(`), indented and digit-named calls and a call with a space before its delimiter (`name! {`), and prints nothing when a path is missing, so run it at a checkout of the judged revision and confirm the three files exist;
-  `cargo nextest list -p mnemosyne-memory-core -p mnemosyne-arena -p mnemosyne-backend` names the same tests before and after; no `pub` item changes path (`cargo semver-checks` clean).
-  **Next step:** one leaf per operation family: `pool.rs` the `BackendPools` type and the `HasSegmentPool` impls, `cuda.rs` the `CudaAllocOps` trait and the `impl_device_tier_backend` and `impl_cuda_memory_backend` macros, `page.rs` the `Page` constructors and `impl` blocks beside `init`, `occupancy` and `reclaim`; one PR each, at most 400 changed lines.
-  basis: origin/main 656a6c105ef49beaa962d06f379cf1014ae438eb.
-
 <a id="MN-SCRATCH-RELEASE-2026-09-03"></a>
 ### MN-SCRATCH-RELEASE-2026-09-03 — bound Apollo worker scratch retention — todo
   priority: tightening; milestone: M-core-allocation; status: todo; needs: none; scope: `crates/mnemosyne-arena/src/scratch/`.
