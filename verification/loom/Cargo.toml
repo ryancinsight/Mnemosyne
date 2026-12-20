@@ -22,3 +22,8 @@ std = []
 [dependencies]
 loom = "0.7"
 themis = { package = "themis-topology", git = "https://github.com/ryancinsight/themis", version = "0.11.1", default-features = false, features = ["std"] }
+
+# `lib.rs` is compiled directly from `../../crates/mnemosyne-core/src/lib.rs`,
+# so mirror its Unix-only `libc` dependency for `os_tls.rs`.
+[target.'cfg(unix)'.dependencies]
+libc = { version = "0.2", default-features = false }

@@ -46,13 +46,15 @@ pub struct LocalAllocatorSlot<B: HasSegmentPool> {
     /// `unguarded_fast_path_rejects_reentrant_borrow`. As a sibling it lies
     /// outside the borrowed range and can always be read.
     is_allocating: core::cell::Cell<bool>,
-    pub(crate) os_key: core::cell::Cell<u32>,
     /// One-shot flag recording whether this thread's exit-reclamation sentinel
     /// has been registered. Only the `#[thread_local]` fast path needs it: a
     /// `#[thread_local]` static is not dropped on thread teardown, so the first
     /// hot-path access arms a `std::thread_local!` `Drop` sentinel exactly once.
+    /// Placed ahead of `os_key` so both `Cell<bool>` flags share one word on
+    /// 64-bit targets.
     #[cfg(nightly_tls_active)]
     pub(crate) exit_armed: core::cell::Cell<bool>,
+    pub(crate) os_key: core::cell::Cell<mnemosyne_core::os_tls::OsTlsKey>,
 }
 
 impl<B: HasSegmentPool> Default for LocalAllocatorSlot<B> {
@@ -151,7 +153,7 @@ impl<B: HasSegmentPool> LocalAllocatorSlot<B> {
         Self {
             allocator: core::cell::UnsafeCell::new(ThreadAllocator::new()),
             is_allocating: core::cell::Cell::new(false),
-            os_key: core::cell::Cell::new(u32::MAX),
+            os_key: core::cell::Cell::new(mnemosyne_core::os_tls::NO_KEY),
             #[cfg(nightly_tls_active)]
             exit_armed: core::cell::Cell::new(false),
         }
@@ -252,9 +254,9 @@ impl<B: HasSegmentPool> Drop for LocalAllocatorSlot<B> {
     #[inline]
     fn drop(&mut self) {
         let key = self.os_key.get();
-        if key != u32::MAX {
+        if key != mnemosyne_core::os_tls::NO_KEY {
             #[cfg(all(windows, target_arch = "x86_64", not(miri)))]
-            // SAFETY: `key != u32::MAX` was set by this thread when it published
+            // SAFETY: `key != NO_KEY` was set by this thread when it published
             // its allocator pointer (`os_key.set(key)`), so it is a valid
             // `TlsAlloc` key. This slot is dropped on its owning thread, so the
             // write clears the current thread's own TEB slot, severing the now-
