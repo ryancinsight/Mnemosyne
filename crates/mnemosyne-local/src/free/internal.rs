@@ -37,9 +37,8 @@ pub unsafe fn do_local_free_internal<B: HasSegmentPool>(
 /// compile-time flags can be propagated without runtime overhead.
 ///
 /// Delegates to the non-generic `do_local_free_internal_raw` by passing
-/// the three P:: constants as plain booleans. This means `StandardPolicy`
-/// and `SecurePolicy` — which share `(enable_encryption=false, delay_wake=false,
-/// wake_denominator=4)` — compile the entire body exactly once per `B`.
+/// `P`'s policy constants as plain scalars so `StandardPolicy` pays zero
+/// poisoning cost and non-matching policies only specialize on the tuple.
 ///
 /// # Safety
 ///
@@ -63,7 +62,8 @@ pub unsafe fn do_local_free_internal_policy<
             page,
             segment,
             page_index,
-            P::ENABLE_FREE_LIST_ENCRYPTION,
+            P::ENABLE_POISONING,
+            P::POISON_FREE_BYTE,
             P::DELAY_PAGE_WAKE,
             P::WAKE_DENOMINATOR,
         )
@@ -72,10 +72,9 @@ pub unsafe fn do_local_free_internal_policy<
 
 /// Non-generic SSOT for the local free path.
 ///
-/// All P:: constants are passed as plain booleans so the body compiles once per
-/// `(enable_encryption, delay_wake, wake_denominator, B)` combination rather
-/// than once per `(P, B)`. StandardPolicy and SecurePolicy share
-/// `(false, false, 4, B)`, cutting the instantiation count from 3×N to 2×N.
+/// All `P::` constants are passed as plain scalars so the body compiles once
+/// per `(enable_poisoning, poison_free_byte, delay_wake, wake_denominator, B)`
+/// combination rather than once per `(P, B)`.
 ///
 /// # Safety
 ///
@@ -91,7 +90,8 @@ unsafe fn do_local_free_internal_raw<B: HasSegmentPool>(
     page: *mut Page,
     segment: *mut Segment,
     page_index: usize,
-    enable_encryption: bool,
+    enable_poisoning: bool,
+    poison_free_byte: u8,
     delay_wake: bool,
     wake_denominator: u16,
 ) -> bool {
@@ -104,8 +104,9 @@ unsafe fn do_local_free_internal_raw<B: HasSegmentPool>(
     // SAFETY: `block` is a user pointer the `# Safety` contract guarantees was
     // returned by a prior allocation in `page`/`segment`; non-nullness is the
     // allocator invariant, so `new_unchecked` is sound. Equality with
-    // `page.free` is the double-free guard (the head was just freed).
-    if Some(unsafe { NonNull::new_unchecked(block) }) == unsafe { (*page).free } {
+    // `page.free` or `page.secondary_free` is the double-free guard.
+    let block_nn = Some(unsafe { NonNull::new_unchecked(block) });
+    if block_nn == unsafe { (*page).free } || block_nn == unsafe { (*page).secondary_free } {
         std::process::abort();
     }
     let was_full = unsafe { (*page).list_state } == 2;
@@ -116,22 +117,35 @@ unsafe fn do_local_free_internal_raw<B: HasSegmentPool>(
     // owning `page` per the `# Safety` contract, and `page_index` is this
     // page's in-range index (`< PAGES_PER_SEGMENT`), satisfying both
     // `cookie_for_dynamic` and `free_list_mode_matches`.
-    let cookie = if encrypted || enable_encryption {
-        unsafe { Segment::cookie_for_dynamic(segment, encrypted, page_index) }
+    let cookie = if encrypted {
+        unsafe { Segment::cookie_for_dynamic(segment, true, page_index) }
     } else {
         debug_assert!(unsafe { Segment::free_list_mode_matches(segment, false) });
         0
     };
 
-    // Backward-edge canary check: only when the policy enables free-list
-    // encryption (HardenedPolicy). Dead code for StandardPolicy/SecurePolicy.
-    if enable_encryption {
+    // Strict order: check backward-edge canary -> poison block -> rewrite canary.
+    if encrypted {
         // SAFETY: `block` is a live, MIN_BLOCK_SIZE-aligned block per the
         // caller's contract; the canary slot is within the allocation.
         if unsafe { mnemosyne_core::types::Block::check_double_free(block, cookie) } {
             std::process::abort();
         }
-        // SAFETY: same slot bounds as the read above.
+    }
+    if enable_poisoning {
+        // SAFETY: `block` is valid for `(*page).block_size` bytes until it
+        // re-enters the free list below.
+        unsafe {
+            crate::validation::poison_bytes(
+                block.cast(),
+                (*page).block_size.as_usize(),
+                true,
+                poison_free_byte,
+            );
+        }
+    }
+    if encrypted {
+        // SAFETY: same slot bounds as the check above.
         unsafe { mnemosyne_core::types::Block::write_free_canary(block, cookie) };
     }
 

@@ -289,7 +289,7 @@ impl<B: HasSegmentPool> ThreadAllocator<B> {
         }
 
         // Prefer never-used pages in the current segment.
-        if self.current_segment.is_none() || self.next_page_index >= PAGES_PER_SEGMENT {
+        while self.current_segment.is_none() || self.next_page_index >= PAGES_PER_SEGMENT {
             // SAFETY: acquires a policy-compatible segment from the OS/pools;
             // policy-incompatible orphans are returned to the orphan pool.
             let Some(acquired) =
@@ -375,12 +375,8 @@ impl<B: HasSegmentPool> ThreadAllocator<B> {
                         return found_page;
                     }
 
-                    // Fallback to allocating another segment recursively.
-                    // SAFETY: same caller contract — `class` is a valid
-                    // size-class index and the allocator state is consistent.
-                    return unsafe {
-                        self.get_new_page_dynamic(class, enable_encryption, randomize)
-                    };
+                    // When no empty page was found, loop back to acquire another
+                    // segment instead of recursing.
                 }
                 AcquiredSegment::Free(seg_ptr) => {
                     self.fresh_segments += 1;

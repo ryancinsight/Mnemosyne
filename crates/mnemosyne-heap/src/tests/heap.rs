@@ -360,3 +360,32 @@ fn test_free_uninit_skips_zst_and_empty_slice_dangling_blocks() {
         assert_eq!(heap.stats().current_thread_live_allocations, before);
     });
 }
+
+#[test]
+fn test_raw_heap_hardened_free_preserves_canary_after_poison() {
+    use mnemosyne_core::policy::{AllocPolicy, HardenedPolicy};
+    use mnemosyne_core::types::{Block, Segment, locate_segment};
+
+    scope::<HardenedPolicy, MemoryBackendWrapper, _, _>(|heap, mut token| {
+        let layout = test_layout(32, 8);
+        let b1 = heap.alloc(&token, layout).expect("b1");
+        let b2 = heap.alloc(&token, layout).expect("b2");
+        let b1_ptr = b1.as_ptr();
+        unsafe { core::ptr::write_bytes(b1_ptr, 0x55, 32) };
+        heap.free_uninit(&mut token, b1);
+
+        unsafe {
+            let (segment, page_index) = locate_segment(b1_ptr);
+            let cookie = Segment::cookie_for_dynamic(segment, true, page_index);
+            assert!(
+                Block::check_double_free(b1_ptr.cast(), cookie),
+                "RawHeap hardened free must preserve backward-edge canary after poison"
+            );
+            assert_eq!(
+                *b1_ptr.add(2 * core::mem::size_of::<Block>()),
+                HardenedPolicy::POISON_FREE_BYTE
+            );
+        }
+        heap.free_uninit(&mut token, b2);
+    });
+}

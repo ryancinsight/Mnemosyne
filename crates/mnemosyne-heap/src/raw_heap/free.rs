@@ -6,7 +6,7 @@ use core::ptr::NonNull;
 use mnemosyne_core::AllocPolicy;
 use mnemosyne_local::LocalAllocatorSelector;
 use mnemosyne_local::internal::{
-    Block, HasSegmentPool, Segment, do_local_free_internal, ensure_options_initialized,
+    Block, HasSegmentPool, Segment, do_local_free_internal_policy, ensure_options_initialized,
     free_large_or_huge_raw, poison_freed_bytes,
 };
 
@@ -56,13 +56,6 @@ impl<P: AllocPolicy, B: HasSegmentPool + LocalAllocatorSelector<B>> RawHeap<P, B
             return;
         }
 
-        if P::ENABLE_POISONING {
-            // SAFETY: small-page free — `(*page).block_size` is the exact block
-            // stride of `page`, and `ptr` is a live block of that page, so
-            // poisoning `block_size` bytes stays within the block.
-            unsafe { poison_freed_bytes::<P>(ptr, (*page).block_size.as_usize()) };
-        }
-
         // SAFETY: `ptr` is a small-page block (`page_index != 0`,
         // `block_size != 0`) of the recovered `page`/`segment` at
         // `page_index`; `free_owned` consumes the matching block/page/segment
@@ -89,6 +82,13 @@ impl<P: AllocPolicy, B: HasSegmentPool + LocalAllocatorSelector<B>> RawHeap<P, B
         let encrypted = unsafe { mnemosyne_core::types::Segment::free_list_encrypted(segment) };
         // Gate before borrowing, as in `alloc_small`.
         if self.is_allocating.get() {
+            if P::ENABLE_POISONING {
+                // SAFETY: `block` is a live small block of `page`; poisoning
+                // stays within `block_size` bytes before pushing to the remote stack.
+                unsafe {
+                    poison_freed_bytes::<P>(block.cast::<u8>(), (*page).block_size.as_usize());
+                }
+            }
             // SAFETY: re-entrant free while the allocator is mid-operation;
             // `block` is a non-null live block of `page` (allocator
             // invariant), so `new_unchecked` is sound and the page-local
@@ -111,21 +111,48 @@ impl<P: AllocPolicy, B: HasSegmentPool + LocalAllocatorSelector<B>> RawHeap<P, B
         // SAFETY: `segment` is the live segment owning `page`; `page_index`
         // indexes its `keys` array (sized `PAGES_PER_SEGMENT`) and is the
         // page's own index, so the read is in bounds.
-        let cookie = unsafe { Segment::cookie_for_dynamic(segment, encrypted, page_index) };
+        let cookie = if encrypted {
+            unsafe { Segment::cookie_for_dynamic(segment, true, page_index) }
+        } else {
+            debug_assert!(unsafe { Segment::free_list_mode_matches(segment, false) });
+            0
+        };
         // SAFETY: `segment` is the live header and this heap is its owner, which
-        // is `Segment::is_current`'s owner-only contract.
-        if page_alloc_count != 1 || unsafe { Segment::is_current(segment) } {
+        // is `Segment::is_current`'s owner-only contract. Full pages
+        // (`list_state == 2`) route through `do_local_free_internal_policy` so
+        // `full -> active` wake and `DELAY_PAGE_WAKE` hysteresis run.
+        if unsafe { (*page).list_state } != 2
+            && (page_alloc_count != 1 || unsafe { Segment::is_current(segment) })
+        {
+            if page_alloc_count == 0 {
+                mnemosyne_core::abort::abort_on_corruption(
+                    "RawHeap free on page with zero alloc_count",
+                );
+            }
+            let block_nn = unsafe { NonNull::new_unchecked(block) };
+            if Some(block_nn) == page_free || Some(block_nn) == unsafe { (*page).secondary_free } {
+                mnemosyne_core::abort::abort_on_corruption(
+                    "Double free detected on RawHeap page free-list head",
+                );
+            }
             // SAFETY: `block` is a live non-null block of `page` (allocator
-            // invariant); writing its `next` link, publishing it as the
-            // free-list head, and decrementing the page/segment occupancy all
-            // stay within `page`/`segment` under exclusive access.
-            // The occupancy decrement writes this same page's `alloc_count`
-            // through a segment-rooted projection, so the free-list head is
-            // published through the raw page pointer rather than a live
-            // `&mut Page` held across it (MN-438/MN-443).
+            // invariant); check the canary before poisoning, rewrite the canary,
+            // publish the free-list head, and decrement occupancy through the
+            // raw segment projection (MN-438/MN-443).
             unsafe {
+                if encrypted && Block::check_double_free(block, cookie) {
+                    mnemosyne_core::abort::abort_on_corruption(
+                        "Double free canary detected in RawHeap::free_owned",
+                    );
+                }
+                if P::ENABLE_POISONING {
+                    poison_freed_bytes::<P>(block.cast::<u8>(), (*page).block_size.as_usize());
+                }
+                if encrypted {
+                    Block::write_free_canary(block, cookie);
+                }
                 (*block).set_next_dynamic(page_free, encrypted, cookie);
-                (*page).free = Some(NonNull::new_unchecked(block));
+                (*page).free = Some(block_nn);
                 mnemosyne_core::types::Page::decrement_alloc_count_in_segment(segment, page_index);
             }
             return;
@@ -136,11 +163,11 @@ impl<P: AllocPolicy, B: HasSegmentPool + LocalAllocatorSelector<B>> RawHeap<P, B
         // and the gate above.
         let alloc = unsafe { &mut *self.allocator.get() };
         // SAFETY: the matching `block`/`page`/`segment`/`page_index` triple
-        // from the `# Safety` contract is passed to the internal free, which
-        // runs under the exclusive `alloc` borrow with the `is_allocating`
-        // guard set.
-        let became_empty =
-            unsafe { do_local_free_internal::<B>(alloc, block, page, segment, page_index) };
+        // from the `# Safety` contract is passed to the policy-aware internal
+        // free under the exclusive `alloc` borrow with `is_allocating` raised.
+        let became_empty = unsafe {
+            do_local_free_internal_policy::<P, B>(alloc, block, page, segment, page_index)
+        };
 
         if became_empty {
             // SAFETY: `alloc` is the exclusively-borrowed allocator; recording
