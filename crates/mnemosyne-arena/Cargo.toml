@@ -21,6 +21,8 @@ std = ["mnemosyne-core/std"]
 ## Enables `AlignedVec` and `ScratchPool` for arbitrary POD structs whose zero-representation
 ## is declared valid by their `Zeroable` impl (the same invariant `ScratchElement` encodes).
 bytemuck = ["dep:bytemuck"]
+## Opt-in global segment/orphan/huge pools for CUDA backends (~270 KiB BSS).
+cuda = []
 
 [dependencies]
 mnemosyne-core = { package = "mnemosyne-memory-core", path = "../mnemosyne-core", version = "0.5.0" }

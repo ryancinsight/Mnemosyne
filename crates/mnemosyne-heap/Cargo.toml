@@ -13,6 +13,8 @@ categories.workspace = true
 
 [features]
 default = []
+## Opt-in CUDA sub-heaps in TieredHeap.
+cuda = ["mnemosyne-arena/cuda", "mnemosyne-local/cuda"]
 
 [dependencies]
 # Brand machinery (invariant-lifetime marker + thread-confined capability token)

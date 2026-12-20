@@ -24,6 +24,7 @@ use crate::tier::tier_for;
 use crate::tier::{MemoryTier, PlacementHint};
 use crate::tiered_backend::{TierSelection, TieredBackend};
 use crate::tiered_heap::scope_tiered;
+#[cfg(feature = "cuda")]
 use mnemosyne_arena::HasSegmentPool;
 use themis::{LocalityDomainId, NumaNodeId};
 
@@ -125,6 +126,7 @@ fn tiered_backend_for_tier_matches_every_allocatable_selection() {
 }
 
 #[test]
+#[cfg(feature = "cuda")]
 fn tiered_backend_keeps_device_tiers_on_distinct_pool_keys() {
     assert_ne!(
         mnemosyne_backend::CudaHbmBackend::global_segment_pool() as *const _,
@@ -179,7 +181,10 @@ fn tiered_heap_budget_only_hints_return_none() {
 }
 
 #[test]
-#[cfg_attr(miri, ignore = "CUDA dynamic loading is unsupported under Miri")]
+#[cfg_attr(
+    all(miri, feature = "cuda"),
+    ignore = "CUDA dynamic loading is unsupported under Miri"
+)]
 fn tiered_heap_device_and_pinned_hints_route_to_cuda_sub_heaps() {
     // This test exercises dispatch classification when CUDA is unavailable:
     // returning None on alloc is the correct outcome because
@@ -245,5 +250,32 @@ fn tiered_heap_realloc_to_zero_drops_without_replacing() {
                 .is_none(),
             "realloc to new_size = 0 must drop the block without a replacement"
         );
+    });
+}
+
+#[test]
+#[cfg(not(feature = "cuda"))]
+fn tiered_heap_cuda_tiers_return_none_without_cuda_feature() {
+    const _: () = assert!(
+        core::mem::size_of::<crate::tiered_heap::TieredHeap<'static, StandardPolicy>>()
+            == core::mem::size_of::<
+                crate::heap::Heap<'static, StandardPolicy, mnemosyne_backend::MemoryBackendWrapper>,
+            >()
+    );
+    scope_tiered::<StandardPolicy, _, _>(|tiered, token| {
+        let layout = test_layout(32, 8);
+        for tier in [
+            MemoryTier::Device,
+            MemoryTier::Hbm,
+            MemoryTier::Gddr,
+            MemoryTier::HostPinned,
+        ] {
+            assert!(
+                tiered
+                    .alloc(&token, layout, PlacementHint::Tier(tier))
+                    .is_none(),
+                "CUDA tier {tier:?} must return None when `cuda` feature is disabled"
+            );
+        }
     });
 }

@@ -35,6 +35,8 @@ segment-tail-guards = ["mnemosyne-arena/segment-tail-guards"]
 segment-header-guards = ["mnemosyne-arena/segment-header-guards"]
 ## Enable the bytemuck blanket ScratchElement impl for any Zeroable POD type.
 bytemuck = ["mnemosyne-arena/bytemuck"]
+## Opt-in CUDA backend segment pools, decay sweeps, TLS slots, and TieredHeap sub-heaps.
+cuda = ["mnemosyne-arena/cuda", "mnemosyne-decay/cuda", "mnemosyne-local/cuda", "mnemosyne-heap?/cuda"]
 
 [lints]
 workspace = true

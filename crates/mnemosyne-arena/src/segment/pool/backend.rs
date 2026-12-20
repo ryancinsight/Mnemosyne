@@ -135,10 +135,15 @@ impl_has_segment_pool!(
     mnemosyne_backend::MemoryBackendWrapper,
     WRAPPER_BACKEND_POOLS
 );
+#[cfg(feature = "cuda")]
 impl_has_segment_pool!(mnemosyne_backend::CudaUnifiedBackend, CUDA_BACKEND_POOLS);
+#[cfg(feature = "cuda")]
 impl_has_segment_pool!(mnemosyne_backend::CudaDeviceBackend, CUDA_DEVICE_POOLS);
+#[cfg(feature = "cuda")]
 impl_has_segment_pool!(mnemosyne_backend::CudaHbmBackend, CUDA_HBM_POOLS);
+#[cfg(feature = "cuda")]
 impl_has_segment_pool!(mnemosyne_backend::CudaGddrBackend, CUDA_GDDR_POOLS);
+#[cfg(feature = "cuda")]
 impl_has_segment_pool!(
     mnemosyne_backend::CudaHostPinnedBackend,
     CUDA_HOST_PINNED_POOLS
