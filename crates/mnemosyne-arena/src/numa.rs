@@ -25,10 +25,44 @@ pub const MAX_NUMA_NODES: usize = 1024;
 /// requested memory policy.
 pub const MPOL_MF_STRICT: u32 = 1;
 
+/// Returns the OS virtual memory page size in bytes, if reported by the host.
+#[cfg(unix)]
+#[must_use]
+pub fn os_page_size() -> Option<usize> {
+    // SAFETY: `_SC_PAGESIZE` is a valid `sysconf` selector with no pointer args.
+    let page = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
+    usize::try_from(page).ok().filter(|&n| n > 0)
+}
+
+/// Returns the OS virtual memory page size in bytes, if reported by the host.
+#[cfg(windows)]
+#[must_use]
+pub fn os_page_size() -> Option<usize> {
+    use core::mem::MaybeUninit;
+    use windows_sys::Win32::System::SystemInformation::{GetSystemInfo, SYSTEM_INFO};
+
+    let mut info = MaybeUninit::<SYSTEM_INFO>::uninit();
+    // SAFETY: `GetSystemInfo` initializes the entire valid, writable `SYSTEM_INFO`.
+    let info = unsafe {
+        GetSystemInfo(info.as_mut_ptr());
+        info.assume_init()
+    };
+    usize::try_from(info.dwPageSize).ok().filter(|&n| n > 0)
+}
+
+/// Returns the OS virtual memory page size in bytes, if reported by the host.
+#[cfg(not(any(unix, windows)))]
+#[must_use]
+pub fn os_page_size() -> Option<usize> {
+    None
+}
+
+/// `MPOL_BIND` memory-policy mode constant on Linux.
 #[cfg(all(target_os = "linux", not(miri)))]
-const MPOL_BIND: core::ffi::c_ulong = 2;
+pub const MPOL_BIND: core::ffi::c_ulong = 2;
+/// `MPOL_INTERLEAVE` memory-policy mode constant on Linux.
 #[cfg(all(target_os = "linux", not(miri)))]
-const MPOL_INTERLEAVE: core::ffi::c_ulong = 3;
+pub const MPOL_INTERLEAVE: core::ffi::c_ulong = 3;
 #[cfg(all(target_os = "linux", not(miri)))]
 const NODEMASK_BITS: usize = core::mem::size_of::<core::ffi::c_ulong>() * 8;
 #[cfg(all(target_os = "linux", not(miri)))]
@@ -231,6 +265,40 @@ pub unsafe fn bind_segment_to_numa_node(ptr: *mut u8, len: usize, numa_node: Num
 #[cfg(not(all(target_os = "linux", not(miri))))]
 #[inline]
 pub unsafe fn bind_segment_to_numa_node(_ptr: *mut u8, _len: usize, _numa_node: NumaNodeId) {}
+
+/// Queries the active Linux memory policy mode for the page containing `ptr`.
+///
+/// # Errors
+///
+/// Returns the kernel `errno` if `get_mempolicy(MPOL_F_ADDR)` fails, or
+/// `libc::EINVAL` if the returned mode is negative.
+///
+/// # Safety
+///
+/// `ptr` must point to a mapped virtual address valid for the duration of the
+/// syscall.
+#[cfg(all(target_os = "linux", not(miri)))]
+pub unsafe fn query_page_policy(ptr: *const u8) -> Result<core::ffi::c_ulong, i32> {
+    const MPOL_F_ADDR: core::ffi::c_ulong = 1 << 1;
+    let mut mode: core::ffi::c_int = 0;
+    // SAFETY: `mode` is initialized and writable for the syscall; `MPOL_F_ADDR`
+    // queries the policy at `ptr` without writing `nodemask` (`null`, len 0).
+    let res = unsafe {
+        libc::syscall(
+            libc::SYS_get_mempolicy,
+            &raw mut mode,
+            core::ptr::null_mut::<core::ffi::c_ulong>(),
+            0usize,
+            ptr,
+            MPOL_F_ADDR,
+        )
+    };
+    if res < 0 {
+        // SAFETY: `__errno_location` returns the calling thread's errno slot.
+        return Err(unsafe { *libc::__errno_location() });
+    }
+    core::ffi::c_ulong::try_from(mode).map_err(|_| libc::EINVAL)
+}
 
 #[cfg(all(test, target_os = "linux", not(miri)))]
 mod tests {

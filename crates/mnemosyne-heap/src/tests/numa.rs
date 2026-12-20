@@ -91,18 +91,17 @@ fn bind_to_node_on_fresh_allocation_is_ok() {
 
 #[cfg(target_os = "linux")]
 #[test]
-fn bind_to_node_rejects_out_of_range_node() {
+fn bind_to_node_rejects_out_of_range_node_and_unaligned_ptr() {
     let layout = Layout::from_size_align(4096, 4096).expect("valid layout");
     // SAFETY: fresh allocation, released below.
     let ptr = unsafe { std::alloc::alloc(layout) };
     assert!(!ptr.is_null(), "std alloc succeeds");
-    // SAFETY: `ptr` is live; the wrapper rejects the id before any kernel
-    // call, so this is deterministic on every Linux system.
-    let result = unsafe { bind_to_node(ptr, layout.size(), NumaNodeId::new(u32::MAX)) };
-    assert!(
-        matches!(result, Err(NumaError::InvalidNode { .. })),
-        "out-of-range node id is rejected by the wrapper: {result:?}"
-    );
+    // SAFETY: `ptr` is live; both checks return before any kernel call.
+    let bad_node = unsafe { bind_to_node(ptr, layout.size(), NumaNodeId::new(u32::MAX)) };
+    assert!(matches!(bad_node, Err(NumaError::InvalidNode { .. })));
+    // SAFETY: `ptr.add(8)` stays inside the live page and fails before syscall.
+    let unaligned = unsafe { bind_to_node(ptr.add(8), 64, NumaNodeId::ZERO) };
+    assert!(matches!(unaligned, Err(NumaError::Unaligned { .. })));
     // SAFETY: deallocate exactly the allocation `ptr` came from.
     unsafe { std::alloc::dealloc(ptr, layout) };
 }
