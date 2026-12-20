@@ -93,7 +93,7 @@ pub unsafe fn usable_size(ptr: *mut u8) -> usize {
 /// Returns the usable byte size of a large/huge allocation from its metadata
 /// slot, reusing an already-resolved mapping `donor`.
 ///
-/// `pages[0].alloc_count` stores the requested payload size, not the allocator's
+/// `Segment::requested_bytes` stores the requested payload size, not the allocator's
 /// reservation. Large and huge mappings may include alignment or prefix slack,
 /// so the actual usable span is the distance from `ptr` to the end of the
 /// recorded raw mapping (`huge_mapping_suffix_from`), not the requested payload

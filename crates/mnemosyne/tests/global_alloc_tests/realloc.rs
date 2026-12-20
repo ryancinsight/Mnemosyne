@@ -348,3 +348,63 @@ fn test_secure_huge_usable_size_grow_and_free_stays_within_committed_range() {
         secure.dealloc(sec_ptr, layout);
     }
 }
+
+fn assert_large_to_small_shrink<
+    P: mnemosyne::AllocPolicy
+        + mnemosyne_local::PolicySlotSelection<mnemosyne_backend::MemoryBackendWrapper>,
+>() {
+    let allocator = MnemosyneAllocator::<P>::new();
+    for align in [1usize, 64usize] {
+        let old_layout = Layout::from_size_align(20_000, align).expect("valid old layout");
+        let new_layout = Layout::from_size_align(10_000, align).expect("valid new layout");
+        // SAFETY: `old_layout`/`new_layout` are valid and describe the live
+        // allocation returned by `allocator`; `realloc` replaces `ptr` before
+        // `dealloc` frees `shrunk` with `new_layout`.
+        unsafe {
+            let ptr = allocator.alloc(old_layout);
+            assert!(!ptr.is_null(), "setup alloc failed for align {align}");
+            assert!(usable_size(ptr) > 16 * 1024, "expected direct mapping");
+            core::ptr::write_bytes(ptr, 0x5A, new_layout.size());
+            core::ptr::write_bytes(ptr.add(new_layout.size()), 0xA5, 64);
+
+            let shrunk = allocator.realloc(ptr, old_layout, new_layout.size());
+            assert!(!shrunk.is_null(), "shrink failed for align {align}");
+            assert_ne!(shrunk, ptr, "shrink to small class must leave huge block");
+            assert_eq!(shrunk.align_offset(align), 0, "lost alignment {align}");
+            assert!(
+                usable_size(shrunk) <= 16 * 1024,
+                "expected real small block"
+            );
+            let prefix = core::slice::from_raw_parts(shrunk, new_layout.size());
+            assert!(prefix.iter().all(|&b| b == 0x5A));
+            allocator.dealloc(shrunk, new_layout);
+        }
+    }
+    // Verify over-aligned small shrinks stay small and aligned.
+    for (old_size, new_size, align) in [(100usize, 50usize, 64usize), (200, 100, 64)] {
+        let old_layout = Layout::from_size_align(old_size, align).expect("valid old layout");
+        let new_layout = Layout::from_size_align(new_size, align).expect("valid new layout");
+        // SAFETY: Same live-allocation `alloc -> realloc -> dealloc` contract.
+        unsafe {
+            let ptr = allocator.alloc(old_layout);
+            assert!(!ptr.is_null());
+            core::ptr::write_bytes(ptr, 0x3C, new_size);
+            let shrunk = allocator.realloc(ptr, old_layout, new_size);
+            assert_eq!(shrunk, ptr);
+            assert_eq!(shrunk.align_offset(align), 0);
+            assert!(usable_size(shrunk) <= 16 * 1024);
+            let prefix = core::slice::from_raw_parts(shrunk, new_size);
+            assert!(prefix.iter().all(|&b| b == 0x3C));
+            allocator.dealloc(shrunk, new_layout);
+        }
+    }
+}
+
+#[test]
+fn test_realloc_large_to_small_shrink_all_policies() {
+    let _guard = lock_test();
+    assert_large_to_small_shrink::<StandardPolicy>();
+    assert_large_to_small_shrink::<SecurePolicy>();
+    assert_large_to_small_shrink::<HardenedPolicy>();
+    purge();
+}

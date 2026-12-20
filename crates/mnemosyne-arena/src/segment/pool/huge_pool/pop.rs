@@ -122,7 +122,7 @@ impl GlobalHugePool {
 
             if let Some(segment) = popped {
                 // SAFETY: the pop transferred exclusive ownership of `segment`
-                // to this caller, so reading its page-0 `block_size` is sound.
+                // to this caller, so reading its `huge_mapping_bytes` is sound.
                 let block_size = unsafe { (*segment).huge_mapping_bytes.get() };
                 pool_node
                     .total_count

@@ -277,3 +277,42 @@ fn heap_huge_usable_size_grow_stays_within_committed_range() {
         heap.free_uninit(&mut token, grown);
     });
 }
+
+fn assert_heap_large_to_small_shrink<
+    P: mnemosyne_core::policy::AllocPolicy
+        + mnemosyne_local::PolicySlotSelection<MemoryBackendWrapper>,
+>() {
+    for align in [1usize, 64usize] {
+        let old_layout = test_layout(20_000, align);
+        let new_size = 10_000;
+        scope::<P, MemoryBackendWrapper, _, _>(|heap, mut token| {
+            let block = heap.alloc(&token, old_layout).expect("heap huge alloc");
+            let old_ptr = block.as_ptr();
+            // SAFETY: `old_ptr` is a live block allocated with `old_layout`
+            // from this heap, covering at least `new_size` initialized bytes.
+            assert!(unsafe { mnemosyne_local::usable_size(old_ptr) } > 16 * 1024);
+            // SAFETY: `old_ptr` covers `old_layout.size() > new_size` bytes.
+            unsafe { core::ptr::write_bytes(old_ptr, 0x5A, new_size) };
+            let shrunk = heap
+                .realloc(&mut token, block, old_layout, new_size)
+                .expect("heap shrink")
+                .expect("nonzero");
+            assert_ne!(shrunk.as_ptr(), old_ptr);
+            assert_eq!(shrunk.as_ptr().align_offset(align), 0);
+            // SAFETY: `shrunk` is a live block covering `new_size` initialized bytes.
+            assert!(unsafe { mnemosyne_local::usable_size(shrunk.as_ptr()) } <= 16 * 1024);
+            // SAFETY: `realloc` preserved the `new_size`-byte `0x5A` prefix.
+            let prefix = unsafe { core::slice::from_raw_parts(shrunk.as_ptr(), new_size) };
+            assert!(prefix.iter().all(|&b| b == 0x5A));
+            heap.free_uninit(&mut token, shrunk);
+        });
+    }
+}
+
+#[test]
+fn heap_large_to_small_shrink_all_policies() {
+    let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    assert_heap_large_to_small_shrink::<StandardPolicy>();
+    assert_heap_large_to_small_shrink::<mnemosyne_core::policy::SecurePolicy>();
+    assert_heap_large_to_small_shrink::<mnemosyne_core::policy::HardenedPolicy>();
+}
