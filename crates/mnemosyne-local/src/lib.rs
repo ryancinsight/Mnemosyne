@@ -15,7 +15,6 @@ pub mod miri_cleanup;
 #[cfg(miri)]
 pub use miri_cleanup::miri_cleanup_pools;
 
-pub mod fast_path_cache;
 pub mod local_alloc;
 pub mod per_cpu;
 pub mod tls;
@@ -55,9 +54,6 @@ pub use bin_stats::{
     BinSnapshot, all_bin_snapshots, alloc_distribution, bin_snapshot, flush_tls_stats,
     hottest_class, reset_bin_stats, reset_generation_count, summary_line, total_alloc_count,
     total_internal_fragmentation, total_live_bytes, total_requested_bytes,
-};
-pub use fast_path_cache::{
-    FastPathCacheConfig, FastPathCacheManager, FastPathEfficiencyMetrics, SizeClassCache,
 };
 pub use free::{thread_free, thread_free_layout};
 pub use local_alloc::{SizeClassOccupancy, ThreadAllocator, ThreadAllocatorStats};

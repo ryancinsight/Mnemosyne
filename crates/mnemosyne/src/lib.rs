@@ -38,11 +38,10 @@ pub use mnemosyne_heap::{
     ReallocFailure, SyncRegionToken, ThreadLocalToken, scope as branded_scope, sync_scope,
 };
 pub use mnemosyne_local::{
-    BinSnapshot, FastPathCacheConfig, FastPathCacheManager, FastPathEfficiencyMetrics,
-    LocalAllocatorSelector, SizeClassCache, SizeClassOccupancy, all_bin_snapshots,
-    alloc_distribution, bin_snapshot, flush_tls_stats, hottest_class, reset_bin_stats,
-    reset_generation_count, summary_line, total_alloc_count, total_internal_fragmentation,
-    total_live_bytes, total_requested_bytes, usable_size,
+    BinSnapshot, LocalAllocatorSelector, SizeClassOccupancy, all_bin_snapshots, alloc_distribution,
+    bin_snapshot, flush_tls_stats, hottest_class, reset_bin_stats, reset_generation_count,
+    summary_line, total_alloc_count, total_internal_fragmentation, total_live_bytes,
+    total_requested_bytes, usable_size,
 };
 pub use mnemosyne_prof::{
     disable_leak_detector, disable_profiling, dump_leaks, dump_profile, enable_leak_detector,
