@@ -1,18 +1,25 @@
 //! Layout constants for the Mnemosyne memory allocator.
 //!
-//! Sizes stay `usize` until aequitas can construct an exact integer byte
-//! count. Alignments that used to be the same `usize` as a size have a
-//! parallel [`crate::Align`] constant.
-//!
-//! TODO(aequitas#223): `SEGMENT_SIZE`, `ALLOC_PAGE_BYTES`,
-//! `MAX_SMALL_ALLOC_SIZE`, and `MIN_BLOCK_SIZE` should be
-//! `aequitas::Information` in integer `Byte`. `Information<f64>` cannot
-//! round-trip every length this allocator maps.
+//! Raw `usize` constants stay available for bitmask address rounding
+//! (`addr & !(SEGMENT_SIZE - 1)`) and layout arithmetic. Alignments have
+//! parallel [`crate::Align`] constants, and core sizes have parallel exact
+//! [`crate::quantity::Information`] (`Byte`) constants backed by `aequitas`.
 
 use crate::align::Align;
+use crate::quantity::Information;
+
+const fn exact_bytes_info(bytes: usize) -> Information<usize> {
+    match bytes.checked_mul(8) {
+        Some(bits) => Information::from_base(bits),
+        None => panic!("constant byte count overflows Information<usize> bits"),
+    }
+}
 
 /// The size of a segment (2MB).
 pub const SEGMENT_SIZE: usize = 2 * 1024 * 1024;
+
+/// [`SEGMENT_SIZE`] as an exact `aequitas` [`Information`] count.
+pub const SEGMENT_INFORMATION: Information<usize> = exact_bytes_info(SEGMENT_SIZE);
 
 /// The alignment of a segment (2MB).
 pub const SEGMENT_ALIGN: usize = SEGMENT_SIZE;
@@ -34,12 +41,18 @@ pub const SEGMENT_ALIGNMENT: Align = unsafe { Align::new_unchecked(SEGMENT_ALIGN
 /// [`OS_PAGE_BYTES`].
 pub const ALLOC_PAGE_BYTES: usize = 64 * 1024;
 
+/// [`ALLOC_PAGE_BYTES`] as an exact `aequitas` [`Information`] count.
+pub const ALLOC_PAGE_INFORMATION: Information<usize> = exact_bytes_info(ALLOC_PAGE_BYTES);
+
 /// Minimum native operating-system page, in bytes.
 ///
 /// Distinct from [`ALLOC_PAGE_BYTES`]. Guard installation and OS allocation
 /// alignment use this minimum; a host with 16 KiB pages rounds a request up
 /// to its real page, which is what `system_page_size` already does.
 pub const OS_PAGE_BYTES: usize = 4096;
+
+/// [`OS_PAGE_BYTES`] as an exact `aequitas` [`Information`] count.
+pub const OS_PAGE_INFORMATION: Information<usize> = exact_bytes_info(OS_PAGE_BYTES);
 
 /// [`ALLOC_PAGE_BYTES`] as an alignment.
 ///
@@ -68,11 +81,17 @@ pub const PAGES_PER_SEGMENT: usize = SEGMENT_SIZE / ALLOC_PAGE_BYTES;
 /// 12288, 14336, 16384) now pack four to twelve blocks per 64KB page.
 pub const MAX_SMALL_ALLOC_SIZE: usize = 16 * 1024;
 
+/// [`MAX_SMALL_ALLOC_SIZE`] as an exact `aequitas` [`Information`] count.
+pub const MAX_SMALL_ALLOC_INFORMATION: Information<usize> = exact_bytes_info(MAX_SMALL_ALLOC_SIZE);
+
 /// The smallest size-class block, in bytes.
 ///
 /// This is the allocation fast-path alignment ceiling: requests whose
 /// alignment is no larger than this value can be served from small pages.
 pub const MIN_BLOCK_SIZE: usize = 16;
+
+/// [`MIN_BLOCK_SIZE`] as an exact `aequitas` [`Information`] count.
+pub const MIN_BLOCK_INFORMATION: Information<usize> = exact_bytes_info(MIN_BLOCK_SIZE);
 
 /// [`MIN_BLOCK_SIZE`] as an alignment. Requests whose alignment is no larger
 /// than this are served from small pages without a stride check.

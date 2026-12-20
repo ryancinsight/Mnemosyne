@@ -4,11 +4,16 @@
 //! profiler interval, and a reclaimed-byte threshold from being the same
 //! `usize`. They are roles, not a unit system.
 //!
-//! TODO(aequitas#223): the integer payloads should become `aequitas::Information`
-//! counted in an exact integer `Byte`. That construction is not in aequitas
-//! 0.11.0 (`Information` is float-only, and the only information unit is
-//! `Bit`). Storing `Information<f64>` would round byte counts above 2^53 and
-//! change allocator results, so the payload stays the integer it already was.
+//! Internal payloads stay exact `u32`/`usize` byte integers so hot paths avoid
+//! bit-shifts, `Page`/`Segment` layouts stay unchanged, and the full `usize`
+//! domain remains representable (including `wasm32` lengths above `512 MiB`
+//! where `bytes * 8` overflows `usize`). Checked, lossless conversions to and
+//! from `aequitas` 0.12 exact integer [`Information`] (`Byte`) values live in
+//! `information`.
+
+mod information;
+
+pub use information::{Byte, Information, IntegerUnitError};
 
 use core::fmt;
 
@@ -18,7 +23,6 @@ use core::fmt;
 /// (16 KiB). A huge mapping length does not belong here: it does not fit.
 ///
 /// [`MAX_SMALL_ALLOC_SIZE`]: crate::constants::MAX_SMALL_ALLOC_SIZE
-// TODO(aequitas#223): store an exact integer `Byte` count.
 #[repr(transparent)]
 #[derive(Clone, Copy, Default, Eq, PartialEq, Ord, PartialOrd, Hash)]
 pub struct BlockBytes(u32);
@@ -89,7 +93,6 @@ impl fmt::Display for BlockBytes {
 ///
 /// Distinct from [`BlockBytes`]: the request is not the size-class stride the
 /// page records, and passing one where the other is required does not compile.
-// TODO(aequitas#223): store an exact integer `Byte` count.
 #[repr(transparent)]
 #[derive(Clone, Copy, Default, Eq, PartialEq, Ord, PartialOrd, Hash)]
 pub struct RequestedBytes(usize);
@@ -123,7 +126,6 @@ impl fmt::Debug for RequestedBytes {
 ///
 /// This is `usize`, not [`BlockBytes`]. The mapping length used to be stored
 /// in the page's `u32` block field, which truncates at 4 GiB.
-// TODO(aequitas#223): store an exact integer `Byte` count.
 #[repr(transparent)]
 #[derive(Clone, Copy, Default, Eq, PartialEq, Ord, PartialOrd, Hash)]
 pub struct HugeMappingBytes(usize);
@@ -161,7 +163,6 @@ impl fmt::Debug for HugeMappingBytes {
 }
 
 /// Mean byte distance between profiler samples.
-// TODO(aequitas#223): store an exact integer `Byte` count.
 #[repr(transparent)]
 #[derive(Clone, Copy, Default, Eq, PartialEq, Ord, PartialOrd, Hash)]
 pub struct SampleInterval(usize);
@@ -194,7 +195,6 @@ impl fmt::Debug for SampleInterval {
 /// Byte weight of one profiler sample.
 ///
 /// A sample count is not a weight. Folding a profile adds weights.
-// TODO(aequitas#223): store an exact integer `Byte` count.
 #[repr(transparent)]
 #[derive(Clone, Copy, Default, Eq, PartialEq, Ord, PartialOrd, Hash)]
 pub struct SampleWeight(usize);
@@ -273,7 +273,6 @@ impl fmt::Display for SampleWeight {
 /// [`crate::route()`] is not involved; the two parameters of the old
 /// `next_interval(current_ms, base_ms, freed)` split so the byte argument
 /// cannot be passed as a duration.
-// TODO(aequitas#223): store an exact integer `Byte` count.
 #[repr(transparent)]
 #[derive(Clone, Copy, Default, Eq, PartialEq, Ord, PartialOrd, Hash)]
 pub struct ReclaimedBytes(usize);

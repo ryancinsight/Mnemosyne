@@ -15,6 +15,17 @@
   on drop across all platforms) instead of a raw `NonNull<u8>`, and on Linux
   propagates `mbind(MPOL_INTERLEAVE)` failures as `NumaError::Syscall`.
 
+### Added
+
+- **#306**: Adopted `aequitas 0.12.0` in `mnemosyne-core` with lossless,
+  checked `Information<usize|u64>` (`Byte`) interoperability across
+  `BlockBytes`, `RequestedBytes`, `HugeMappingBytes`, `SampleInterval`,
+  `SampleWeight`, `ReclaimedBytes`, and `FreedExtent`, plus typed
+  `SEGMENT_INFORMATION`, `ALLOC_PAGE_INFORMATION`, `OS_PAGE_INFORMATION`,
+  `MAX_SMALL_ALLOC_INFORMATION`, and `MIN_BLOCK_INFORMATION` constants.
+  Internal `#[repr(transparent)]` payloads remain exact byte integers to keep
+  zero hot-path cost and full `usize` range (including `wasm32`).
+
 ### Fixed
 
 - **#375**: Guarded `std::thread_local!` bootstrap and teardown in

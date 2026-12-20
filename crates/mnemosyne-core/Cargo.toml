@@ -15,6 +15,7 @@ categories.workspace = true
 name = "mnemosyne_core"
 
 [dependencies]
+aequitas = { workspace = true }
 themis = { workspace = true }
 
 # Platform-native `pthread_key_t` and pthread TLS FFI (avoids hand-declaring
