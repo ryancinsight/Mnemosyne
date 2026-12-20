@@ -33,7 +33,6 @@
 extern crate alloc;
 
 pub mod backends;
-mod compat;
 pub mod guard;
 pub mod mapping;
 pub mod recorders;

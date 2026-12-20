@@ -1,5 +1,29 @@
 # Changelog
 
+## Mnemosyne 0.13.0 cohort - Unreleased
+
+### Breaking
+
+- [minor] `mnemosyne-memory` 0.13.0, `mnemosyne-memory-core` 0.5.0,
+  `mnemosyne-backend` 0.7.0, `mnemosyne-prof` 0.4.0, `mnemosyne-hardened` 0.4.0,
+  `mnemosyne-arena` 0.10.0, `mnemosyne-decay` 0.6.0, `mnemosyne-local` 0.10.0,
+  `mnemosyne-heap` 0.10.0, and `mnemosyne-c-shim` 0.4.0 (opens the 0.13.0
+  breaking cohort; `mnemosyne-build-util` stays 0.2.1):
+  - **Drop legacy `mnemosyne-core-03` compat shim (M3d)**: removed
+    `mnemosyne-backend`'s dual `mnemosyne-memory-core 0.3.1` `MemoryBackend`
+    implementations, `src/compat.rs`, `tests/compat.rs`, and the obsolete
+    `backend-compat.yml` workflow (`mnemosyne-backend 0.6.3` is the final
+    `0.6.x` release retaining the core `0.3` compat shim).
+
+### Changed
+
+- [minor] Consolidated `checked_align_up` and `Xorshift64` PRNG into
+  `mnemosyne-memory-core` (`align` / `prng`, M3a), unified Linux `SYS_mbind`
+  and 1024-node `Nodemask` in `mnemosyne-arena/src/numa.rs` (M3b), pruned the
+  unused Linux `libc` dependency from `mnemosyne-heap`, simplified
+  `backends/unix.rs` `map_pages`/`hint_hugepage`, and removed redundant
+  `mnemosyne-memory-core@0.4` disambiguators from `ci.yml`.
+
 ## Unreleased
 
 ### Changed

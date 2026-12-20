@@ -106,7 +106,7 @@ unsafe extern "C" {
 /// `ptr` must be the base of a mapping of at least `length` bytes, and
 /// `length` must be the exact mapped length.
 #[inline]
-unsafe fn hint_hugepage(ptr: *mut u8, length: usize, preference: &core::sync::atomic::AtomicBool) {
+unsafe fn hint_hugepage(ptr: *mut u8, length: usize) {
     // Miri only emulates MADV_NORMAL/RANDOM/SEQUENTIAL/WILLNEED, not
     // MADV_HUGEPAGE ("unsupported operation"). This hint is best-effort and
     // already discards its result on real Linux, so skipping the actual
@@ -114,7 +114,10 @@ unsafe fn hint_hugepage(ptr: *mut u8, length: usize, preference: &core::sync::at
     // unaffected since `cfg(miri)` never holds outside `cargo miri`.
     #[cfg(all(target_os = "linux", not(miri)))]
     {
-        if length >= SEGMENT_SIZE && preference.load(core::sync::atomic::Ordering::Relaxed) {
+        if length >= SEGMENT_SIZE
+            && mnemosyne_core::options::ENABLE_HUGEPAGE_HINT
+                .load(core::sync::atomic::Ordering::Relaxed)
+        {
             // SAFETY: caller guarantees the mapping covers `length` bytes; madvise
             // is advisory and never invalidates the mapping on failure.
             let _ = unsafe { madvise(ptr as *mut c_void, length, MADV_HUGEPAGE) };
@@ -130,7 +133,6 @@ unsafe fn hint_hugepage(ptr: *mut u8, length: usize, preference: &core::sync::at
         // across Unix targets without a dead-argument warning.
         let _ = ptr;
         let _ = length;
-        let _ = preference;
     }
 }
 
@@ -142,15 +144,12 @@ unsafe fn hint_hugepage(ptr: *mut u8, length: usize, preference: &core::sync::at
 pub struct DefaultBackend;
 
 impl DefaultBackend {
-    /// Map pages using the calling core's huge-page preference.
+    /// Map anonymous private pages and apply the advisory huge-page hint.
     ///
     /// # Safety
     ///
     /// The size must be nonzero and a multiple of the system page size.
-    pub(crate) unsafe fn map_pages(
-        size: usize,
-        preference: &core::sync::atomic::AtomicBool,
-    ) -> *mut u8 {
+    pub(crate) unsafe fn map_pages(size: usize) -> *mut u8 {
         // SAFETY: Raw system call to mmap to establish a private anonymous page mapping.
         // Size must be page-aligned and non-zero.
         let ptr = unsafe {
@@ -169,7 +168,7 @@ impl DefaultBackend {
         let ptr = ptr as *mut u8;
         // SAFETY: ptr is a valid mapping of `size` bytes. The hint is advisory
         // and may be ignored by the kernel without affecting the mapping.
-        unsafe { hint_hugepage(ptr, size, preference) };
+        unsafe { hint_hugepage(ptr, size) };
         ptr
     }
 }
@@ -194,7 +193,7 @@ impl mnemosyne_core::MemoryBackend for DefaultBackend {
     /// The size must be a multiple of the system page size (usually 4KB).
     unsafe fn allocate(size: usize) -> *mut u8 {
         // SAFETY: the caller supplies a nonzero, page-aligned length.
-        unsafe { Self::map_pages(size, &mnemosyne_core::options::ENABLE_HUGEPAGE_HINT) }
+        unsafe { Self::map_pages(size) }
     }
 
     /// Releases virtual memory pages previously allocated with `allocate`.
