@@ -5,7 +5,7 @@ Heap profiling runtime for the
 
 ```toml
 [dependencies]
-mnemosyne-prof = "0.4"
+mnemosyne-prof = "1.0.0-rc.1"
 ```
 
 Three facilities, all reached through the `on_alloc` / `on_free` entry points

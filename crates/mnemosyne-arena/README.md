@@ -5,7 +5,7 @@ Segment arenas, page slicing, and orphan pools for the
 
 ```toml
 [dependencies]
-mnemosyne-arena = "0.10"
+mnemosyne-arena = "1.0.0-rc.1"
 ```
 
 ## Geometry
