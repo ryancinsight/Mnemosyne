@@ -41,7 +41,7 @@ pub(crate) fn do_allocate<B: MemoryBackend>(size: usize) -> *mut u8 {
     account_mapping(ptr, size)
 }
 
-/// Apply the same telemetry to successful mappings from either core.
+/// Record telemetry for a confirmed mapping.
 #[inline(always)]
 pub(crate) fn account_mapping(ptr: *mut u8, size: usize) -> *mut u8 {
     if !ptr.is_null() {
