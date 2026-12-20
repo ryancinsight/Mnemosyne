@@ -242,8 +242,10 @@ fn huge_pool_concurrent_push_pop_and_take_all_preserve_bytes() {
             for i in 0..ITERS {
                 if (t + i) % 3 == 0 {
                     pool.check_and_repush_bucket(0, 1, THREADS * SIZE);
+                // SAFETY: `pop` transfers exclusive ownership of the returned segment.
                 } else if let Some(seg) = unsafe { pool.pop(SIZE, NODE) } {
                     pool.assert_bucket_bytes_within(0, 1, THREADS * SIZE);
+                    // SAFETY: `seg` is exclusively owned and re-pushed once per pop.
                     unsafe { assert!(pool.try_push(seg, NODE)) };
                 }
             }
@@ -256,7 +258,9 @@ fn huge_pool_concurrent_push_pop_and_take_all_preserve_bytes() {
     assert_eq!(pool.retained_blocks(), THREADS);
     assert_eq!(pool.retained_bytes(), THREADS * SIZE);
     for _ in 0..THREADS {
+        // SAFETY: draining exclusively owned segments after all workers joined.
         let seg = unsafe { pool.pop(SIZE, NODE) }.expect("segment must remain cached");
+        // SAFETY: each drained pointer originated from `Box::into_raw` once.
         unsafe { drop(Box::from_raw(seg)) };
     }
     assert_eq!(pool.retained_blocks(), 0);
@@ -300,6 +304,7 @@ fn huge_pool_purge_retains_segments_when_unmap_returns_false() {
     assert_eq!(pool.retained_blocks(), 1);
     assert_eq!(pool.retained_bytes(), BLOCK_SIZE);
 
+    // SAFETY: exclusive pool access; pops back the single retained `seg`.
     let recovered = unsafe { pool.pop(BLOCK_SIZE, NumaNodeId::ZERO) }
         .expect("refused-unmap segment must stay cached in the pool");
     assert_eq!(recovered, seg);
@@ -308,5 +313,6 @@ fn huge_pool_purge_retains_segments_when_unmap_returns_false() {
 
     // SAFETY: second deallocate succeeds and cleans up the registry entry.
     assert!(unsafe { crate::mapping::unmap::<RefusingPurgeBackend>(mapping, BLOCK_SIZE) });
+    // SAFETY: `recovered` came from `Box::into_raw` and is reclaimed once here.
     unsafe { drop(Box::from_raw(recovered)) };
 }
