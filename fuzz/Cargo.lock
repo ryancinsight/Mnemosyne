@@ -127,20 +127,20 @@ dependencies = [
 
 [[package]]
 name = "mnemosyne-arena"
-version = "0.9.0"
+version = "0.9.1"
 dependencies = [
  "libc",
  "mnemosyne-backend",
- "mnemosyne-memory-core 0.4.0",
+ "mnemosyne-memory-core 0.4.1",
  "themis-topology",
 ]
 
 [[package]]
 name = "mnemosyne-backend"
-version = "0.6.2"
+version = "0.6.3"
 dependencies = [
  "mnemosyne-memory-core 0.3.1",
- "mnemosyne-memory-core 0.4.0",
+ "mnemosyne-memory-core 0.4.1",
 ]
 
 [[package]]
@@ -154,7 +154,7 @@ dependencies = [
  "libc",
  "mnemosyne-backend",
  "mnemosyne-local",
- "mnemosyne-memory-core 0.4.0",
+ "mnemosyne-memory-core 0.4.1",
  "mnemosyne-prof",
 ]
 
@@ -164,7 +164,7 @@ version = "0.5.0"
 dependencies = [
  "mnemosyne-arena",
  "mnemosyne-backend",
- "mnemosyne-memory-core 0.4.0",
+ "mnemosyne-memory-core 0.4.1",
 ]
 
 [[package]]
@@ -174,19 +174,19 @@ dependencies = [
  "libc",
  "libfuzzer-sys",
  "mnemosyne-c-shim",
- "mnemosyne-memory-core 0.4.0",
+ "mnemosyne-memory-core 0.4.1",
 ]
 
 [[package]]
 name = "mnemosyne-local"
-version = "0.9.0"
+version = "0.9.1"
 dependencies = [
  "melinoe",
  "mnemosyne-arena",
  "mnemosyne-backend",
  "mnemosyne-build-util",
  "mnemosyne-decay",
- "mnemosyne-memory-core 0.4.0",
+ "mnemosyne-memory-core 0.4.1",
  "mnemosyne-prof",
  "themis-topology",
 ]
@@ -199,18 +199,18 @@ checksum = "81ea4a99196d4984385aaf1865273d0feec9c03552b6edf84825f8e16f46f1e2"
 
 [[package]]
 name = "mnemosyne-memory-core"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "themis-topology",
 ]
 
 [[package]]
 name = "mnemosyne-prof"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "backtrace",
  "mnemosyne-build-util",
- "mnemosyne-memory-core 0.4.0",
+ "mnemosyne-memory-core 0.4.1",
 ]
 
 [[package]]
