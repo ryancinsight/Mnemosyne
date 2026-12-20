@@ -5,7 +5,7 @@ Background decay and reclamation for
 
 ```toml
 [dependencies]
-mnemosyne-decay = "0.3"
+mnemosyne-decay = "0.6"
 ```
 
 Segments freed by the allocator are not returned to the operating system

@@ -1,7 +1,15 @@
 //! Deterministic `no_std` pseudo-random number generation helpers.
 
+use core::num::NonZeroU64;
+
 /// Default non-zero seed shared by allocator randomization and profiler sampling.
 pub const DEFAULT_SEED: u64 = 0x0123_4567_89ab_cdef;
+
+/// [`DEFAULT_SEED`] as a [`NonZeroU64`] for const initialization of [`Xorshift64`].
+pub const DEFAULT_SEED_NON_ZERO: NonZeroU64 = match NonZeroU64::new(DEFAULT_SEED) {
+    Some(seed) => seed,
+    None => unreachable!(),
+};
 
 /// Advances a Xorshift64 state by one step without modifying it in place.
 ///
@@ -33,7 +41,10 @@ pub fn xorshift64_next(state: &mut u64) -> u64 {
 /// stall at the Xorshift64 zero fixed point.
 #[repr(transparent)]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct Xorshift64(u64);
+pub struct Xorshift64(NonZeroU64);
+
+const _: () =
+    assert!(core::mem::size_of::<Option<Xorshift64>>() == core::mem::size_of::<Xorshift64>());
 
 impl Xorshift64 {
     /// Creates a generator seeded with `seed`, falling back to [`DEFAULT_SEED`]
@@ -41,31 +52,49 @@ impl Xorshift64 {
     #[inline]
     #[must_use]
     pub const fn new(seed: u64) -> Self {
-        if seed == 0 {
-            Self(DEFAULT_SEED)
-        } else {
-            Self(seed)
+        match NonZeroU64::new(seed) {
+            Some(non_zero) => Self(non_zero),
+            None => Self(DEFAULT_SEED_NON_ZERO),
         }
+    }
+
+    /// Creates a generator from a pre-validated non-zero seed.
+    #[inline]
+    #[must_use]
+    pub const fn from_non_zero(seed: NonZeroU64) -> Self {
+        Self(seed)
     }
 
     /// Creates a generator initialized to [`DEFAULT_SEED`].
     #[inline]
     #[must_use]
     pub const fn with_default_seed() -> Self {
-        Self(DEFAULT_SEED)
+        Self(DEFAULT_SEED_NON_ZERO)
+    }
+
+    /// Returns the current non-zero internal state word.
+    #[inline]
+    #[must_use]
+    pub const fn state_non_zero(&self) -> NonZeroU64 {
+        self.0
     }
 
     /// Returns the current internal state word.
     #[inline]
     #[must_use]
     pub const fn state(&self) -> u64 {
-        self.0
+        self.0.get()
     }
 
     /// Advances the generator and returns the next pseudo-random `u64`.
     #[inline]
     pub fn next_u64(&mut self) -> u64 {
-        xorshift64_next(&mut self.0)
+        let next = xorshift64_step(self.0.get());
+        // Xorshift64 is invertible over GF(2)^64, so `next` is non-zero; the
+        // fallback avoids `unsafe` and panicking unwraps.
+        let non_zero = NonZeroU64::new(next).unwrap_or(DEFAULT_SEED_NON_ZERO);
+        self.0 = non_zero;
+        non_zero.get()
     }
 }
 
@@ -78,7 +107,11 @@ impl Default for Xorshift64 {
 
 #[cfg(test)]
 mod tests {
-    use super::{DEFAULT_SEED, Xorshift64, xorshift64_next, xorshift64_step};
+    use core::num::NonZeroU64;
+
+    use super::{
+        DEFAULT_SEED, DEFAULT_SEED_NON_ZERO, Xorshift64, xorshift64_next, xorshift64_step,
+    };
 
     #[test]
     fn default_seed_matches_reference_xorshift64_sequence() {
@@ -88,12 +121,14 @@ mod tests {
         expected ^= expected << 17;
 
         assert_eq!(xorshift64_step(DEFAULT_SEED), expected);
+        assert_eq!(DEFAULT_SEED_NON_ZERO.get(), DEFAULT_SEED);
 
         let mut state = DEFAULT_SEED;
         assert_eq!(xorshift64_next(&mut state), expected);
         assert_eq!(state, expected);
 
         let mut rng = Xorshift64::with_default_seed();
+        assert_eq!(rng.state_non_zero(), DEFAULT_SEED_NON_ZERO);
         assert_eq!(rng.next_u64(), expected);
         assert_eq!(rng.state(), expected);
         assert_ne!(rng.next_u64(), expected);
@@ -107,5 +142,8 @@ mod tests {
         let mut state = 0;
         assert_eq!(xorshift64_next(&mut state), xorshift64_step(DEFAULT_SEED));
         assert_ne!(state, 0);
+
+        let custom = NonZeroU64::new(42).expect("literal is non-zero");
+        assert_eq!(Xorshift64::from_non_zero(custom).state_non_zero(), custom);
     }
 }

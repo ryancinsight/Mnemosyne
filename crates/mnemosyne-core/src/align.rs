@@ -6,19 +6,25 @@
 //! aequitas does not own pointer alignment.
 
 use core::fmt;
+use core::num::NonZeroUsize;
 
 /// A non-zero power-of-two alignment, in bytes.
 #[repr(transparent)]
 #[derive(Clone, Copy, Eq, PartialEq, Ord, PartialOrd, Hash)]
-pub struct Align(usize);
+pub struct Align(NonZeroUsize);
+
+const _: () = assert!(core::mem::size_of::<Option<Align>>() == core::mem::size_of::<Align>());
 
 impl Align {
     /// `bytes` when it is a non-zero power of two.
     #[inline(always)]
     #[must_use]
     pub const fn new(bytes: usize) -> Option<Self> {
-        if bytes.is_power_of_two() {
-            Some(Self(bytes))
+        let Some(non_zero) = NonZeroUsize::new(bytes) else {
+            return None;
+        };
+        if non_zero.is_power_of_two() {
+            Some(Self(non_zero))
         } else {
             None
         }
@@ -33,21 +39,29 @@ impl Align {
     #[inline(always)]
     #[must_use]
     pub const unsafe fn new_unchecked(bytes: usize) -> Self {
-        Self(bytes)
+        // SAFETY: caller guarantees `bytes` is a non-zero power of two.
+        Self(unsafe { NonZeroUsize::new_unchecked(bytes) })
+    }
+
+    /// The non-zero alignment in bytes.
+    #[inline(always)]
+    #[must_use]
+    pub const fn as_non_zero(self) -> NonZeroUsize {
+        self.0
     }
 
     /// The alignment in bytes.
     #[inline(always)]
     #[must_use]
     pub const fn as_usize(self) -> usize {
-        self.0
+        self.0.get()
     }
 
     /// Rounds `addr` up to this alignment boundary, returning `None` on overflow.
     #[inline(always)]
     #[must_use]
     pub const fn align_up(self, addr: usize) -> Option<usize> {
-        checked_align_up(addr, self.0)
+        checked_align_up(addr, self.0.get())
     }
 }
 
@@ -76,17 +90,23 @@ pub const fn checked_align_up(addr: usize, align: usize) -> Option<usize> {
 
 impl fmt::Debug for Align {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(formatter, "align {}", self.0)
+        write!(formatter, "align {}", self.0.get())
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use core::num::NonZeroUsize;
+
     use super::{Align, checked_align_up};
 
     #[test]
     fn align_accepts_powers_of_two_and_rejects_the_rest() {
         assert_eq!(Align::new(16).map(Align::as_usize), Some(16));
+        assert_eq!(
+            Align::new(16).map(Align::as_non_zero),
+            NonZeroUsize::new(16)
+        );
         assert_eq!(Align::new(1).map(Align::as_usize), Some(1));
         assert!(Align::new(0).is_none());
         assert!(Align::new(24).is_none());
