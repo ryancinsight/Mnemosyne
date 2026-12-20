@@ -100,6 +100,14 @@ pub enum NumaError {
         /// The offending node identifier.
         node: NumaNodeId,
     },
+    /// The supplied pointer is not aligned to the OS page size required by
+    /// `mbind(2)`.
+    Unaligned {
+        /// The unaligned pointer address.
+        addr: usize,
+        /// The required OS page alignment in bytes.
+        page_size: usize,
+    },
 }
 
 /// Touches every page of an allocation to realize first-touch placement.
