@@ -10,8 +10,21 @@
   `LocalAllocatorSlot`, reading/writing `is_allocating` one byte past the
   allocator (OOB write from safe code). There were no in-repo callers;
   `NightlyTls` also diverged between its owner-token cache and borrowed slot.
+- **#305**: `mnemosyne_heap::numa::allocate_interleaved` now returns an owning,
+  page-granular `NumaBuffer` (released uniformly via `DefaultBackend::deallocate`
+  on drop across all platforms) instead of a raw `NonNull<u8>`, and on Linux
+  propagates `mbind(MPOL_INTERLEAVE)` failures as `NumaError::Syscall`.
 
 ### Fixed
+
+- **#305**: `bind_to_node` now validates OS page alignment
+  (`NumaError::Unaligned`) with corrected `mbind(2)` documentation,
+  `allocate_interleaved` applies `mbind(MPOL_INTERLEAVE)` to page-aligned
+  mappings (with page-rounded Windows `VirtualAllocExNuma` chunks), and
+  `TieredHeap` serves non-zero `PlacementHint::Numa` allocations from
+  dedicated page-granular mappings across `alloc`, `realloc`, and `free`
+  (sharing `mnemosyne_arena::numa::os_page_size` and keeping `TieredBlock`
+  at `32 B` on 64-bit targets).
 
 - **#307**: `mnemosyne-core::os_tls` now uses `libc::pthread_key_t` and the
   `libc` pthread TLS FFI on Unix (with `OsTlsKey = usize` / `AtomicOsTlsKey =
@@ -26,6 +39,28 @@
   Windows, zero-syscall on Unix) to re-commit before writing metadata on cache
   hit, and aligned `RawHeap::alloc_large_or_huge_init` with
   `P::ENABLE_POISONING`.
+- **#298**: Removed the dead `u32`-truncating `pages[0].alloc_count` write in
+  `allocate_large_or_huge` (leaving `Segment::requested_bytes` and
+  `Segment::huge_mapping_bytes` as the sole lossless sources), updated stale
+  page-0 comments, and added 64-bit `4 GiB` / exact `2^32`-multiple regression
+  tests.
+- **#299**: Simplified the redundant non-small shrink guard in
+  `realloc_can_reuse` (after `new_route.is_small()` rejects cross-path shrinks)
+  and added regression tests for `20_000 -> 10_000` (alignments `1` and `64`)
+  and over-aligned small shrinks across `StandardPolicy`, `SecurePolicy`,
+  `HardenedPolicy`, and `Heap`.
+- **#303**: Weighted Poisson heap samples by the Horvitz–Thompson estimator
+  `s / (1 - exp(-s / T))` using the interval `T` active at sample time (keeping
+  exact raw byte sizes in leak-detector mode and preserving `Sample` at
+  `2 * size_of::<usize>()`), and seeded each thread's sampler RNG via
+  `splitmix64` of an atomic counter and its TLS cell address.
+- **#325**: Replaced `TestLock::lock()` with poison-recovering
+  `TestLock::acquire()`, flushed `bin_stats` and reclaimed initialized TLS
+  allocator slots inside `TestLockGuard::drop` while holding the lock,
+  serialized the remaining unlocked `mnemosyne-local` unit tests under
+  `TEST_LOCK`, tightened `reclaim_returns_an_emptied_segment_to_the_pool`'s
+  measurement window, and fixed `global_alloc_tests::stats` (`test_purge`
+  concurrent TLS-teardown race + `lock_test()` poison recovery).
 
 ## Mnemosyne 1.0.0-rc.1 cohort - Unreleased
 

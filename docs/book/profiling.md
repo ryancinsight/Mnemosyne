@@ -16,11 +16,16 @@ mnemosyne::enable_profiling(512 * 1024); // mean sampled bytes
 ```
 
 The sampler debits each allocation by its size and draws the next interval
-from an exponential distribution. The setting therefore controls sampled
-bytes, not allocation count; large allocations reach the sampling boundary
-sooner than small ones. Each resident sample retains its allocation size and
-an interned stack identity. Enabling with a different interval starts a fresh
-sampling budget on each thread at its next profiled allocation.
+from an exponential distribution using a per-thread RNG seeded from a global
+counter and the thread-local cell address. The setting therefore controls
+sampled bytes, not allocation count; large allocations reach the sampling
+boundary sooner than small ones. To keep folded profiles unbiased across
+allocation sizes, each profiled sample stores its Horvitz–Thompson
+unsampling weight `s / (1 - exp(-s / T))` computed with the interval `T`
+active when the sample was taken (whereas leak-detector mode tracks every
+allocation with probability `1` and stores its exact raw size `s`). Enabling
+with a different interval starts a fresh sampling budget on each thread at its
+next profiled allocation.
 
 `dump_profile(path)` resolves sampled stacks and writes folded-stack records to
 the path in `stack1;stack2 bytes` format. It returns `std::io::Result<()>`;

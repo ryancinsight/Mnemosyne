@@ -79,15 +79,12 @@ unsafe fn init_segment_layout<B: HasSegmentPool>(
         }
     }
 
-    // Write the back-pointer and update alloc_count (live for both paths).
+    // Write the back-pointer and update requested_bytes (live for both paths).
     // SAFETY: `aligned_ptr` was just computed as the SEGMENT_ALIGN-aligned
     // base of the live mapping `raw_ptr`; `metadata_slot` is the word
     // immediately before `user_ptr`, inside the committed reserved prefix.
     unsafe {
         (*aligned_ptr).requested_bytes = RequestedBytes::new(size);
-        if let Ok(count) = u32::try_from(size) {
-            (*aligned_ptr).pages[0].alloc_count = count;
-        }
         user_ptr.cast::<*mut Segment>().sub(1).write(aligned_ptr);
     }
 
@@ -136,9 +133,9 @@ unsafe fn recommit_huge_tail_if_needed<B: HasSegmentPool>(
 /// (pool reuse) cases.
 ///
 /// For fresh mappings the invariant header fields (`raw_alloc_ptr`,
-/// `numa_node`, `block_size`) are written once before the shared layout
+/// `numa_node`, `huge_mapping_bytes`) are written once before the shared layout
 /// computation. For cached mappings those fields are already live, so only
-/// `alloc_count` and the back-pointer are refreshed.
+/// `requested_bytes` and the back-pointer are refreshed.
 ///
 /// # Safety
 ///
@@ -375,3 +372,6 @@ pub unsafe fn deallocate_large_or_huge<B: HasSegmentPool>(
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64", not(miri)))]
+mod huge_4gib_tests;

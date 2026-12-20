@@ -25,21 +25,23 @@ use themis::NumaNodeId;
     ignore = "NUMA placement uses unsupported platform calls under Miri"
 )]
 fn allocate_interleaved_returns_usable_aligned_memory() {
-    let layout = Layout::from_size_align(64 * 1024, 4096).expect("valid layout");
-    let ptr = allocate_interleaved(layout).expect("interleaved allocation succeeds");
+    let layout = Layout::from_size_align(64, 8).expect("valid layout");
+    let mut buf = allocate_interleaved(layout).expect("interleaved allocation succeeds");
     assert!(
-        (ptr.as_ptr() as usize).is_multiple_of(4096),
-        "page-aligned base"
+        buf.as_ptr().addr().is_multiple_of(4096),
+        "page-aligned base even for align=8"
     );
-    // SAFETY: `ptr` is a live allocation of `layout.size()` bytes.
-    unsafe { core::ptr::write(ptr.as_ptr(), 0xabu8) };
-    // SAFETY: read back the byte just written.
-    assert_eq!(unsafe { core::ptr::read(ptr.as_ptr()) }, 0xabu8);
-    // SAFETY: deallocate exactly the allocation `ptr` came from. On the
-    // Windows multi-node path this would be a VirtualFree region, but the
-    // single-node fallback (the only reachable path under the themis
-    // Windows probe) uses the standard allocator.
-    unsafe { std::alloc::dealloc(ptr.as_ptr(), layout) };
+    assert_eq!(buf.len(), 64);
+    buf.as_uninit_slice_mut()[0].write(0xabu8);
+    // SAFETY: byte 0 was initialized immediately above.
+    assert_eq!(unsafe { buf.as_uninit_slice()[0].assume_init() }, 0xabu8);
+    #[cfg(all(target_os = "linux", not(miri)))]
+    {
+        // SAFETY: `buf.as_ptr()` points to a live mapping owned by `buf`.
+        let mode = unsafe { mnemosyne_arena::numa::query_page_policy(buf.as_ptr()) }
+            .expect("get_mempolicy(MPOL_F_ADDR) succeeds");
+        assert_eq!(mode, mnemosyne_arena::numa::MPOL_INTERLEAVE);
+    }
 }
 
 #[test]
@@ -91,18 +93,17 @@ fn bind_to_node_on_fresh_allocation_is_ok() {
 
 #[cfg(target_os = "linux")]
 #[test]
-fn bind_to_node_rejects_out_of_range_node() {
+fn bind_to_node_rejects_out_of_range_node_and_unaligned_ptr() {
     let layout = Layout::from_size_align(4096, 4096).expect("valid layout");
     // SAFETY: fresh allocation, released below.
     let ptr = unsafe { std::alloc::alloc(layout) };
     assert!(!ptr.is_null(), "std alloc succeeds");
-    // SAFETY: `ptr` is live; the wrapper rejects the id before any kernel
-    // call, so this is deterministic on every Linux system.
-    let result = unsafe { bind_to_node(ptr, layout.size(), NumaNodeId::new(u32::MAX)) };
-    assert!(
-        matches!(result, Err(NumaError::InvalidNode { .. })),
-        "out-of-range node id is rejected by the wrapper: {result:?}"
-    );
+    // SAFETY: `ptr` is live; both checks return before any kernel call.
+    let bad_node = unsafe { bind_to_node(ptr, layout.size(), NumaNodeId::new(u32::MAX)) };
+    assert!(matches!(bad_node, Err(NumaError::InvalidNode { .. })));
+    // SAFETY: `ptr.add(8)` stays inside the live page and fails before syscall.
+    let unaligned = unsafe { bind_to_node(ptr.add(8), 64, NumaNodeId::ZERO) };
+    assert!(matches!(unaligned, Err(NumaError::Unaligned { .. })));
     // SAFETY: deallocate exactly the allocation `ptr` came from.
     unsafe { std::alloc::dealloc(ptr, layout) };
 }
@@ -112,7 +113,12 @@ fn bind_to_node_rejects_out_of_range_node() {
     ignore = "NUMA binding uses unsupported platform calls under Miri"
 )]
 #[test]
-fn tiered_alloc_numa_hint_is_best_effort_and_returns_block() {
+fn tiered_alloc_numa_hint_is_page_aligned_and_survives_realloc() {
+    #[cfg(target_pointer_width = "64")]
+    assert_eq!(
+        core::mem::size_of::<crate::tiered_block::TieredBlock<'static, u8>>(),
+        32
+    );
     assert_eq!(
         tier_for(PlacementHint::Numa(NumaNodeId::ZERO)),
         MemoryTier::Dram
@@ -121,11 +127,39 @@ fn tiered_alloc_numa_hint_is_best_effort_and_returns_block() {
         let layout = Layout::from_size_align(64, 8).expect("valid layout");
         let block = tiered
             .alloc(&token, layout, PlacementHint::Numa(NumaNodeId::ZERO))
-            .expect("Numa hint still routes to the host pool");
+            .expect("Numa hint allocates a dedicated page-granular mapping");
         assert_eq!(block.tier(), MemoryTier::Dram);
-        // SAFETY: `block` is a live allocation of at least `layout.size()`
-        // bytes.
+        assert!(block.as_ptr().addr().is_multiple_of(4096));
+        #[cfg(all(target_os = "linux", not(miri)))]
+        {
+            // SAFETY: `block` owns a live mapping.
+            let mode = unsafe { mnemosyne_arena::numa::query_page_policy(block.as_ptr()) }
+                .expect("get_mempolicy(MPOL_F_ADDR) succeeds");
+            assert_eq!(mode, mnemosyne_arena::numa::MPOL_BIND);
+        }
+        // SAFETY: `block` is live for at least 64 bytes.
         unsafe { core::ptr::write(block.as_ptr(), 0x5au8) };
-        tiered.free(&mut token, block);
+        let grown = tiered
+            .realloc(&mut token, block, layout, 8192)
+            .expect("NUMA grow realloc succeeds")
+            .expect("non-zero realloc returns block");
+        assert!(grown.as_ptr().addr().is_multiple_of(4096));
+        // SAFETY: first byte was copied across grow realloc.
+        assert_eq!(unsafe { core::ptr::read(grown.as_ptr()) }, 0x5au8);
+        let grown_layout = Layout::from_size_align(8192, 8).expect("valid layout");
+        let shrunk = tiered
+            .realloc(&mut token, grown, grown_layout, 128)
+            .expect("NUMA shrink realloc succeeds")
+            .expect("non-zero realloc returns block");
+        assert!(shrunk.as_ptr().addr().is_multiple_of(4096));
+        // SAFETY: first byte was copied across shrink realloc.
+        assert_eq!(unsafe { core::ptr::read(shrunk.as_ptr()) }, 0x5au8);
+        let shrunk_layout = Layout::from_size_align(128, 8).expect("valid layout");
+        assert!(
+            tiered
+                .realloc(&mut token, shrunk, shrunk_layout, 0)
+                .expect("NUMA zero realloc succeeds")
+                .is_none()
+        );
     });
 }

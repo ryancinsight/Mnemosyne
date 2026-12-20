@@ -25,9 +25,7 @@ fn block_stride_for(ptr: *mut u8) -> usize {
 /// returns `ptr` unchanged without any copy.
 #[test]
 fn realloc_within_same_class_returns_same_ptr() {
-    let _guard = TEST_LOCK
-        .lock()
-        .expect("local allocator test lock was poisoned");
+    let _guard = TEST_LOCK.acquire();
 
     let mut alloc = ThreadAllocator::<DefaultBackend>::new();
     let ptr = alloc_small(&mut alloc, 16);
@@ -65,9 +63,7 @@ fn realloc_within_same_class_returns_same_ptr() {
 /// When realloc returns a new pointer, it internally frees the old one.
 #[test]
 fn realloc_shrink_below_half_allocates_new_block() {
-    let _guard = TEST_LOCK
-        .lock()
-        .expect("local allocator test lock was poisoned");
+    let _guard = TEST_LOCK.acquire();
 
     let mut alloc = ThreadAllocator::<DefaultBackend>::new();
     let ptr = alloc_small(&mut alloc, 64);
@@ -107,9 +103,7 @@ fn realloc_shrink_below_half_allocates_new_block() {
 /// bytes, and free the old block.
 #[test]
 fn realloc_grow_to_different_class_allocates_new_block() {
-    let _guard = TEST_LOCK
-        .lock()
-        .expect("local allocator test lock was poisoned");
+    let _guard = TEST_LOCK.acquire();
 
     let mut alloc = ThreadAllocator::<DefaultBackend>::new();
     let ptr = alloc_small(&mut alloc, 16);
@@ -147,9 +141,7 @@ fn realloc_grow_to_different_class_allocates_new_block() {
 /// Realloc with null pointer behaves like alloc.
 #[test]
 fn realloc_null_ptr_allocates_fresh() {
-    let _guard = TEST_LOCK
-        .lock()
-        .expect("local allocator test lock was poisoned");
+    let _guard = TEST_LOCK.acquire();
 
     let layout = core::alloc::Layout::from_size_align(32, 8).expect("layout valid");
     let result = unsafe {
@@ -172,6 +164,7 @@ fn realloc_null_ptr_allocates_fresh() {
 /// Realloc with null pointer and size 0 returns null (no-op).
 #[test]
 fn realloc_null_ptr_zero_size_returns_null() {
+    let _guard = TEST_LOCK.acquire();
     let layout = core::alloc::Layout::from_size_align(32, 8).expect("layout valid");
     let result = unsafe {
         crate::thread_realloc::<StandardPolicy, DefaultBackend>(core::ptr::null_mut(), layout, 0)
@@ -182,9 +175,7 @@ fn realloc_null_ptr_zero_size_returns_null() {
 /// Realloc with non-null pointer and size 0 frees the block.
 #[test]
 fn realloc_non_null_zero_size_frees_block() {
-    let _guard = TEST_LOCK
-        .lock()
-        .expect("local allocator test lock was poisoned");
+    let _guard = TEST_LOCK.acquire();
 
     let mut alloc = ThreadAllocator::<DefaultBackend>::new();
     let ptr = alloc_small(&mut alloc, 32);
@@ -200,9 +191,7 @@ fn realloc_non_null_zero_size_frees_block() {
 /// Realloc grow within the same class preserves data for the original region.
 #[test]
 fn realloc_grow_within_class_preserves_existing_data() {
-    let _guard = TEST_LOCK
-        .lock()
-        .expect("local allocator test lock was poisoned");
+    let _guard = TEST_LOCK.acquire();
 
     let mut alloc = ThreadAllocator::<DefaultBackend>::new();
     let ptr = alloc_small(&mut alloc, 16);
@@ -242,9 +231,7 @@ fn realloc_grow_within_class_preserves_existing_data() {
 /// old size are NOT read during the copy (they would be uninitialized).
 #[test]
 fn realloc_grow_beyond_class_copies_only_min_bytes() {
-    let _guard = TEST_LOCK
-        .lock()
-        .expect("local allocator test lock was poisoned");
+    let _guard = TEST_LOCK.acquire();
 
     let mut alloc = ThreadAllocator::<DefaultBackend>::new();
     let ptr = alloc_small(&mut alloc, 16);
@@ -280,9 +267,7 @@ fn realloc_grow_beyond_class_copies_only_min_bytes() {
 /// then a grow back to the original size — both should reuse the same block.
 #[test]
 fn realloc_shrink_then_grow_stays_in_place() {
-    let _guard = TEST_LOCK
-        .lock()
-        .expect("local allocator test lock was poisoned");
+    let _guard = TEST_LOCK.acquire();
 
     let mut alloc = ThreadAllocator::<DefaultBackend>::new();
     let ptr = alloc_small(&mut alloc, 32);
@@ -303,9 +288,7 @@ fn realloc_shrink_then_grow_stays_in_place() {
 /// Realloc multiple times in a loop to stress the in-place reuse path.
 #[test]
 fn realloc_repeated_grow_shrink_cycle() {
-    let _guard = TEST_LOCK
-        .lock()
-        .expect("local allocator test lock was poisoned");
+    let _guard = TEST_LOCK.acquire();
 
     let mut alloc = ThreadAllocator::<DefaultBackend>::new();
     let ptr = alloc_small(&mut alloc, 8);
@@ -347,9 +330,7 @@ fn realloc_repeated_grow_shrink_cycle() {
 /// the cross-thread free path.
 #[test]
 fn realloc_cross_thread_free_of_result() {
-    let _guard = TEST_LOCK
-        .lock()
-        .expect("local allocator test lock was poisoned");
+    let _guard = TEST_LOCK.acquire();
 
     let mut alloc = ThreadAllocator::<DefaultBackend>::new();
     let ptr = alloc_small(&mut alloc, 32);
@@ -375,9 +356,7 @@ fn realloc_cross_thread_free_of_result() {
 /// Realloc within the same class preserves a multi-byte marker pattern.
 #[test]
 fn realloc_within_class_preserves_full_pattern() {
-    let _guard = TEST_LOCK
-        .lock()
-        .expect("local allocator test lock was poisoned");
+    let _guard = TEST_LOCK.acquire();
 
     let mut alloc = ThreadAllocator::<DefaultBackend>::new();
     let ptr = alloc_small(&mut alloc, 32);
@@ -413,9 +392,7 @@ fn realloc_within_class_preserves_full_pattern() {
 /// Realloc grow beyond class copies data correctly when old < new.
 #[test]
 fn realloc_grow_beyond_class_copies_full_old_data() {
-    let _guard = TEST_LOCK
-        .lock()
-        .expect("local allocator test lock was poisoned");
+    let _guard = TEST_LOCK.acquire();
 
     let mut alloc = ThreadAllocator::<DefaultBackend>::new();
     let ptr = alloc_small(&mut alloc, 8);

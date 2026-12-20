@@ -268,13 +268,34 @@ impl TestLock {
         }
     }
 
-    pub(crate) fn lock(&self) -> std::sync::LockResult<TestLockGuard<'_>> {
-        match self.inner.lock() {
-            Ok(guard) => Ok(TestLockGuard { guard }),
-            Err(error) => Err(std::sync::PoisonError::new(TestLockGuard {
-                guard: error.into_inner(),
-            })),
-        }
+    /// Acquires the test serialization lock, recovering from poison left by an
+    /// earlier panicking test so one failure does not cascade as `PoisonError`.
+    pub(crate) fn acquire(&self) -> TestLockGuard<'_> {
+        let guard = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        TestLockGuard { guard }
+    }
+}
+
+#[cfg(test)]
+fn reclaim_backend_tls_slots<
+    B: mnemosyne_arena::HasSegmentPool + crate::LocalAllocatorSelector<B>,
+>()
+where
+    mnemosyne_core::policy::StandardPolicy: crate::tls_slot::PolicySlotSelection<B>,
+    mnemosyne_core::policy::HardenedPolicy: crate::tls_slot::PolicySlotSelection<B>,
+{
+    if !B::get_allocator_ptr_raw_for_policy::<mnemosyne_core::policy::StandardPolicy>().is_null() {
+        let _ = B::with_allocator_for_policy::<mnemosyne_core::policy::StandardPolicy, _>(
+            ThreadAllocator::reclaim_owned_segments,
+        );
+    }
+    if !B::get_allocator_ptr_raw_for_policy::<mnemosyne_core::policy::HardenedPolicy>().is_null() {
+        let _ = B::with_allocator_for_policy::<mnemosyne_core::policy::HardenedPolicy, _>(
+            ThreadAllocator::reclaim_owned_segments,
+        );
     }
 }
 
@@ -286,6 +307,9 @@ pub(crate) struct TestLockGuard<'lock> {
 #[cfg(test)]
 impl Drop for TestLockGuard<'_> {
     fn drop(&mut self) {
+        crate::bin_stats::flush_tls_stats();
+        reclaim_backend_tls_slots::<mnemosyne_backend::DefaultBackend>();
+        reclaim_backend_tls_slots::<mnemosyne_backend::MemoryBackendWrapper>();
         let _ = &self.guard;
         #[cfg(miri)]
         unsafe {

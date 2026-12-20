@@ -85,9 +85,7 @@ fn free_all_and_reclaim(owner: &mut ThreadAllocator<Backend>, blocks: &[*mut u8]
 
 #[test]
 fn reclaim_orphans_a_segment_whose_blocks_are_still_live() {
-    let _guard = TEST_LOCK
-        .lock()
-        .expect("local allocator test lock was poisoned");
+    let _guard = TEST_LOCK.acquire();
     // SAFETY: the test lock is held, so no other test touches the pools.
     unsafe { super::fixtures::drain_all_pools() };
 
@@ -138,9 +136,7 @@ fn reclaim_orphans_a_segment_whose_blocks_are_still_live() {
 
 #[test]
 fn reclaim_returns_an_emptied_segment_to_the_pool() {
-    let _guard = TEST_LOCK
-        .lock()
-        .expect("local allocator test lock was poisoned");
+    let _guard = TEST_LOCK.acquire();
     // SAFETY: the test lock is held, so no other test touches the pools.
     unsafe { super::fixtures::drain_all_pools() };
 
@@ -150,12 +146,14 @@ fn reclaim_returns_an_emptied_segment_to_the_pool() {
     // defaults to zero under `cfg(miri)` so that intentionally cached mappings
     // are not reported as leaks, so asserting the cache grew would pass
     // natively and fail under Miri while the allocator did nothing wrong.
-    let retained_before = mnemosyne_arena::arena_memory_stats::<Backend>().retained_free_segments;
-    let unmapped_before = mnemosyne_backend::backend_memory_stats().unmap_calls;
-
     let mut owner = ThreadAllocator::<Backend>::new();
     let blocks = fill(&mut owner, 4);
     assert!(owner.stats().current_thread_owned_segments >= 1);
+
+    // Bracket only the reclaim step so `fill` popping a cached segment cannot
+    // cancel out the reclamation delta.
+    let retained_before = mnemosyne_arena::arena_memory_stats::<Backend>().retained_free_segments;
+    let unmapped_before = mnemosyne_backend::backend_memory_stats().unmap_calls;
 
     // Free everything first, so reclamation finds no live allocation and takes
     // the other branch.

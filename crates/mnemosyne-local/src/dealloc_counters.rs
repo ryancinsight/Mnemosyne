@@ -200,6 +200,7 @@ mod tests {
 
     #[test]
     fn reset_clears_every_counter() {
+        let _guard = crate::local_alloc::TEST_LOCK.acquire();
         record(DeallocPath::InPlaceSmall);
         record(DeallocPath::FullToActive);
         assert!(total() >= 2);
@@ -212,6 +213,7 @@ mod tests {
 
     #[test]
     fn record_increments_only_the_targeted_path() {
+        let _guard = crate::local_alloc::TEST_LOCK.acquire();
         reset();
         for _ in 0..7 {
             record(DeallocPath::InPlaceSmall);

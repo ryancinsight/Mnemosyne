@@ -11,9 +11,7 @@ use mnemosyne_core::types::Page;
 /// O(1) `unlink_owned_segment` that replaced the prior linear search.
 #[test]
 fn owned_segment_list_is_doubly_linked_and_unlinks_in_place() {
-    let _guard = TEST_LOCK
-        .lock()
-        .expect("local allocator test lock was poisoned");
+    let _guard = TEST_LOCK.acquire();
     let mut alloc = ThreadAllocator::<DefaultBackend>::new();
 
     // Three standalone segment headers. Alignment is irrelevant here: the
@@ -114,9 +112,7 @@ fn owned_segment_list_is_doubly_linked_and_unlinks_in_place() {
 /// logic otherwise.
 #[test]
 fn unlink_page_from_list_splices_and_reports_membership() {
-    let _guard = TEST_LOCK
-        .lock()
-        .expect("local allocator test lock was poisoned");
+    let _guard = TEST_LOCK.acquire();
 
     // Three standalone page nodes owned as raw pointers for the duration.
     let p0 = std::boxed::Box::into_raw(std::boxed::Box::new(Page::new()));
@@ -178,9 +174,7 @@ fn unlink_page_from_list_splices_and_reports_membership() {
 
 #[test]
 fn unlink_full_page_reports_found_status_without_mutating_missing_page() {
-    let _guard = TEST_LOCK
-        .lock()
-        .expect("local allocator test lock was poisoned");
+    let _guard = TEST_LOCK.acquire();
     let mut alloc = ThreadAllocator::<DefaultBackend>::new();
     let class =
         mnemosyne_core::size_class::size_to_class(16).expect("16 bytes is a small allocation");

@@ -4,9 +4,7 @@ use super::*;
 
 #[test]
 fn test_orphan_segment_reuse() {
-    let _guard = TEST_LOCK
-        .lock()
-        .expect("local allocator test lock was poisoned");
+    let _guard = TEST_LOCK.acquire();
     use std::sync::mpsc;
     use std::thread;
 
@@ -59,9 +57,7 @@ fn test_orphan_segment_reuse() {
 /// Callers must hold `TEST_LOCK` so no concurrent allocator activity races the
 #[test]
 fn test_hardened_orphan_adoption_preserves_encoded_chains() {
-    let _guard = TEST_LOCK
-        .lock()
-        .expect("local allocator test lock was poisoned");
+    let _guard = TEST_LOCK.acquire();
     // The consumer has to exhaust the page adoption hands it before it reaches
     // the producer's encoded chain, so the block size sets the cost of the
     // whole test: a page holds `ALLOC_PAGE_BYTES / BLOCK` blocks. The property here —
@@ -189,9 +185,7 @@ fn test_hardened_orphan_adoption_preserves_encoded_chains() {
 
 #[test]
 fn test_orphan_adoption_skips_policy_mismatched_segment() {
-    let _guard = TEST_LOCK
-        .lock()
-        .expect("local allocator test lock was poisoned");
+    let _guard = TEST_LOCK.acquire();
     use mnemosyne_core::policy::HardenedPolicy;
     use std::sync::mpsc;
     use std::thread;

@@ -54,6 +54,7 @@ const SMALL_BLOCKS: usize = 48;
 
 #[test]
 fn small_blocks_freed_through_narrowed_pointers_are_reused_without_aliasing() {
+    let _guard = crate::local_alloc::TEST_LOCK.acquire();
     let mut first = [core::ptr::null_mut::<u8>(); SMALL_BLOCKS];
     for (slot, byte) in first.iter_mut().zip(0u8..) {
         // SAFETY: non-zero size, power-of-two alignment.
@@ -103,9 +104,7 @@ const HUGE_SIZE: usize = 4 * 1024 * 1024;
 
 #[test]
 fn huge_blocks_freed_through_narrowed_pointers_resolve_their_segment() {
-    let _guard = crate::local_alloc::TEST_LOCK
-        .lock()
-        .expect("invariant: a panicking test does not hold the lock");
+    let _guard = crate::local_alloc::TEST_LOCK.acquire();
     for align in [8, mnemosyne_core::constants::SEGMENT_ALIGN] {
         // SAFETY: non-zero size, power-of-two alignment.
         let ptr = unsafe { thread_alloc::<StandardPolicy, MemoryBackendWrapper>(HUGE_SIZE, align) };

@@ -5,9 +5,7 @@ use crate::LocalAllocatorSelector;
 /// Safety regression guard for the guard-free small-allocation fast path.
 #[test]
 fn unguarded_fast_path_rejects_reentrant_borrow() {
-    let _guard = TEST_LOCK
-        .lock()
-        .expect("local allocator test lock was poisoned");
+    let _guard = TEST_LOCK.acquire();
 
     let outer_saw_reentrant_none = MockBackend::with_allocator(|_outer| {
         // Inside the guarded borrow: is_allocating is set.
@@ -43,9 +41,7 @@ fn unguarded_fast_path_rejects_reentrant_borrow() {
 /// this test by killing its process — which nextest reports per test.
 #[test]
 fn unguarded_cold_branch_uses_the_cached_allocator_pointer() {
-    let _guard = TEST_LOCK
-        .lock()
-        .expect("local allocator test lock was poisoned");
+    let _guard = TEST_LOCK.acquire();
 
     let observed = std::thread::spawn(|| {
         // SAFETY: first allocator touch on this thread, so no borrow is live

@@ -4,6 +4,7 @@ use super::*;
 
 #[test]
 fn small_alloc_returns_block_aligned_ptr_outside_metadata_page() {
+    let _guard = crate::local_alloc::TEST_LOCK.acquire();
     // The small-free classifier in `thread_free` relies on three
     // invariants: `page_index >= 1`, `page_index < PAGES_PER_SEGMENT`,
     // and `(ptr - page_start) % page.block_size == 0`. Verify each one
@@ -48,6 +49,7 @@ fn small_alloc_returns_block_aligned_ptr_outside_metadata_page() {
 
 #[test]
 fn reentrant_current_segment_local_free_uses_metadata_fast_path() {
+    let _guard = crate::local_alloc::TEST_LOCK.acquire();
     let ptr = unsafe { thread_alloc::<StandardPolicy, MemoryBackendWrapper>(32, 8) };
     assert!(
         !ptr.is_null(),
@@ -86,6 +88,7 @@ fn reentrant_current_segment_local_free_uses_metadata_fast_path() {
 
 #[test]
 fn current_segment_free_keeps_occupancy_mask_conservative() {
+    let _guard = crate::local_alloc::TEST_LOCK.acquire();
     let ptr = unsafe { thread_alloc::<StandardPolicy, MemoryBackendWrapper>(32, 8) };
     assert!(!ptr.is_null(), "current-segment mask allocation failed");
 
@@ -117,9 +120,7 @@ fn current_segment_free_keeps_occupancy_mask_conservative() {
 
 #[test]
 fn thread_alloc_cold_charges_one_defrag_operation_per_page_refill() {
-    let _guard = crate::local_alloc::TEST_LOCK
-        .lock()
-        .expect("local allocator test lock was poisoned");
+    let _guard = crate::local_alloc::TEST_LOCK.acquire();
 
     let worker = std::thread::spawn(|| {
         let before = MemoryBackendWrapper::with_allocator(|alloc| {
@@ -159,9 +160,7 @@ fn thread_alloc_cold_charges_one_defrag_operation_per_page_refill() {
 fn hardened_policy_round_trip_alloc_free() {
     use mnemosyne_core::policy::HardenedPolicy;
 
-    let _guard = crate::local_alloc::TEST_LOCK
-        .lock()
-        .expect("local allocator test lock was poisoned");
+    let _guard = crate::local_alloc::TEST_LOCK.acquire();
 
     let ptr = unsafe { thread_alloc::<HardenedPolicy, MemoryBackendWrapper>(32, 8) };
     assert!(!ptr.is_null(), "HardenedPolicy small allocation failed");
@@ -188,6 +187,7 @@ fn hardened_policy_round_trip_alloc_free() {
 
 #[test]
 fn test_dealloc_path() {
+    let _guard = crate::local_alloc::TEST_LOCK.acquire();
     let ptr = unsafe { thread_alloc::<StandardPolicy, MemoryBackendWrapper>(1024, 8) };
     assert!(!ptr.is_null());
     unsafe { thread_free::<StandardPolicy, MemoryBackendWrapper>(ptr) };
@@ -198,9 +198,7 @@ fn bin_stats_dealloc_matches_page_size_class_under_standard_and_hardened() {
     use mnemosyne_core::policy::HardenedPolicy;
     use mnemosyne_core::size_class::size_to_class_nonzero;
 
-    let _guard = crate::local_alloc::TEST_LOCK
-        .lock()
-        .expect("local allocator test lock was poisoned");
+    let _guard = crate::local_alloc::TEST_LOCK.acquire();
 
     // Uses 10240 (8-16 KiB band) instead of 1024 to avoid colliding with
     // `test_dealloc_path` under multi-threaded libtest runs.
@@ -235,9 +233,7 @@ fn in_place_small_free_and_realloc_under_standard_and_hardened() {
     use core::alloc::Layout;
     use mnemosyne_core::policy::{HardenedPolicy, SecurePolicy};
 
-    let _guard = crate::local_alloc::TEST_LOCK
-        .lock()
-        .expect("local allocator test lock was poisoned");
+    let _guard = crate::local_alloc::TEST_LOCK.acquire();
 
     // Keeps `anchor` live (`alloc_count > 1`) and pre-frees `seed` so
     // `page_free.is_some()` holds even on a fresh unrandomized page, ensuring

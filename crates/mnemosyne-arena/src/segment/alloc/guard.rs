@@ -9,7 +9,7 @@ use mnemosyne_core::types::Segment;
 /// Resolve a guard request that satisfies the system-page preconditions.
 /// Unknown or unsupported geometry leaves this best-effort feature inactive.
 pub(crate) fn native_guard_size(minimum: usize) -> Option<usize> {
-    guard_size_for_page(minimum, system_page_size()?)
+    guard_size_for_page(minimum, crate::numa::os_page_size()?)
 }
 
 /// Reject a header request that would cover any live metadata in Page 0.
@@ -30,32 +30,6 @@ fn guard_size_for_page(minimum: usize, page: usize) -> Option<usize> {
     }
     // Both are powers of two, so their maximum is a multiple of each.
     Some(minimum.max(page))
-}
-
-#[cfg(unix)]
-fn system_page_size() -> Option<usize> {
-    // SAFETY: _SC_PAGESIZE is a valid sysconf selector and has no pointer args.
-    let page = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
-    usize::try_from(page).ok()
-}
-
-#[cfg(windows)]
-fn system_page_size() -> Option<usize> {
-    use core::mem::MaybeUninit;
-    use windows_sys::Win32::System::SystemInformation::{GetSystemInfo, SYSTEM_INFO};
-
-    let mut info = MaybeUninit::<SYSTEM_INFO>::uninit();
-    // SAFETY: GetSystemInfo initializes the entire valid, writable SYSTEM_INFO.
-    let info = unsafe {
-        GetSystemInfo(info.as_mut_ptr());
-        info.assume_init()
-    };
-    usize::try_from(info.dwPageSize).ok()
-}
-
-#[cfg(not(any(unix, windows)))]
-fn system_page_size() -> Option<usize> {
-    None
 }
 
 #[cfg(test)]
