@@ -5,7 +5,7 @@ Security-hardened allocation policies for the
 
 ```toml
 [dependencies]
-mnemosyne-hardened = "0.2"
+mnemosyne-hardened = "0.4"
 ```
 
 This crate holds no logic. `SecurePolicy` and `HardenedPolicy` are defined in

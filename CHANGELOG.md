@@ -28,6 +28,12 @@
   unused Linux `libc` dependency from `mnemosyne-heap`, simplified
   `backends/unix.rs` `map_pages`/`hint_hugepage`, and removed redundant
   `mnemosyne-memory-core@0.4` disambiguators from `ci.yml`.
+- [minor] Backed `Align` with `NonZeroUsize` (`as_non_zero`) and `Xorshift64`
+  with `NonZeroU64` (`DEFAULT_SEED_NON_ZERO`, `from_non_zero`,
+  `state_non_zero`) with compile-time `Option<T>` niche assertions (M3e-2),
+  switched `mnemosyne-prof`'s sampler TLS to `Cell<Xorshift64>` (dropping the
+  unreachable zero-seed `SystemTime` fallback and bare `as u64` cast), and
+  synced 8 crate `README.md` dependency snippets to the `0.13.0` cohort.
 
 ## Unreleased
 

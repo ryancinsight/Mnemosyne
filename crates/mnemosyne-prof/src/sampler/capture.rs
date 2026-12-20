@@ -31,19 +31,13 @@ fn capture_stack_frames() -> ([FramePtr; MAX_STACK_FRAMES], usize) {
 
 pub(super) fn next_sample_interval(mean: usize) -> usize {
     std::thread_local! {
-        static RNG: core::cell::Cell<u64> = const { core::cell::Cell::new(mnemosyne_core::prng::DEFAULT_SEED) };
+        static RNG: core::cell::Cell<mnemosyne_core::prng::Xorshift64> =
+            const { core::cell::Cell::new(mnemosyne_core::prng::Xorshift64::with_default_seed()) };
     }
     RNG.with(|rng_state| {
-        let mut state = rng_state.get();
-        if state == 0 {
-            state = mnemosyne_core::prng::DEFAULT_SEED
-                ^ (std::time::SystemTime::now()
-                    .duration_since(std::time::SystemTime::UNIX_EPOCH)
-                    .unwrap_or_default()
-                    .as_nanos() as u64);
-        }
-        state = mnemosyne_core::prng::xorshift64_step(state);
-        rng_state.set(state);
+        let mut rng = rng_state.get();
+        let state = rng.next_u64();
+        rng_state.set(rng);
 
         let u = (state as f64) / (u64::MAX as f64);
         let u = if u < 1e-9 { 1e-9 } else { u };
