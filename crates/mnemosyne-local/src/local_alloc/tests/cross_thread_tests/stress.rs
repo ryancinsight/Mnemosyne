@@ -20,9 +20,7 @@ fn cross_thread_stress_producer_consumer() {
     use std::sync::mpsc;
     use std::thread;
 
-    let _guard = TEST_LOCK
-        .lock()
-        .expect("local allocator test lock was poisoned");
+    let _guard = TEST_LOCK.acquire();
 
     const NUM_PRODUCERS: usize = 4;
     const ALLOCS_PER_PRODUCER: usize = 200;
@@ -89,9 +87,7 @@ fn cross_thread_stress_many_to_one_free() {
     use std::sync::mpsc;
     use std::thread;
 
-    let _guard = TEST_LOCK
-        .lock()
-        .expect("local allocator test lock was poisoned");
+    let _guard = TEST_LOCK.acquire();
 
     const NUM_FREER_THREADS: usize = 8;
     const TOTAL_ALLOCS: usize = 640;

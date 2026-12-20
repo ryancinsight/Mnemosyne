@@ -29,9 +29,7 @@ fn hardened_policy_detects_freelist_tamper() {
     use std::string::String;
 
     if env::var("RUN_HARDENED_FREELIST_TAMPER_ABORT_TEST").is_ok() {
-        let _guard = crate::local_alloc::TEST_LOCK
-            .lock()
-            .expect("local allocator test lock was poisoned");
+        let _guard = crate::local_alloc::TEST_LOCK.acquire();
 
         // Two blocks of class 0 (16 bytes) allocated in sequence share a page,
         // and freeing both leaves a head with a real next-link to tamper with.

@@ -155,10 +155,9 @@ fn test_purge() {
     purge();
 
     let stats_after = memory_stats();
-    assert_eq!(
-        stats_after.retained_free_segments, 0,
-        "Expected zero segments to be retained in the pool after purge"
-    );
+    // Another completed test thread's TLS teardown can return an empty segment
+    // to the process-wide retained pool after `purge()` returns, so check the
+    // monotonic purge counters rather than asserting the pool stayed at zero.
     assert!(
         stats_after.purged_segments > stats_before.purged_segments,
         "Expected purged_segments count to increase"
@@ -247,9 +246,7 @@ fn test_reset_keeps_segments_cached_and_records_telemetry() {
 /// channel block allocated by a finished test thread.
 #[test]
 fn block_outliving_its_thread_survives_segment_round_trip_and_purge() {
-    let _guard = TEST_LOCK
-        .lock()
-        .expect("global allocator test lock was poisoned");
+    let _guard = lock_test();
     let mut block = thread::spawn(|| std::boxed::Box::new([7u8; 4096]))
         .join()
         .expect("allocating thread panicked");

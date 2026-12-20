@@ -4,9 +4,7 @@ use super::*;
 
 #[test]
 fn test_snmalloc_message_passing() {
-    let _guard = TEST_LOCK
-        .lock()
-        .expect("local allocator test lock was poisoned");
+    let _guard = TEST_LOCK.acquire();
     use std::thread;
 
     // Purge global segment pool to ensure we must allocate from the OS.
@@ -76,9 +74,7 @@ fn test_snmalloc_message_passing() {
 
 #[test]
 fn test_mixed_policy_free_and_realloc_preserve_segment_encoding() {
-    let _guard = TEST_LOCK
-        .lock()
-        .expect("local allocator test lock was poisoned");
+    let _guard = TEST_LOCK.acquire();
     use mnemosyne_core::policy::HardenedPolicy;
     use std::alloc::Layout;
 
@@ -174,9 +170,7 @@ fn test_mixed_policy_free_and_realloc_preserve_segment_encoding() {
 /// > The page-local atomic free list takes ownership of the pointer.
 #[test]
 fn cross_thread_free_pushes_block_to_page_thread_free_queue() {
-    let _guard = TEST_LOCK
-        .lock()
-        .expect("local allocator test lock was poisoned");
+    let _guard = TEST_LOCK.acquire();
     use std::thread;
 
     let mut owner = ThreadAllocator::<DefaultBackend>::new();
@@ -234,9 +228,7 @@ fn cross_thread_free_pushes_block_to_page_thread_free_queue() {
 /// (folded with the process-global total) with the same exactness.
 #[test]
 fn allocation_side_reclaim_counts_cross_thread_blocks_exactly() {
-    let _guard = TEST_LOCK
-        .lock()
-        .expect("local allocator test lock was poisoned");
+    let _guard = TEST_LOCK.acquire();
     use std::thread;
 
     unsafe {
