@@ -35,7 +35,7 @@ use crate::heap::{Heap, ReallocFailure};
 use crate::raw_heap::RawHeap;
 use crate::tier::{MemoryTier, PlacementHint, tier_for};
 use crate::tiered_backend::{TierSelection, TieredBackend};
-use crate::tiered_block::{TieredBlock, TieredReallocError, map_realloc_result};
+use crate::tiered_block::{TieredBacking, TieredBlock, TieredReallocError, map_realloc_result};
 use core::alloc::Layout;
 use core::marker::PhantomData;
 use melinoe::sync::thread_local_scope;
@@ -121,39 +121,39 @@ impl<'brand, P: AllocPolicy> TieredHeap<'brand, P> {
         let tier = tier_for(hint);
         match TieredBackend::for_tier(tier) {
             Some(TierSelection::Host) => {
-                let block = self.host.alloc(permit, layout)?;
-                if let PlacementHint::Numa(node) = hint {
-                    // SAFETY: `block` is a live heap allocation of at least
-                    // `layout.size()` bytes at `block.as_ptr()`; `bind_to_node`
-                    // only issues a kernel memory-policy call on that range and
-                    // never dereferences the pointer. Best-effort by contract:
-                    // a failed policy call leaves a usable allocation, matching
-                    // the hint semantics of `PlacementHint`.
-                    let _ =
-                        unsafe { crate::numa::bind_to_node(block.as_ptr(), layout.size(), node) };
+                if layout.size() > 0
+                    && let PlacementHint::Numa(node) = hint
+                {
+                    return crate::tiered_numa::alloc_numa::<P>(tier, layout, node);
                 }
-                Some(TieredBlock { block, tier })
+                let block = self.host.alloc(permit, layout)?;
+                Some(TieredBlock {
+                    block,
+                    backing: TieredBacking::SubHeap { tier },
+                })
             }
             #[cfg(feature = "cuda")]
-            Some(TierSelection::HostPinned) => self
-                .pinned
-                .alloc(permit, layout)
-                .map(|b| TieredBlock { block: b, tier }),
+            Some(TierSelection::HostPinned) => {
+                self.pinned.alloc(permit, layout).map(|b| TieredBlock {
+                    block: b,
+                    backing: TieredBacking::SubHeap { tier },
+                })
+            }
             #[cfg(feature = "cuda")]
-            Some(TierSelection::Device) => self
-                .device
-                .alloc(permit, layout)
-                .map(|b| TieredBlock { block: b, tier }),
+            Some(TierSelection::Device) => self.device.alloc(permit, layout).map(|b| TieredBlock {
+                block: b,
+                backing: TieredBacking::SubHeap { tier },
+            }),
             #[cfg(feature = "cuda")]
-            Some(TierSelection::Hbm) => self
-                .hbm
-                .alloc(permit, layout)
-                .map(|b| TieredBlock { block: b, tier }),
+            Some(TierSelection::Hbm) => self.hbm.alloc(permit, layout).map(|b| TieredBlock {
+                block: b,
+                backing: TieredBacking::SubHeap { tier },
+            }),
             #[cfg(feature = "cuda")]
-            Some(TierSelection::Gddr) => self
-                .gddr
-                .alloc(permit, layout)
-                .map(|b| TieredBlock { block: b, tier }),
+            Some(TierSelection::Gddr) => self.gddr.alloc(permit, layout).map(|b| TieredBlock {
+                block: b,
+                backing: TieredBacking::SubHeap { tier },
+            }),
             #[cfg(not(feature = "cuda"))]
             Some(
                 TierSelection::HostPinned
@@ -188,8 +188,15 @@ impl<'brand, P: AllocPolicy> TieredHeap<'brand, P> {
     where
         for<'token> &'token mut Permit: WritePermit<'brand>,
     {
-        let tier = block.tier;
-        let inner = block.block;
+        let (inner, tier) = match block.backing {
+            TieredBacking::NumaMapping {
+                raw, mapped_len, ..
+            } => {
+                crate::tiered_numa::free_numa(block.block, raw, mapped_len);
+                return;
+            }
+            TieredBacking::SubHeap { tier } => (block.block, tier),
+        };
         match TieredBackend::for_tier(tier) {
             Some(TierSelection::Host) => self.host.free(permit, inner),
             #[cfg(feature = "cuda")]
@@ -252,8 +259,19 @@ impl<'brand, P: AllocPolicy> TieredHeap<'brand, P> {
     where
         for<'token> &'token mut Permit: WritePermit<'brand>,
     {
-        let tier = block.tier;
-        let inner = block.block;
+        let (inner, tier) = match block.backing {
+            TieredBacking::NumaMapping {
+                raw,
+                mapped_len,
+                node,
+                ..
+            } => {
+                return crate::tiered_numa::realloc_numa::<P, T>(
+                    block, raw, mapped_len, node, layout, new_size,
+                );
+            }
+            TieredBacking::SubHeap { tier } => (block.block, tier),
+        };
         match TieredBackend::for_tier(tier) {
             Some(TierSelection::Host) => {
                 map_realloc_result(tier, self.host.realloc(permit, inner, layout, new_size))
@@ -287,7 +305,10 @@ impl<'brand, P: AllocPolicy> TieredHeap<'brand, P> {
                     "CUDA-tier TieredBlock cannot be allocated without the `cuda` feature"
                 );
                 Err(TieredReallocError {
-                    block: TieredBlock { block: inner, tier },
+                    block: TieredBlock {
+                        block: inner,
+                        backing: TieredBacking::SubHeap { tier },
+                    },
                     reason: ReallocFailure::AllocationFailed,
                 })
             }
@@ -303,7 +324,10 @@ impl<'brand, P: AllocPolicy> TieredHeap<'brand, P> {
                 let _ = layout;
                 let _ = new_size;
                 Err(TieredReallocError {
-                    block: TieredBlock { block: inner, tier },
+                    block: TieredBlock {
+                        block: inner,
+                        backing: TieredBacking::SubHeap { tier },
+                    },
                     reason: ReallocFailure::AllocationFailed,
                 })
             }

@@ -2,7 +2,7 @@
 
 use super::{FIRST_TOUCH_STRIDE, NumaError};
 use core::alloc::Layout;
-use core::mem::MaybeUninit;
+use core::mem::{ManuallyDrop, MaybeUninit};
 use core::num::NonZeroUsize;
 use core::ptr::NonNull;
 use mnemosyne_backend::DefaultBackend;
@@ -90,6 +90,12 @@ impl NumaBuffer {
             requested_len,
             mapped_len,
         }
+    }
+
+    /// Unwraps this buffer without dropping the backing mapping.
+    pub(crate) fn into_raw_parts(self) -> (NonNull<u8>, NonNull<u8>, usize, usize) {
+        let this = ManuallyDrop::new(self);
+        (this.raw, this.ptr, this.requested_len, this.mapped_len)
     }
 
     /// Returns the page-aligned payload pointer.

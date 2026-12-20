@@ -25,10 +25,10 @@
 //! [`first_touch`] is cross-platform and realizes page placement on the
 //! faulting thread; it lives here alongside [`NumaBuffer`] and [`NumaError`].
 //!
-//! Binding is *best-effort* by contract: every caller in the stack treats a
-//! failed policy call as a locality hint that could not be honored, never as
-//! an allocation failure. The error type exists so explicit callers can
-//! distinguish and log the reason.
+//! [`bind_to_node`] and [`crate::tiered_heap::TieredHeap`] treat policy calls
+//! as *best-effort* locality hints (a rejected policy call never fails a
+//! `TieredHeap` allocation), while [`allocate_interleaved`] propagates kernel
+//! `mbind(MPOL_INTERLEAVE)` errors on Linux as [`NumaError::Syscall`].
 //!
 //! # Examples
 //!

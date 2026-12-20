@@ -38,6 +38,7 @@ pub mod tier;
 pub mod tiered_backend;
 pub(crate) mod tiered_block;
 pub mod tiered_heap;
+mod tiered_numa;
 
 #[cfg(test)]
 mod tests;
