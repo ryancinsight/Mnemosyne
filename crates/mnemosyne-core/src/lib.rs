@@ -16,6 +16,7 @@ pub mod loom_shim;
 pub mod options;
 pub mod os_tls;
 pub mod policy;
+pub mod prng;
 pub mod quantity;
 pub mod route;
 pub mod size_class;
@@ -23,7 +24,7 @@ pub mod sync;
 pub mod types;
 pub mod validation;
 
-pub use align::Align;
+pub use align::{Align, checked_align_up};
 pub use constants::*;
 pub use kernel_budget::{KernelResourceBudget, OccupancyLimits};
 pub use policy::{

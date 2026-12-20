@@ -42,6 +42,36 @@ impl Align {
     pub const fn as_usize(self) -> usize {
         self.0
     }
+
+    /// Rounds `addr` up to this alignment boundary, returning `None` on overflow.
+    #[inline(always)]
+    #[must_use]
+    pub const fn align_up(self, addr: usize) -> Option<usize> {
+        checked_align_up(addr, self.0)
+    }
+}
+
+/// Align an address up to a given alignment boundary, returning `None` on overflow.
+///
+/// # Invariants
+///
+/// `align` must be zero (returns `Some(addr)`) or a power of two.
+#[inline(always)]
+#[must_use]
+pub const fn checked_align_up(addr: usize, align: usize) -> Option<usize> {
+    debug_assert!(
+        align == 0 || align.is_power_of_two(),
+        "align must be a power of two"
+    );
+    if align == 0 {
+        return Some(addr);
+    }
+    let offset = align - 1;
+    if let Some(sum) = addr.checked_add(offset) {
+        Some(sum & !offset)
+    } else {
+        None
+    }
 }
 
 impl fmt::Debug for Align {
@@ -52,7 +82,7 @@ impl fmt::Debug for Align {
 
 #[cfg(test)]
 mod tests {
-    use super::Align;
+    use super::{Align, checked_align_up};
 
     #[test]
     fn align_accepts_powers_of_two_and_rejects_the_rest() {
@@ -60,5 +90,19 @@ mod tests {
         assert_eq!(Align::new(1).map(Align::as_usize), Some(1));
         assert!(Align::new(0).is_none());
         assert!(Align::new(24).is_none());
+    }
+
+    #[test]
+    fn checked_align_up_rounds_and_checks_overflow() {
+        assert_eq!(checked_align_up(13, 0), Some(13));
+        assert_eq!(checked_align_up(0, 16), Some(0));
+        assert_eq!(checked_align_up(16, 16), Some(16));
+        assert_eq!(checked_align_up(17, 16), Some(32));
+        assert_eq!(checked_align_up(usize::MAX, 16), None);
+        assert_eq!(checked_align_up(usize::MAX - 14, 16), None);
+        assert_eq!(
+            Align::new(64).and_then(|align| align.align_up(65)),
+            Some(128)
+        );
     }
 }
