@@ -17,6 +17,8 @@
   - **Cache-line / sector-isolated layout (M2c)**: `Page` is now
     `#[repr(C, align(64))]` and `Segment` is `#[repr(C, align(128))]` with
     `SectorPad` isolating metadata regions (changes `#[repr(C)]` layout/ABI).
+  - **Drop dead `fast_path_cache` (M3c)**: removed dead
+    `mnemosyne-local::fast_path_cache` module and re-exports.
 
 ### Changed
 
