@@ -55,6 +55,10 @@ pub struct LocalAllocatorSlot<B: HasSegmentPool> {
     #[cfg(nightly_tls_active)]
     pub(crate) exit_armed: core::cell::Cell<bool>,
     pub(crate) os_key: core::cell::Cell<mnemosyne_core::os_tls::OsTlsKey>,
+    /// Teardown hook registered by `CachedCellTls` to null out the fast-path
+    /// pointer cache cell when this slot drops, preventing a dangling pointer
+    /// on late thread-local destructor allocations.
+    pub(crate) clear_cache: core::cell::Cell<Option<fn()>>,
 }
 
 impl<B: HasSegmentPool> Default for LocalAllocatorSlot<B> {
@@ -154,6 +158,7 @@ impl<B: HasSegmentPool> LocalAllocatorSlot<B> {
             allocator: core::cell::UnsafeCell::new(ThreadAllocator::new()),
             is_allocating: core::cell::Cell::new(false),
             os_key: core::cell::Cell::new(mnemosyne_core::os_tls::NO_KEY),
+            clear_cache: core::cell::Cell::new(None),
             #[cfg(nightly_tls_active)]
             exit_armed: core::cell::Cell::new(false),
         }
@@ -253,6 +258,9 @@ impl<B: HasSegmentPool> LocalAllocatorSlot<B> {
 impl<B: HasSegmentPool> Drop for LocalAllocatorSlot<B> {
     #[inline]
     fn drop(&mut self) {
+        if let Some(clear) = self.clear_cache.take() {
+            clear();
+        }
         let key = self.os_key.get();
         if key != mnemosyne_core::os_tls::NO_KEY {
             #[cfg(all(windows, target_arch = "x86_64", not(miri)))]
@@ -346,6 +354,13 @@ fn cold_arm_thread_exit<B: HasSegmentPool>(
     slot: &LocalAllocatorSlot<B>,
     guard: &'static std::thread::LocalKey<ThreadExitReclaim<B>>,
 ) {
-    slot.exit_armed.set(true);
-    guard.with(|sentinel| sentinel.bind(slot.cache_ptr()));
+    let armed = crate::tls::with_tls_init_guard(|| {
+        guard
+            .try_with(|sentinel| sentinel.bind(slot.cache_ptr()))
+            .is_ok()
+    })
+    .unwrap_or(false);
+    if armed {
+        slot.exit_armed.set(true);
+    }
 }

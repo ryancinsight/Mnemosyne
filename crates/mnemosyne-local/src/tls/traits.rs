@@ -13,8 +13,20 @@ pub trait TlsSlotAccess<B: HasSegmentPool>: 'static {
     /// Executes the closure with a reference to the standard thread-local allocator slot.
     fn get_slot_standard<R>(f: impl FnOnce(&LocalAllocatorSlot<B>) -> R) -> R;
 
+    /// Executes the closure with a reference to the standard thread-local
+    /// allocator slot, returning `None` if the slot has already been destroyed
+    /// during thread teardown.
+    #[inline(always)]
+    fn try_get_slot_standard<R>(f: impl FnOnce(&LocalAllocatorSlot<B>) -> R) -> Option<R> {
+        Some(Self::get_slot_standard(f))
+    }
+
     /// Executes the closure with a reference to the thread-local pointer cache cell.
     fn get_cached_cell<R>(f: impl FnOnce(&core::cell::Cell<*mut core::ffi::c_void>) -> R) -> R;
+
+    /// Clears the thread-local pointer cache cell during slot teardown, if present.
+    #[inline(always)]
+    fn clear_cached_cell() {}
 
     /// Arms the thread-exit reclamation sentinel for the given slot.
     fn arm_thread_exit(slot: &LocalAllocatorSlot<B>);
@@ -38,17 +50,20 @@ pub trait TlsSlotAccess<B: HasSegmentPool>: 'static {
     ///
     /// This is the **SSOT** for the repeated pattern used in
     /// `StandardTls::with_allocator`, `NativeOsTls::with_allocator` (fallback),
-    /// and `CachedCellTls::with_allocator` (init branch): call
-    /// `get_slot_standard`, arm the exit sentinel, then call
-    /// `LocalAllocatorSlot::with_allocator` via the slot's own pointer.
+    /// and `CachedCellTls::with_allocator` (init branch): obtain the slot
+    /// pointer under `with_tls_init_guard`, arm the exit sentinel,
+    /// then call `LocalAllocatorSlot::with_allocator` via the slot's own
+    /// pointer.
     #[inline(always)]
     fn slot_access_armed<R>(f: impl FnOnce(&mut ThreadAllocator<B>) -> R) -> Option<R> {
-        Self::get_slot_standard(|slot| {
-            Self::arm_thread_exit(slot);
-            // SAFETY: `allocator_ptr()` returns this slot's own live address;
-            // `arm_thread_exit` just registered the exit sentinel.
-            unsafe { LocalAllocatorSlot::<B>::with_allocator(slot.allocator_ptr(), f) }
-        })
+        let slot_ptr =
+            super::with_tls_init_guard(|| Self::try_get_slot_standard(|slot| slot.allocator_ptr()))
+                .flatten()?;
+        #[cfg(nightly_tls_active)]
+        Self::get_slot_nightly(|slot| Self::arm_thread_exit(slot));
+        // SAFETY: `slot_ptr` came from this thread's live slot (`try_get_slot_standard`
+        // succeeded); on nightly `arm_thread_exit` just registered the exit sentinel.
+        unsafe { LocalAllocatorSlot::<B>::with_allocator(slot_ptr, f) }
     }
 
     /// Runs `f` with unguarded allocator access via the standard slot (no re-entrancy arm).
@@ -56,19 +71,21 @@ pub trait TlsSlotAccess<B: HasSegmentPool>: 'static {
     /// This is the **SSOT** for the repeated pattern used in
     /// `StandardTls::with_allocator_unguarded`, `NativeOsTls::with_allocator_unguarded`
     /// (fallback), and `CachedCellTls::with_allocator_unguarded` (init branch):
-    /// call `get_slot_standard` then `LocalAllocatorSlot::with_allocator_unguarded`
-    /// without arming the re-entrancy gate.
+    /// obtain the slot pointer under `with_tls_init_guard` then call
+    /// `LocalAllocatorSlot::with_allocator_unguarded` without arming the
+    /// re-entrancy gate.
     ///
     /// # Safety
     ///
     /// `f` must not re-enter the allocator.
     #[inline(always)]
     unsafe fn slot_access_unguarded<R>(f: impl FnOnce(&mut ThreadAllocator<B>) -> R) -> Option<R> {
-        Self::get_slot_standard(|slot| {
-            // SAFETY: caller upholds the no-re-entry contract; `allocator_ptr`
-            // returns this slot's own live address.
-            unsafe { LocalAllocatorSlot::<B>::with_allocator_unguarded(slot.allocator_ptr(), f) }
-        })
+        let slot_ptr =
+            super::with_tls_init_guard(|| Self::try_get_slot_standard(|slot| slot.allocator_ptr()))
+                .flatten()?;
+        // SAFETY: caller upholds the no-re-entry contract; `slot_ptr` came from
+        // this thread's live slot.
+        unsafe { LocalAllocatorSlot::<B>::with_allocator_unguarded(slot_ptr, f) }
     }
 }
 
