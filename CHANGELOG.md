@@ -28,6 +28,12 @@
 
 ### Fixed
 
+- **#385**: Moved `NodeHugeBucket`'s per-band `retained_bytes` counter inside
+  `TaggedStackState` under `mutation_lock` (eliminating unlocked `pop`/`purge`
+  underflow races and removing 128 B/bucket of padding), ordered `try_push`
+  node total increments before `bucket.push`, and re-pushed segments in
+  `GlobalHugePool::purge_counted` when `mapping::unmap` returns `false` instead
+  of leaking live mappings.
 - **#383**: Checked `HardenedPolicy` backward-edge double-free canaries before
   poisoning (`0xDE`) and rewrote the canary after poisoning across
   `classified.rs`, `free/internal.rs`, `realloc.rs`, `commit_in_place_free`, and

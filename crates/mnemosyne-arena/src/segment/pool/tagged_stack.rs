@@ -167,6 +167,43 @@ impl TaggedSegmentStack {
         true
     }
 
+    /// Advisory total bytes currently retained on the stack.
+    #[inline(always)]
+    pub(crate) fn bytes(&self) -> usize {
+        self.state.bytes()
+    }
+
+    /// Pushes `segment` and adds `bytes` under the stack's lifetime lock.
+    ///
+    /// # Safety
+    ///
+    /// As [`Self::push`]; `bytes` must equal the segment's retained mapping size.
+    #[inline]
+    pub(crate) unsafe fn push_with_bytes(&self, segment: *mut Segment, bytes: usize) {
+        // SAFETY: forwarded — a lone segment is a one-node chain.
+        unsafe { self.push_chain_with_bytes(segment, segment, 1, bytes) };
+    }
+
+    /// Pushes a pre-linked chain of `len` segments and adds `bytes` under the
+    /// stack's lifetime lock so concurrent `take_all_with_bytes` cannot drift.
+    ///
+    /// # Safety
+    ///
+    /// As [`Self::push_chain`]; `bytes` must equal the sum of the chain's sizes.
+    #[inline]
+    pub(crate) unsafe fn push_chain_with_bytes(
+        &self,
+        head: *mut Segment,
+        tail: *mut Segment,
+        len: usize,
+        bytes: usize,
+    ) {
+        let _guard = self.mutation_lock.lock();
+        // SAFETY: forwarded contract, with the lock held by the guard above.
+        unsafe { self.splice_locked(head, tail, len) };
+        self.state.bytes.fetch_add(bytes, Ordering::Relaxed);
+    }
+
     /// Pops the head segment, returning null when empty, decrementing the count
     /// and clearing the popped segment's `next_free_segment`.
     ///
@@ -175,6 +212,18 @@ impl TaggedSegmentStack {
     /// against stale head state but is not treated as a reclamation mechanism.
     #[inline]
     pub(crate) fn pop(&self) -> *mut Segment {
+        self.pop_inner::<false>()
+    }
+
+    /// Pops the head segment and subtracts its `huge_mapping_bytes` while
+    /// holding `mutation_lock`, preventing underflow races with `take_all_with_bytes`.
+    #[inline]
+    pub(crate) fn pop_with_bytes(&self) -> *mut Segment {
+        self.pop_inner::<true>()
+    }
+
+    #[inline]
+    fn pop_inner<const TRACK_BYTES: bool>(&self) -> *mut Segment {
         let _guard = self.mutation_lock.lock();
         if self.state.count.load(Ordering::Relaxed) == 0 {
             return core::ptr::null_mut();
@@ -212,6 +261,13 @@ impl TaggedSegmentStack {
             ) {
                 Ok(_) => {
                     self.state.count.fetch_sub(1, Ordering::Relaxed);
+                    if TRACK_BYTES {
+                        // SAFETY: the successful CAS removed `current_ptr` under
+                        // `mutation_lock`, so its mapping size is readable before
+                        // releasing the lock.
+                        let bytes = unsafe { (*current_ptr).huge_mapping_bytes.get() };
+                        self.state.bytes.fetch_sub(bytes, Ordering::Relaxed);
+                    }
                     // SAFETY: the successful CAS removed `current_ptr` from the
                     // shared stack, so this thread now exclusively owns it.
                     unsafe {
@@ -234,6 +290,17 @@ impl TaggedSegmentStack {
         let head = TaggedHead::ptr(self.state.head.swap_null(Ordering::Acquire));
         let count = self.state.count.swap(0, Ordering::Relaxed);
         (head, count)
+    }
+
+    /// Detaches the entire chain along with its prior count and byte total
+    /// under one lock acquisition, leaving head, count, and bytes at zero.
+    #[inline]
+    pub(crate) fn take_all_with_bytes(&self) -> (*mut Segment, usize, usize) {
+        let _guard = self.mutation_lock.lock();
+        let head = TaggedHead::ptr(self.state.head.swap_null(Ordering::Acquire));
+        let count = self.state.count.swap(0, Ordering::Relaxed);
+        let bytes = self.state.bytes.swap(0, Ordering::Relaxed);
+        (head, count, bytes)
     }
 }
 
