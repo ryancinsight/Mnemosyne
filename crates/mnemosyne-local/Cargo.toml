@@ -35,6 +35,8 @@ segment-header-guards = ["mnemosyne-arena/segment-header-guards"]
 # not on `--features dealloc-probe`; the probe intentionally adds one
 # Relaxed atomic increment per deallocation commit.
 dealloc-probe = []
+## Opt-in LocalAllocatorSelector impls and TLS slots for CUDA backends.
+cuda = ["mnemosyne-arena/cuda", "mnemosyne-decay/cuda"]
 
 [build-dependencies]
 mnemosyne-build-util = { path = "../mnemosyne-build-util", version = "0.2.1" }

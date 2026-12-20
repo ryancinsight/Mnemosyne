@@ -306,8 +306,13 @@ macro_rules! impl_local_allocator_selector {
 }
 
 impl_local_allocator_selector!(mnemosyne_backend::MemoryBackendWrapper);
+#[cfg(feature = "cuda")]
 impl_local_allocator_selector!(mnemosyne_backend::CudaUnifiedBackend);
+#[cfg(feature = "cuda")]
 impl_local_allocator_selector!(mnemosyne_backend::CudaDeviceBackend);
+#[cfg(feature = "cuda")]
 impl_local_allocator_selector!(mnemosyne_backend::CudaHbmBackend);
+#[cfg(feature = "cuda")]
 impl_local_allocator_selector!(mnemosyne_backend::CudaGddrBackend);
+#[cfg(feature = "cuda")]
 impl_local_allocator_selector!(mnemosyne_backend::CudaHostPinnedBackend);

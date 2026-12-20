@@ -68,6 +68,7 @@ fn test_secure_policy() {
 }
 
 #[test]
+#[cfg(feature = "cuda")]
 fn test_cuda_backends() {
     let _guard = lock_test();
     #[cfg(windows)]
@@ -98,7 +99,7 @@ fn test_cuda_backends() {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(all(not(windows), feature = "cuda"))]
 fn assert_cuda_backend_round_trip<B>(value: u8, name: &str)
 where
     B: mnemosyne_arena::HasSegmentPool + mnemosyne::LocalAllocatorSelector<B>,

@@ -13,6 +13,8 @@ categories = ["memory-management", "concurrency"]
 
 [features]
 default = []
+## Opt-in decay sweeps over CUDA backend segment and orphan pools.
+cuda = ["mnemosyne-arena/cuda"]
 
 [dependencies]
 mnemosyne-core = { package = "mnemosyne-memory-core", path = "../mnemosyne-core", version = "0.5.0" }

@@ -19,6 +19,14 @@
     `SectorPad` isolating metadata regions (changes `#[repr(C)]` layout/ABI).
   - **Drop dead `fast_path_cache` (M3c)**: removed dead
     `mnemosyne-local::fast_path_cache` module and re-exports.
+  - **Feature-gate CUDA pools & TLS (M3f-2)**: gated CUDA `HasSegmentPool`
+    global statics (`~270 KiB` `.bss`), `decay_step` CUDA sweeps, 10
+    per-thread CUDA TLS slots, and `TieredHeap` CUDA sub-heaps (`4,760 B ->
+    952 B`, −`3,808 B` / 80% stack footprint on 64-bit) behind an opt-in
+    default-OFF `cuda` Cargo feature across `mnemosyne-arena`,
+    `mnemosyne-decay`, `mnemosyne-local`, `mnemosyne-heap`, and
+    `mnemosyne-memory` (`mnemosyne-backend` ZST types and `TierSelection`
+    vocabulary remain unconditionally exported).
 
 ### Changed
 

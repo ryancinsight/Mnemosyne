@@ -6,7 +6,7 @@ use mnemosyne::{
     enable_leak_detector, is_leak_detector_enabled, memory_stats, purge, reset, usable_size,
 };
 
-#[cfg(not(windows))]
+#[cfg(all(not(windows), feature = "cuda"))]
 use mnemosyne::{
     CudaDeviceBackend, CudaGddrBackend, CudaHbmBackend, CudaHostPinnedBackend, CudaUnifiedBackend,
     is_cuda_available, memory_stats_generic,

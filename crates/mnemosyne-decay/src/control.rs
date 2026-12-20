@@ -102,13 +102,16 @@ pub fn wait_for_decay_shutdown(timeout: Duration) -> bool {
 /// code can populate. A new backend gaining a `LocalAllocatorSelector` impl
 /// **must** be added here, or its orphaned segments and retained mappings are
 /// never reclaimed. `DefaultBackend` is intentionally absent: it has no
-/// production selector impl and its pools stay empty.
+/// production selector impl and its pools stay empty. CUDA backends join the
+/// closed set when the opt-in `cuda` feature is enabled.
 pub fn decay_step() {
     run_decay_step();
 }
 
 pub(super) fn run_decay_step() -> usize {
-    let released = decay_step_for_backend::<mnemosyne_backend::MemoryBackendWrapper>()
+    let released = decay_step_for_backend::<mnemosyne_backend::MemoryBackendWrapper>();
+    #[cfg(feature = "cuda")]
+    let released = released
         .saturating_add(decay_step_for_backend::<
             mnemosyne_backend::CudaUnifiedBackend,
         >())

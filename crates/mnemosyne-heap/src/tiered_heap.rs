@@ -11,11 +11,13 @@
 //! | `Hbm`               | [`mnemosyne_backend::CudaHbmBackend`]         |
 //! | `Gddr`              | [`mnemosyne_backend::CudaGddrBackend`]       |
 //!
-//! All five sub-heaps share one higher-ranked `'brand` lifetime minted
+//! All compiled-in sub-heaps share one higher-ranked `'brand` lifetime minted
 //! by [`scope_tiered`] via [`melinoe::sync::thread_local_scope`]; each
 //! sub-heap's [`crate::BrandedBlock`] carries the same brand so
 //! [`TieredHeap::free`] can route a `TieredBlock` back to the right pool
-//! using its carried [`crate::MemoryTier`].
+//! using its carried [`crate::MemoryTier`]. The four CUDA sub-heaps are
+//! compiled in only when the opt-in `cuda` feature is enabled; otherwise CUDA
+//! tier placements return `None`.
 //!
 //! # Atlas ADR 0002 alignment
 //!
@@ -42,31 +44,37 @@ use mnemosyne_core::AllocPolicy;
 
 /// A tier-aware heap façade.
 ///
-/// Holds five typed [`Heap`] sub-heaps under one higher-ranked `'brand`
-/// lifetime. [`alloc`](Self::alloc) routes a `PlacementHint` to the
-/// right sub-heap and wraps the resulting [`crate::BrandedBlock`] in a
-/// [`TieredBlock`] carrying the resolved tier; [`free`](Self::free) and
-/// [`realloc`](Self::realloc) use the carried tier to route the block
-/// back to the right sub-heap.
+/// Holds typed [`Heap`] sub-heaps (host unconditionally, plus four CUDA
+/// sub-heaps when the opt-in `cuda` feature is enabled) under one
+/// higher-ranked `'brand` lifetime. [`alloc`](Self::alloc) routes a
+/// `PlacementHint` to the right sub-heap and wraps the resulting
+/// [`crate::BrandedBlock`] in a [`TieredBlock`] carrying the resolved tier;
+/// [`free`](Self::free) and [`realloc`](Self::realloc) use the carried tier to
+/// route the block back to the right sub-heap. Without the `cuda` feature,
+/// CUDA tier placements return `None`.
 ///
 /// Sub-heap backends are fixed at the type level (no runtime selection):
 /// the dispatch table lives in [`TieredBackend::for_tier`]; this
 /// façade just matches against the resulting [`TierSelection`].
 pub struct TieredHeap<'brand, P: AllocPolicy> {
     host: Heap<'brand, P, mnemosyne_backend::MemoryBackendWrapper>,
+    #[cfg(feature = "cuda")]
     device: Heap<'brand, P, mnemosyne_backend::CudaDeviceBackend>,
+    #[cfg(feature = "cuda")]
     hbm: Heap<'brand, P, mnemosyne_backend::CudaHbmBackend>,
+    #[cfg(feature = "cuda")]
     gddr: Heap<'brand, P, mnemosyne_backend::CudaGddrBackend>,
+    #[cfg(feature = "cuda")]
     pinned: Heap<'brand, P, mnemosyne_backend::CudaHostPinnedBackend>,
 }
 
-// SAFETY: `TieredHeap<'brand, P>` is `Send` because each sub-heap
+// SAFETY: `TieredHeap<'brand, P>` is `Send` because each compiled-in sub-heap
 // `Heap<'brand, P, B>` is `Send` per the existing
 // `unsafe impl<'brand, P, B: HasSegmentPool> Send for Heap<'brand, P, B>`
-// (`MemoryBackendWrapper`, `CudaDeviceBackend`, `CudaHostPinnedBackend`
-// each implement `HasSegmentPool` in `mnemosyne-arena`); the sub-heaps'
-// `Send` derives from the underlying `RawHeap`'s
-// `unsafe impl<P, B: HasSegmentPool> Send for RawHeap<P, B>`. The
+// (`MemoryBackendWrapper` unconditionally, and the CUDA backends when the
+// opt-in `cuda` feature is enabled, each implement `HasSegmentPool` in
+// `mnemosyne-arena`); the sub-heaps' `Send` derives from the underlying
+// `RawHeap`'s `unsafe impl<P, B: HasSegmentPool> Send for RawHeap<P, B>`. The
 // `'brand` lifetime is captured by the sub-heaps' `_phantom` fields —
 // no extra `PhantomData` is needed on this struct since `'brand` only
 // appears transitively through the sub-heap types.
@@ -126,22 +134,33 @@ impl<'brand, P: AllocPolicy> TieredHeap<'brand, P> {
                 }
                 Some(TieredBlock { block, tier })
             }
+            #[cfg(feature = "cuda")]
             Some(TierSelection::HostPinned) => self
                 .pinned
                 .alloc(permit, layout)
                 .map(|b| TieredBlock { block: b, tier }),
+            #[cfg(feature = "cuda")]
             Some(TierSelection::Device) => self
                 .device
                 .alloc(permit, layout)
                 .map(|b| TieredBlock { block: b, tier }),
+            #[cfg(feature = "cuda")]
             Some(TierSelection::Hbm) => self
                 .hbm
                 .alloc(permit, layout)
                 .map(|b| TieredBlock { block: b, tier }),
+            #[cfg(feature = "cuda")]
             Some(TierSelection::Gddr) => self
                 .gddr
                 .alloc(permit, layout)
                 .map(|b| TieredBlock { block: b, tier }),
+            #[cfg(not(feature = "cuda"))]
+            Some(
+                TierSelection::HostPinned
+                | TierSelection::Device
+                | TierSelection::Hbm
+                | TierSelection::Gddr,
+            ) => None,
             // None covers the budget-only tiers (`Registers`,
             // `SharedMem`): atlas ADR 0002 budgets that the GPU
             // compiler and kernel launch own, not address space the
@@ -173,10 +192,27 @@ impl<'brand, P: AllocPolicy> TieredHeap<'brand, P> {
         let inner = block.block;
         match TieredBackend::for_tier(tier) {
             Some(TierSelection::Host) => self.host.free(permit, inner),
+            #[cfg(feature = "cuda")]
             Some(TierSelection::HostPinned) => self.pinned.free(permit, inner),
+            #[cfg(feature = "cuda")]
             Some(TierSelection::Device) => self.device.free(permit, inner),
+            #[cfg(feature = "cuda")]
             Some(TierSelection::Hbm) => self.hbm.free(permit, inner),
+            #[cfg(feature = "cuda")]
             Some(TierSelection::Gddr) => self.gddr.free(permit, inner),
+            #[cfg(not(feature = "cuda"))]
+            Some(
+                TierSelection::HostPinned
+                | TierSelection::Device
+                | TierSelection::Hbm
+                | TierSelection::Gddr,
+            ) => {
+                let _ = (permit, inner);
+                debug_assert!(
+                    false,
+                    "CUDA-tier TieredBlock cannot be allocated without the `cuda` feature"
+                );
+            }
             // A `TieredBlock` carrying a budget-only tier cannot
             // exist via the safe `alloc` path; reaching this arm
             // means a non-alloc construction spliced a tier that
@@ -222,17 +258,38 @@ impl<'brand, P: AllocPolicy> TieredHeap<'brand, P> {
             Some(TierSelection::Host) => {
                 map_realloc_result(tier, self.host.realloc(permit, inner, layout, new_size))
             }
+            #[cfg(feature = "cuda")]
             Some(TierSelection::HostPinned) => {
                 map_realloc_result(tier, self.pinned.realloc(permit, inner, layout, new_size))
             }
+            #[cfg(feature = "cuda")]
             Some(TierSelection::Device) => {
                 map_realloc_result(tier, self.device.realloc(permit, inner, layout, new_size))
             }
+            #[cfg(feature = "cuda")]
             Some(TierSelection::Hbm) => {
                 map_realloc_result(tier, self.hbm.realloc(permit, inner, layout, new_size))
             }
+            #[cfg(feature = "cuda")]
             Some(TierSelection::Gddr) => {
                 map_realloc_result(tier, self.gddr.realloc(permit, inner, layout, new_size))
+            }
+            #[cfg(not(feature = "cuda"))]
+            Some(
+                TierSelection::HostPinned
+                | TierSelection::Device
+                | TierSelection::Hbm
+                | TierSelection::Gddr,
+            ) => {
+                let _ = (permit, layout, new_size);
+                debug_assert!(
+                    false,
+                    "CUDA-tier TieredBlock cannot be allocated without the `cuda` feature"
+                );
+                Err(TieredReallocError {
+                    block: TieredBlock { block: inner, tier },
+                    reason: ReallocFailure::AllocationFailed,
+                })
             }
             // See `alloc` / `free` rationale: a budget-only-tier
             // `TieredBlock` cannot reach this path through a safe
@@ -256,9 +313,10 @@ impl<'brand, P: AllocPolicy> TieredHeap<'brand, P> {
 
 /// Mints one compile-time unique brand and constructs a [`TieredHeap`].
 ///
-/// Mirrors [`crate::brand::scope`] but constructs five typed sub-heaps
-/// sharing the same brand, then hands both to the closure. The
-/// higher-ranked `'brand` keeps the heap and the token capability
+/// Mirrors [`crate::brand::scope`] but constructs the compiled-in typed
+/// sub-heaps (host unconditionally, plus four CUDA sub-heaps when the opt-in
+/// `cuda` feature is enabled) sharing the same brand, then hands both to the
+/// closure. The higher-ranked `'brand` keeps the heap and the token capability
 /// provably paired for the scope's lifetime; they cannot escape the
 /// closure because the melinoe [`ThreadLocalToken`] is `!Send + !Sync`
 /// and the `'brand` lifetime is higher-ranked and scoped.
@@ -288,18 +346,22 @@ where
                 raw: RawHeap::<P, mnemosyne_backend::MemoryBackendWrapper>::new(),
                 _phantom: PhantomData,
             },
+            #[cfg(feature = "cuda")]
             device: Heap {
                 raw: RawHeap::<P, mnemosyne_backend::CudaDeviceBackend>::new(),
                 _phantom: PhantomData,
             },
+            #[cfg(feature = "cuda")]
             hbm: Heap {
                 raw: RawHeap::<P, mnemosyne_backend::CudaHbmBackend>::new(),
                 _phantom: PhantomData,
             },
+            #[cfg(feature = "cuda")]
             gddr: Heap {
                 raw: RawHeap::<P, mnemosyne_backend::CudaGddrBackend>::new(),
                 _phantom: PhantomData,
             },
+            #[cfg(feature = "cuda")]
             pinned: Heap {
                 raw: RawHeap::<P, mnemosyne_backend::CudaHostPinnedBackend>::new(),
                 _phantom: PhantomData,
