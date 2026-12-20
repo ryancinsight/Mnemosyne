@@ -187,6 +187,17 @@ jobs:
           done
           cargo nextest run --locked -p mnemosyne-arena --features segment-tail-guards,segment-header-guards
 
+      # The `cuda` feature is opt-in and off by default, so workspace default
+      # checks do not compile the CUDA pool/decay/TLS/TieredHeap arms or tests.
+      # Lint the five gated crates with `--features cuda`, verify the weak
+      # `mnemosyne-heap?/cuda` edge without default features, and run the
+      # non-driver CUDA dispatch tests.
+      - name: Lint and test the opt-in cuda feature
+        run: |
+          cargo clippy --locked -p mnemosyne-arena -p mnemosyne-decay -p mnemosyne-local -p mnemosyne-heap -p mnemosyne-memory --features cuda --all-targets -- -D warnings
+          cargo check --locked -p mnemosyne-memory --no-default-features --features cuda
+          cargo nextest run --locked -p mnemosyne-heap --features cuda -E 'test(tiered)'
+
       # `c_char` is signed on x86_64-linux and unsigned on aarch64-linux, so a
       # cast that is load-bearing on one target is a lint error on the other.
       # The aarch64 job runs native tests, not a lint, so nothing else covers
