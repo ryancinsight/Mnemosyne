@@ -49,7 +49,7 @@ pub use brand::{
 pub use branded_box::BrandedBox;
 pub use branded_vec::BrandedVec;
 pub use heap::{Heap, ReallocError, ReallocFailure};
-pub use numa::{NumaError, allocate_interleaved, bind_to_node, first_touch};
+pub use numa::{NumaBuffer, NumaError, allocate_interleaved, bind_to_node, first_touch};
 pub use tier::{MemoryTier, PlacementHint};
 pub use tiered_backend::TieredBackend;
 pub use tiered_block::{TieredBlock, TieredReallocError};

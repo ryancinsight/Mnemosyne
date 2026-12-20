@@ -36,12 +36,6 @@ pub unsafe fn bind_to_node(
 ///
 /// Returns [`NumaError::Allocation`] when the host allocation fails.
 #[cfg(not(target_os = "windows"))]
-pub fn allocate_interleaved(
-    layout: core::alloc::Layout,
-) -> Result<core::ptr::NonNull<u8>, NumaError> {
-    // SAFETY: `Layout` is valid by construction; null means failure.
-    let ptr = unsafe { std_alloc::alloc::alloc(layout) };
-    core::ptr::NonNull::new(ptr).ok_or(NumaError::Allocation {
-        requested_bytes: layout.size(),
-    })
+pub fn allocate_interleaved(layout: core::alloc::Layout) -> Result<super::NumaBuffer, NumaError> {
+    super::NumaBuffer::allocate_page_granular(layout).map(|(buf, _)| buf)
 }
