@@ -113,7 +113,12 @@ fn bind_to_node_rejects_out_of_range_node_and_unaligned_ptr() {
     ignore = "NUMA binding uses unsupported platform calls under Miri"
 )]
 #[test]
-fn tiered_alloc_numa_hint_is_best_effort_and_returns_block() {
+fn tiered_alloc_numa_hint_is_page_aligned_and_survives_realloc() {
+    #[cfg(target_pointer_width = "64")]
+    assert_eq!(
+        core::mem::size_of::<crate::tiered_block::TieredBlock<'static, u8>>(),
+        32
+    );
     assert_eq!(
         tier_for(PlacementHint::Numa(NumaNodeId::ZERO)),
         MemoryTier::Dram
@@ -122,11 +127,39 @@ fn tiered_alloc_numa_hint_is_best_effort_and_returns_block() {
         let layout = Layout::from_size_align(64, 8).expect("valid layout");
         let block = tiered
             .alloc(&token, layout, PlacementHint::Numa(NumaNodeId::ZERO))
-            .expect("Numa hint still routes to the host pool");
+            .expect("Numa hint allocates a dedicated page-granular mapping");
         assert_eq!(block.tier(), MemoryTier::Dram);
-        // SAFETY: `block` is a live allocation of at least `layout.size()`
-        // bytes.
+        assert!(block.as_ptr().addr().is_multiple_of(4096));
+        #[cfg(all(target_os = "linux", not(miri)))]
+        {
+            // SAFETY: `block` owns a live mapping.
+            let mode = unsafe { mnemosyne_arena::numa::query_page_policy(block.as_ptr()) }
+                .expect("get_mempolicy(MPOL_F_ADDR) succeeds");
+            assert_eq!(mode, mnemosyne_arena::numa::MPOL_BIND);
+        }
+        // SAFETY: `block` is live for at least 64 bytes.
         unsafe { core::ptr::write(block.as_ptr(), 0x5au8) };
-        tiered.free(&mut token, block);
+        let grown = tiered
+            .realloc(&mut token, block, layout, 8192)
+            .expect("NUMA grow realloc succeeds")
+            .expect("non-zero realloc returns block");
+        assert!(grown.as_ptr().addr().is_multiple_of(4096));
+        // SAFETY: first byte was copied across grow realloc.
+        assert_eq!(unsafe { core::ptr::read(grown.as_ptr()) }, 0x5au8);
+        let grown_layout = Layout::from_size_align(8192, 8).expect("valid layout");
+        let shrunk = tiered
+            .realloc(&mut token, grown, grown_layout, 128)
+            .expect("NUMA shrink realloc succeeds")
+            .expect("non-zero realloc returns block");
+        assert!(shrunk.as_ptr().addr().is_multiple_of(4096));
+        // SAFETY: first byte was copied across shrink realloc.
+        assert_eq!(unsafe { core::ptr::read(shrunk.as_ptr()) }, 0x5au8);
+        let shrunk_layout = Layout::from_size_align(128, 8).expect("valid layout");
+        assert!(
+            tiered
+                .realloc(&mut token, shrunk, shrunk_layout, 0)
+                .expect("NUMA zero realloc succeeds")
+                .is_none()
+        );
     });
 }

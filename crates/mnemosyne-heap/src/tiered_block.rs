@@ -4,6 +4,33 @@
 use crate::brand::BrandedBlock;
 use crate::heap::{ReallocError, ReallocFailure};
 use crate::tier::MemoryTier;
+use core::ptr::NonNull;
+use themis::NumaNodeId;
+
+/// Backing allocation discriminator for [`TieredBlock`].
+///
+/// Packing [`MemoryTier`] into each variant lets `NonNull<u8>` supply the enum
+/// niche, keeping `TieredBlock<'brand, u8>` at `32 B` on 64-bit targets.
+pub(crate) enum TieredBacking {
+    SubHeap {
+        tier: MemoryTier,
+    },
+    NumaMapping {
+        raw: NonNull<u8>,
+        mapped_len: usize,
+        node: NumaNodeId,
+        tier: MemoryTier,
+    },
+}
+
+impl TieredBacking {
+    #[inline(always)]
+    pub(crate) const fn tier(&self) -> MemoryTier {
+        match self {
+            Self::SubHeap { tier } | Self::NumaMapping { tier, .. } => *tier,
+        }
+    }
+}
 
 /// A [`BrandedBlock`] enriched with the [`MemoryTier`] it was allocated
 /// against.
@@ -14,7 +41,7 @@ use crate::tier::MemoryTier;
 /// memory to the right sub-heap.
 pub struct TieredBlock<'brand, T: ?Sized> {
     pub(crate) block: BrandedBlock<'brand, T>,
-    pub(crate) tier: MemoryTier,
+    pub(crate) backing: TieredBacking,
 }
 
 impl<'brand, T: ?Sized> TieredBlock<'brand, T> {
@@ -26,7 +53,7 @@ impl<'brand, T: ?Sized> TieredBlock<'brand, T> {
     #[inline(always)]
     #[must_use]
     pub fn tier(&self) -> MemoryTier {
-        self.tier
+        self.backing.tier()
     }
 
     /// Returns the raw pointer to the block's managed memory.
@@ -70,7 +97,7 @@ impl<'brand, T: ?Sized> core::fmt::Debug for TieredReallocError<'brand, T> {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.debug_struct("TieredReallocError")
             .field("block", &self.block.as_ptr())
-            .field("tier", &self.block.tier)
+            .field("tier", &self.block.tier())
             .field("reason", &self.reason)
             .finish()
     }
@@ -81,12 +108,18 @@ pub(crate) fn map_realloc_result<'brand, T: ?Sized>(
     result: Result<Option<BrandedBlock<'brand, u8>>, ReallocError<'brand, T>>,
 ) -> Result<Option<TieredBlock<'brand, u8>>, TieredReallocError<'brand, T>> {
     match result {
-        Ok(block) => Ok(block.map(|block| TieredBlock { block, tier })),
+        Ok(block) => Ok(block.map(|block| TieredBlock {
+            block,
+            backing: TieredBacking::SubHeap { tier },
+        })),
         Err(error) => {
             let reason = error.reason();
             let block = error.into_block();
             Err(TieredReallocError {
-                block: TieredBlock { block, tier },
+                block: TieredBlock {
+                    block,
+                    backing: TieredBacking::SubHeap { tier },
+                },
                 reason,
             })
         }

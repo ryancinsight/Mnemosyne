@@ -12,9 +12,19 @@
   `NightlyTls` also diverged between its owner-token cache and borrowed slot.
 - **#305**: `mnemosyne_heap::numa::allocate_interleaved` now returns an owning,
   page-granular `NumaBuffer` (released uniformly via `DefaultBackend::deallocate`
-  on drop across all platforms) instead of a raw `NonNull<u8>`.
+  on drop across all platforms) instead of a raw `NonNull<u8>`, and on Linux
+  propagates `mbind(MPOL_INTERLEAVE)` failures as `NumaError::Syscall`.
 
 ### Fixed
+
+- **#305**: `bind_to_node` now validates OS page alignment
+  (`NumaError::Unaligned`) with corrected `mbind(2)` documentation,
+  `allocate_interleaved` applies `mbind(MPOL_INTERLEAVE)` to page-aligned
+  mappings (with page-rounded Windows `VirtualAllocExNuma` chunks), and
+  `TieredHeap` serves non-zero `PlacementHint::Numa` allocations from
+  dedicated page-granular mappings across `alloc`, `realloc`, and `free`
+  (sharing `mnemosyne_arena::numa::os_page_size` and keeping `TieredBlock`
+  at `32 B` on 64-bit targets).
 
 - **#307**: `mnemosyne-core::os_tls` now uses `libc::pthread_key_t` and the
   `libc` pthread TLS FFI on Unix (with `OsTlsKey = usize` / `AtomicOsTlsKey =

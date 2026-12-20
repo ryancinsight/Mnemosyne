@@ -62,7 +62,7 @@ pub fn allocate_interleaved(layout: Layout) -> Result<NumaBuffer, NumaError> {
     } else {
         aligned_len.checked_add(align).ok_or(oom)?
     };
-    let chunk_size = (mapped_len / nodes.len()).max(page_size);
+    let chunk_size = (mapped_len / nodes.len() / page_size).max(1) * page_size;
 
     // SAFETY: `GetCurrentProcess` returns the pseudo-handle of the calling process.
     let process = unsafe { win_numa::GetCurrentProcess() };
