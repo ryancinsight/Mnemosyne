@@ -4,6 +4,7 @@
 //!
 //! | Sub-module | Contents |
 //! |---|---|
+//! | `bootstrap` | Non-`Drop` re-entrancy guard for lazy TLS init and teardown |
 //! | [`traits`] | `TlsSlotAccess<B>`, `TlsProvider<B>` sealed traits |
 //! | [`stable`] | `StandardTls`, `CachedCellTls` (stable-channel `thread_local!`) |
 //! | [`native`] | `NativeOsTls` (`TlsGetValue`/`pthread_getspecific`), `AsmTls` (TEB inline ASM) |
@@ -23,11 +24,13 @@
 //! - POSIX, all: `CachedCellTls` or `NativeOsTls`
 //! - Generic fallback: `StandardTls`
 
+mod bootstrap;
 pub mod native;
 pub mod nightly;
 pub mod stable;
 pub mod traits;
 
+pub(crate) use bootstrap::with_tls_init_guard;
 pub use native::{AsmTls, NativeOsTls};
 pub use nightly::NightlyTls;
 pub use stable::{CachedCellTls, StandardTls};

@@ -221,11 +221,14 @@ impl ThreadBinStats {
 
 impl Drop for ThreadBinStats {
     fn drop(&mut self) {
+        let _ = THREAD_STATS_PTR.try_with(|cell| cell.set(core::ptr::null_mut()));
         self.flush();
     }
 }
 
 std::thread_local! {
+    static THREAD_STATS_PTR: core::cell::Cell<*mut ThreadBinStats> =
+        const { core::cell::Cell::new(core::ptr::null_mut()) };
     static THREAD_STATS: core::cell::UnsafeCell<ThreadBinStats> =
         const { core::cell::UnsafeCell::new(ThreadBinStats::new()) };
 }
@@ -233,6 +236,70 @@ std::thread_local! {
 #[inline]
 pub(super) fn allocation_bytes(alloc_count: u64, block_size: usize) -> u64 {
     alloc_count.saturating_mul(u64::try_from(block_size).unwrap_or(u64::MAX))
+}
+
+#[inline(always)]
+fn with_thread_stats_ready(f: impl FnOnce(&mut ThreadBinStats)) -> bool {
+    let ptr = THREAD_STATS_PTR
+        .try_with(core::cell::Cell::get)
+        .unwrap_or(core::ptr::null_mut());
+    if !ptr.is_null() {
+        // SAFETY: `THREAD_STATS_PTR` is set on init and cleared at the start of
+        // `ThreadBinStats::drop` before destruction; `ThreadBinStats` is `!Sync`
+        // and all callers (`record_*`, `flush`) are non-re-entrant.
+        unsafe { f(&mut *ptr) };
+        true
+    } else {
+        false
+    }
+}
+
+#[cold]
+#[inline(never)]
+fn init_thread_stats_ptr() -> *mut ThreadBinStats {
+    crate::tls::with_tls_init_guard(|| {
+        THREAD_STATS
+            .try_with(|stats| {
+                let ptr = stats.get();
+                let _ = THREAD_STATS_PTR.try_with(|cell| cell.set(ptr));
+                ptr
+            })
+            .ok()
+    })
+    .flatten()
+    .unwrap_or(core::ptr::null_mut())
+}
+
+#[cold]
+#[inline(never)]
+fn record_alloc_cold(class: usize, class_u16: u16, adjusted_bytes: u64) {
+    let ptr = init_thread_stats_ptr();
+    if !ptr.is_null() {
+        // SAFETY: `ptr` is this thread's live `ThreadBinStats` and
+        // `record_alloc` does not re-enter `THREAD_STATS`.
+        unsafe { (*ptr).record_alloc(class_u16, adjusted_bytes) };
+    } else {
+        let entry = &ALLOC_COUNTERS[class];
+        entry.alloc_count.fetch_add(1, Ordering::Relaxed);
+        entry
+            .requested_bytes
+            .fetch_add(adjusted_bytes, Ordering::Relaxed);
+    }
+}
+
+#[cold]
+#[inline(never)]
+fn record_dealloc_cold(class: usize, class_u16: u16) {
+    let ptr = init_thread_stats_ptr();
+    if !ptr.is_null() {
+        // SAFETY: `ptr` is this thread's live `ThreadBinStats` and
+        // `record_dealloc` does not re-enter `THREAD_STATS`.
+        unsafe { (*ptr).record_dealloc(class_u16) };
+    } else {
+        DEALLOC_COUNTERS[class]
+            .dealloc_count
+            .fetch_add(1, Ordering::Relaxed);
+    }
 }
 
 /// Records one allocation with the explicit adjusted request size.
@@ -245,10 +312,9 @@ pub(crate) fn record_alloc_with_size(class: usize, adjusted_size: usize) {
         && let Ok(class_u16) = u16::try_from(class)
     {
         let adjusted_bytes = u64::try_from(adjusted_size).unwrap_or(u64::MAX);
-        THREAD_STATS.with(|stats| {
-            // SAFETY: `THREAD_STATS` is owned by the current thread.
-            unsafe { (*stats.get()).record_alloc(class_u16, adjusted_bytes) };
-        });
+        if !with_thread_stats_ready(|stats| stats.record_alloc(class_u16, adjusted_bytes)) {
+            record_alloc_cold(class, class_u16, adjusted_bytes);
+        }
     }
 }
 
@@ -257,20 +323,13 @@ pub(crate) fn record_alloc_with_size(class: usize, adjusted_size: usize) {
 pub(crate) fn record_dealloc(class: usize) {
     if class < NUM_SIZE_CLASSES
         && let Ok(class_u16) = u16::try_from(class)
+        && !with_thread_stats_ready(|stats| stats.record_dealloc(class_u16))
     {
-        THREAD_STATS.with(|stats| {
-            // SAFETY: `THREAD_STATS` is owned by the current thread. The
-            // closure cannot run concurrently for the same TLS value.
-            unsafe { (*stats.get()).record_dealloc(class_u16) };
-        });
+        record_dealloc_cold(class, class_u16);
     }
 }
 
 #[inline]
 pub(super) fn flush_current_thread() {
-    THREAD_STATS.with(|stats| {
-        // SAFETY: `THREAD_STATS` is owned by the current thread. The closure
-        // cannot run concurrently for the same TLS value.
-        unsafe { (*stats.get()).flush() };
-    });
+    let _ = with_thread_stats_ready(ThreadBinStats::flush);
 }

@@ -102,17 +102,25 @@ pub type AsmTls<B, S> = NativeOsTls<B, S>;
 fn init_slot<const ARM_THREAD_EXIT: bool, B: HasSegmentPool, S: TlsSlotAccess<B>, O: TlsSlotOps>(
     key: OsTlsKey,
 ) -> *mut core::ffi::c_void {
-    S::get_slot_standard(|slot| {
-        let alloc_ptr = slot.allocator_ptr();
-        // SAFETY: `key` came from `get_or_init_key`, so it is a live OS TLS slot
-        // index for this process; `O::write` stores `alloc_ptr` opaquely.
-        unsafe { O::write(key, alloc_ptr) };
-        slot.os_key.set(key);
-        if ARM_THREAD_EXIT {
-            S::arm_thread_exit(slot);
-        }
-        alloc_ptr
+    let alloc_ptr = super::with_tls_init_guard(|| {
+        S::try_get_slot_standard(|slot| {
+            let alloc_ptr = slot.allocator_ptr();
+            // SAFETY: `key` came from `get_or_init_key`, so it is a live OS TLS slot
+            // index for this process; `O::write` stores `alloc_ptr` opaquely.
+            unsafe { O::write(key, alloc_ptr) };
+            slot.os_key.set(key);
+            alloc_ptr
+        })
     })
+    .flatten()
+    .unwrap_or(core::ptr::null_mut());
+    #[cfg(nightly_tls_active)]
+    if ARM_THREAD_EXIT && !alloc_ptr.is_null() {
+        S::get_slot_nightly(|slot| S::arm_thread_exit(slot));
+    }
+    #[cfg(not(nightly_tls_active))]
+    let _ = ARM_THREAD_EXIT;
+    alloc_ptr
 }
 
 impl<B: HasSegmentPool, S: TlsSlotAccess<B>, O: TlsSlotOps> TlsProvider<B>
@@ -139,7 +147,10 @@ impl<B: HasSegmentPool, S: TlsSlotAccess<B>, O: TlsSlotOps> TlsProvider<B>
             unsafe { LocalAllocatorSlot::<B>::with_allocator(ptr, f) }
         } else {
             let alloc_ptr = init_slot::<true, B, S, O>(key);
-            // SAFETY: `alloc_ptr` is this slot's own live address.
+            if alloc_ptr.is_null() {
+                return None;
+            }
+            // SAFETY: `alloc_ptr` is this slot's own live non-null address.
             unsafe { LocalAllocatorSlot::<B>::with_allocator(alloc_ptr, f) }
         }
     }
@@ -163,8 +174,11 @@ impl<B: HasSegmentPool, S: TlsSlotAccess<B>, O: TlsSlotOps> TlsProvider<B>
             unsafe { LocalAllocatorSlot::<B>::with_allocator_unguarded(ptr, f) }
         } else {
             let alloc_ptr = init_slot::<true, B, S, O>(key);
-            // SAFETY: `alloc_ptr` is this slot's own live address, and the
-            // caller's no-re-entry contract is forwarded unchanged.
+            if alloc_ptr.is_null() {
+                return None;
+            }
+            // SAFETY: `alloc_ptr` is this slot's own live non-null address,
+            // and the caller's no-re-entry contract is forwarded unchanged.
             unsafe { LocalAllocatorSlot::<B>::with_allocator_unguarded(alloc_ptr, f) }
         }
     }
@@ -172,7 +186,11 @@ impl<B: HasSegmentPool, S: TlsSlotAccess<B>, O: TlsSlotOps> TlsProvider<B>
     #[inline(always)]
     fn get_allocator_ptr() -> *mut core::ffi::c_void {
         let Some(key) = get_or_init_key(S::get_os_tls_key()) else {
-            return S::get_slot_standard(|slot| slot.allocator_ptr());
+            return super::with_tls_init_guard(|| {
+                S::try_get_slot_standard(|slot| slot.allocator_ptr())
+            })
+            .flatten()
+            .unwrap_or(core::ptr::null_mut());
         };
         // SAFETY: `key` is a live OS TLS slot index (`get_or_init_key`).
         let ptr = unsafe { O::read(key) };

@@ -17,6 +17,12 @@
 
 ### Fixed
 
+- **#375**: Guarded `std::thread_local!` bootstrap and teardown in
+  `mnemosyne-local` (`LocalAllocatorSlot` and `ThreadBinStats`) with a
+  non-`Drop` `TLS_INIT_ACTIVE` flag, `try_with` teardown checks, a slot
+  `clear_cache` hook for `CachedCellTls`, and direct atomic telemetry fallback,
+  fixing the `LD_PRELOAD` stack-overflow `SIGSEGV` caused by glibc's
+  `__cxa_thread_atexit_impl -> calloc` recursion.
 - **#305**: `bind_to_node` now validates OS page alignment
   (`NumaError::Unaligned`) with corrected `mbind(2)` documentation,
   `allocate_interleaved` applies `mbind(MPOL_INTERLEAVE)` to page-aligned

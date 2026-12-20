@@ -59,10 +59,29 @@ macro_rules! impl_local_allocator_selector {
                         }
 
                         #[inline(always)]
+                        fn try_get_slot_standard<R>(
+                            f: impl FnOnce(&$crate::LocalAllocatorSlot<$backend>) -> R,
+                        ) -> Option<R> {
+                            #[cfg(nightly_tls_active)]
+                            {
+                                Some(f(&$slot))
+                            }
+                            #[cfg(not(nightly_tls_active))]
+                            {
+                                $slot.try_with(f).ok()
+                            }
+                        }
+
+                        #[inline(always)]
                         fn get_cached_cell<R>(
                             f: impl FnOnce(&core::cell::Cell<*mut core::ffi::c_void>) -> R,
                         ) -> R {
                             $cached.with(f)
+                        }
+
+                        #[inline(always)]
+                        fn clear_cached_cell() {
+                            let _ = $cached.try_with(|cell| cell.set(core::ptr::null_mut()));
                         }
 
                         #[inline(always)]

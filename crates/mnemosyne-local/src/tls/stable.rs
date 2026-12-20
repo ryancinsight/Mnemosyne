@@ -30,7 +30,9 @@ impl<B: HasSegmentPool, S: TlsSlotAccess<B>> TlsProvider<B> for StandardTls<B, S
 
     #[inline(always)]
     fn get_allocator_ptr() -> *mut core::ffi::c_void {
-        S::get_slot_standard(|slot| slot.allocator_ptr())
+        super::with_tls_init_guard(|| S::try_get_slot_standard(|slot| slot.allocator_ptr()))
+            .flatten()
+            .unwrap_or(core::ptr::null_mut())
     }
     // get_allocator_ptr_raw uses the TlsProvider default (delegates to get_allocator_ptr)
     // since StandardTls has no fast raw-cache path — both return the same value.
@@ -47,14 +49,23 @@ fn init_cached_allocator_ptr<
     B: HasSegmentPool,
     S: TlsSlotAccess<B>,
 >() -> *mut core::ffi::c_void {
-    S::get_slot_standard(|slot| {
-        let alloc_ptr = slot.allocator_ptr();
-        S::get_cached_cell(|cell| cell.set(alloc_ptr));
-        if ARM_THREAD_EXIT {
-            S::arm_thread_exit(slot);
-        }
-        alloc_ptr
+    let alloc_ptr = super::with_tls_init_guard(|| {
+        S::try_get_slot_standard(|slot| {
+            let alloc_ptr = slot.allocator_ptr();
+            slot.clear_cache.set(Some(S::clear_cached_cell));
+            S::get_cached_cell(|cell| cell.set(alloc_ptr));
+            alloc_ptr
+        })
     })
+    .flatten()
+    .unwrap_or(core::ptr::null_mut());
+    #[cfg(nightly_tls_active)]
+    if ARM_THREAD_EXIT && !alloc_ptr.is_null() {
+        S::get_slot_nightly(|slot| S::arm_thread_exit(slot));
+    }
+    #[cfg(not(nightly_tls_active))]
+    let _ = ARM_THREAD_EXIT;
+    alloc_ptr
 }
 
 impl<B: HasSegmentPool, S: TlsSlotAccess<B>> TlsProvider<B> for CachedCellTls<B, S> {
@@ -73,7 +84,10 @@ impl<B: HasSegmentPool, S: TlsSlotAccess<B>> TlsProvider<B> for CachedCellTls<B,
             unsafe { LocalAllocatorSlot::<B>::with_allocator(ptr, f) }
         } else {
             let alloc_ptr = init_cached_allocator_ptr::<true, B, S>();
-            // SAFETY: `alloc_ptr` is this slot's own live address.
+            if alloc_ptr.is_null() {
+                return None;
+            }
+            // SAFETY: `alloc_ptr` is this slot's own live non-null address.
             unsafe { LocalAllocatorSlot::<B>::with_allocator(alloc_ptr, f) }
         }
     }
@@ -93,10 +107,13 @@ impl<B: HasSegmentPool, S: TlsSlotAccess<B>> TlsProvider<B> for CachedCellTls<B,
             unsafe { LocalAllocatorSlot::<B>::with_allocator_unguarded(ptr, f) }
         } else {
             let alloc_ptr = init_cached_allocator_ptr::<true, B, S>();
-            // SAFETY: `alloc_ptr` is this slot's own live address, just cached
-            // above. `ptr` must not be used here: reaching this branch means
-            // it is null, and the callee projects a field through it before
-            // any null check.
+            if alloc_ptr.is_null() {
+                return None;
+            }
+            // SAFETY: `alloc_ptr` is this slot's own live non-null address,
+            // just cached above. `ptr` must not be used here: reaching this
+            // branch means it is null, and the callee projects a field through
+            // it before any null check.
             unsafe { LocalAllocatorSlot::<B>::with_allocator_unguarded(alloc_ptr, f) }
         }
     }
