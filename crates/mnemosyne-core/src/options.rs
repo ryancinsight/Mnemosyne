@@ -124,40 +124,52 @@ pub fn set_options(options: MnemosyneOptions) {
 
 #[cfg(test)]
 mod tests {
-    use super::{get_options, load_purge_cadence, set_options, store_purge_cadence};
-    use crate::options::MnemosyneOptions;
+    use super::{
+        MnemosyneOptions, cadence_millis, get_options, load_purge_cadence, set_options,
+        store_purge_cadence,
+    };
     use core::time::Duration;
 
     #[test]
-    fn purge_cadence_round_trips_the_millisecond_the_atomic_used_to_store() {
-        for millis in [0_u64, 1, 10, 100, 5_000, 60_000] {
-            let duration = Duration::from_millis(millis);
-            store_purge_cadence(duration);
-            assert_eq!(load_purge_cadence(), duration);
-            set_options(MnemosyneOptions {
-                purge_cadence: duration,
-                ..MnemosyneOptions::default()
-            });
-            assert_eq!(get_options().purge_cadence, duration);
-            assert_eq!(get_options().purge_cadence.as_millis(), u128::from(millis));
-        }
-        store_purge_cadence(Duration::ZERO);
+    fn cadence_conversion_rounds_up_and_saturates() {
+        assert_eq!(cadence_millis(Duration::ZERO), 0);
+        assert_eq!(cadence_millis(Duration::from_nanos(1)), 1);
+        assert_eq!(cadence_millis(Duration::from_micros(500)), 1);
+        assert_eq!(cadence_millis(Duration::from_micros(1_900)), 2);
+        assert_eq!(cadence_millis(Duration::MAX), usize::MAX);
     }
 
     #[test]
-    fn sub_millisecond_cadence_rounds_up_and_stays_enabled() {
-        store_purge_cadence(Duration::from_micros(500));
-        assert_eq!(load_purge_cadence(), Duration::from_millis(1));
-        set_options(MnemosyneOptions {
-            purge_cadence: Duration::from_micros(500),
-            ..MnemosyneOptions::default()
-        });
-        assert_eq!(get_options().purge_cadence, Duration::from_millis(1));
+    fn cadence_round_trips_through_global_options() {
+        // Keep all writes to the global cadence in one test in this binary.
+        // Restore the full options snapshot even if an assertion panics.
+        struct RestoreOptions(MnemosyneOptions);
 
-        store_purge_cadence(Duration::from_micros(1_900));
-        assert_eq!(load_purge_cadence(), Duration::from_millis(2));
+        impl Drop for RestoreOptions {
+            fn drop(&mut self) {
+                set_options(self.0);
+            }
+        }
 
-        store_purge_cadence(Duration::ZERO);
-        assert_eq!(load_purge_cadence(), Duration::ZERO);
+        let original = get_options();
+        let _restore = RestoreOptions(original);
+        for (cadence, expected) in [
+            (Duration::from_millis(1), Duration::from_millis(1)),
+            (Duration::from_millis(10), Duration::from_millis(10)),
+            (Duration::from_millis(100), Duration::from_millis(100)),
+            (Duration::from_secs(5), Duration::from_secs(5)),
+            (Duration::from_mins(1), Duration::from_mins(1)),
+            (Duration::from_micros(500), Duration::from_millis(1)),
+            (Duration::from_micros(1_900), Duration::from_millis(2)),
+            (Duration::ZERO, Duration::ZERO),
+        ] {
+            store_purge_cadence(cadence);
+            assert_eq!(load_purge_cadence(), expected);
+            set_options(MnemosyneOptions {
+                purge_cadence: cadence,
+                ..original
+            });
+            assert_eq!(get_options().purge_cadence, expected);
+        }
     }
 }
