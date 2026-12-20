@@ -6,7 +6,7 @@ turns `MemoryBackend` calls into OS virtual-memory operations.
 
 ```toml
 [dependencies]
-mnemosyne-backend = "0.7"
+mnemosyne-backend = "1.0.0-rc.1"
 ```
 
 ## Layout, by concern

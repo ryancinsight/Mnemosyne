@@ -9,7 +9,7 @@ depends on nothing in the workspace. It is `#![no_std]`.
 
 ```toml
 [dependencies]
-mnemosyne-memory-core = "0.5"
+mnemosyne-memory-core = "1.0.0-rc.1"
 ```
 
 ## Contents
