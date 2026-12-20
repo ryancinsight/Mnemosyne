@@ -227,6 +227,11 @@ impl<'brand, P: AllocPolicy, B: HasSegmentPool + LocalAllocatorSelector<B>> Heap
         }
     }
 
+    #[inline(always)]
+    fn is_allocated_block(ptr: *mut u8) -> bool {
+        !mnemosyne_core::types::segment::registry::mapping_donor(ptr.addr()).is_null()
+    }
+
     /// Frees a block of memory back to this heap without dropping the value.
     ///
     /// Useful for uninitialized memory or manual drop management.
@@ -238,16 +243,15 @@ impl<'brand, P: AllocPolicy, B: HasSegmentPool + LocalAllocatorSelector<B>> Heap
     ) where
         for<'token> &'token mut Permit: WritePermit<'brand>,
     {
-        let ptr = block.ptr.as_ptr();
+        let ptr = block.ptr.as_ptr().cast::<u8>();
         // SAFETY: `block` is a `BrandedBlock<'brand, T>` consumed by value with
-        // the matching exclusive `WritePermit<'brand>`, so `ptr` is a
-        // live block uniquely owned here. The value is intentionally not
-        // dropped (uninitialized / manually-managed memory). `size_of_val`
-        // reads only `T`'s layout, and a non-ZST block was allocated by this
-        // heap, satisfying `free_raw`'s contract.
-        unsafe {
-            if core::mem::size_of_val(&*ptr) != 0 {
-                self.free_raw(ptr.cast::<u8>());
+        // the matching exclusive `WritePermit<'brand>`. Checking the ADR 0012
+        // registry avoids forming `&T` over potentially uninitialized or
+        // poisoned bytes; ZST blocks use dangling pointers absent from the
+        // registry, so only real allocations reach `free_raw`.
+        if Self::is_allocated_block(ptr) {
+            unsafe {
+                self.free_raw(ptr);
             }
         }
     }
@@ -336,12 +340,10 @@ impl<'brand, P: AllocPolicy, B: HasSegmentPool + LocalAllocatorSelector<B>> Heap
             }
         };
 
-        // ZSTs have no allocator-owned source mapping. The source value stays
-        // recoverable if the replacement allocation fails, just like a normal
-        // block below.
-        // SAFETY: `block` is a live branded block and the matching permit
-        // proves exclusive access, so reading its value layout is valid.
-        let is_zst = unsafe { core::mem::size_of_val(&*block.ptr.as_ptr()) == 0 };
+        // ZSTs use dangling pointers absent from the ADR 0012 registry, so
+        // ownership lookup avoids forming `&T` on potentially uninitialized or
+        // poisoned source storage.
+        let is_zst = !Self::is_allocated_block(ptr);
         if is_zst {
             if layout.size() != 0 {
                 return Err(ReallocError::new(

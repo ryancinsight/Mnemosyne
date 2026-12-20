@@ -149,14 +149,12 @@ pub(crate) const fn classify(size: usize, align: usize) -> Route {
         {
             return Route::Small(class);
         }
-    } else {
-        let rounded = (adjusted + align - 1) & !(align - 1);
-        if let Some(index) = size_to_class_nonzero(rounded)
-            && let Some(class) = SizeClass::from_index(index)
-            && class_to_size(index) & (align - 1) == 0
-        {
-            return Route::Small(class);
-        }
+    } else if let Some(rounded) = crate::align::checked_align_up(adjusted, align)
+        && let Some(index) = size_to_class_nonzero(rounded)
+        && let Some(class) = SizeClass::from_index(index)
+        && class_to_size(index) & (align - 1) == 0
+    {
+        return Route::Small(class);
     }
     if adjusted > SEGMENT_SIZE {
         Route::Huge
@@ -262,5 +260,15 @@ mod tests {
             route(layout)
         );
         let _ = classify(layout.size(), layout.align());
+    }
+
+    #[test]
+    fn route_classify_handles_usize_max_without_overflow() {
+        let align = Align::new(32).expect("align 32");
+        assert_eq!(small_class_index(usize::MAX, 32), None);
+        assert!(matches!(
+            super::route_parts(RequestedBytes::new(usize::MAX), align),
+            super::Route::Huge
+        ));
     }
 }

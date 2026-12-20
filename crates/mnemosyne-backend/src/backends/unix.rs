@@ -11,14 +11,24 @@ const MAP_PRIVATE: c_int = 2;
 
 #[cfg(any(
     target_os = "macos",
+    target_os = "ios",
+    target_os = "tvos",
+    target_os = "watchos",
+    target_os = "visionos",
     target_os = "freebsd",
+    target_os = "dragonfly",
     target_os = "openbsd",
     target_os = "netbsd"
 ))]
 const MAP_ANON: c_int = 0x1000;
 #[cfg(not(any(
     target_os = "macos",
+    target_os = "ios",
+    target_os = "tvos",
+    target_os = "watchos",
+    target_os = "visionos",
     target_os = "freebsd",
+    target_os = "dragonfly",
     target_os = "openbsd",
     target_os = "netbsd"
 )))]
@@ -72,6 +82,38 @@ const MADV_FREE: c_int = 5;
 #[cfg(all(target_os = "linux", not(miri)))]
 const MADV_HUGEPAGE: c_int = 14;
 
+#[cfg(any(
+    target_pointer_width = "64",
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "tvos",
+    target_os = "watchos",
+    target_os = "visionos",
+    target_os = "freebsd",
+    target_os = "dragonfly",
+    target_os = "openbsd",
+    target_os = "netbsd",
+    all(target_os = "linux", target_env = "musl"),
+))]
+type MmapOffset = i64;
+#[cfg(not(any(
+    target_pointer_width = "64",
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "tvos",
+    target_os = "watchos",
+    target_os = "visionos",
+    target_os = "freebsd",
+    target_os = "dragonfly",
+    target_os = "openbsd",
+    target_os = "netbsd",
+    all(target_os = "linux", target_env = "musl"),
+)))]
+type MmapOffset = isize;
+
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(core::mem::size_of::<MmapOffset>() == 8);
+
 unsafe extern "C" {
     fn mmap(
         addr: *mut c_void,
@@ -79,7 +121,7 @@ unsafe extern "C" {
         prot: c_int,
         flags: c_int,
         fd: c_int,
-        offset: isize,
+        offset: MmapOffset,
     ) -> *mut c_void;
 
     fn munmap(addr: *mut c_void, length: usize) -> c_int;
