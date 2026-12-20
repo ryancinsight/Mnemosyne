@@ -9,7 +9,6 @@ use crate::{
 use core::alloc::Layout;
 use core::ptr::NonNull;
 use mnemosyne_arena::HasSegmentPool;
-use mnemosyne_core::constants::{MAX_SMALL_ALLOC_SIZE, MIN_BLOCK_SIZE};
 use mnemosyne_core::policy::AllocPolicy;
 use mnemosyne_core::types::Segment;
 use mnemosyne_core::types::{Block, locate_segment};
@@ -69,10 +68,10 @@ pub fn small_realloc_fits_existing_class(layout: Layout, new_size: usize) -> boo
 
 /// Determines whether a reallocation can be served in-place without copying.
 ///
-/// This is a **non-generic** helper: it uses only `MAX_SMALL_ALLOC_SIZE`,
-/// `MIN_BLOCK_SIZE`, and `usable_size` (all non-generic), so it compiles
-/// once and is shared across every `(P, B)` monomorphization of
-/// `thread_realloc`, reducing the amount of code specialized per policy.
+/// This is a **non-generic** helper: it uses only `mnemosyne_core::route` and
+/// `usable_size` (both non-generic), so it compiles once and is shared across
+/// every `(P, B)` monomorphization of `thread_realloc`, reducing the amount of
+/// code specialized per policy.
 ///
 /// Returns `true` when the existing block is large enough for `new_size` and
 /// no copy is required.
@@ -107,15 +106,12 @@ unsafe fn realloc_can_reuse(ptr: *mut u8, layout: Layout, new_size: usize) -> bo
         if new_size >= layout.size() / 2 {
             return true;
         }
-        if new_adjusted > MAX_SMALL_ALLOC_SIZE || layout.align() > MIN_BLOCK_SIZE {
-            // SAFETY: `ptr` is a live allocation per the caller's contract;
-            // `usable_size` reads only segment/page metadata.
-            let current_usable = unsafe { usable_size(ptr) };
-            let page_size = mnemosyne_core::constants::ALLOC_PAGE_BYTES;
-            let new_page_rounded = (new_adjusted + page_size - 1) & !(page_size - 1);
-            return new_page_rounded >= current_usable;
-        }
-        false
+        // SAFETY: `ptr` is a live allocation per the caller's contract;
+        // `usable_size` reads only segment/page metadata.
+        let current_usable = unsafe { usable_size(ptr) };
+        let page_size = mnemosyne_core::constants::ALLOC_PAGE_BYTES;
+        let new_page_rounded = (new_adjusted + page_size - 1) & !(page_size - 1);
+        new_page_rounded >= current_usable
     } else {
         // Grow: reuse in place if the allocation already has capacity.
         if is_small {

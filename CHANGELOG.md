@@ -26,6 +26,16 @@
   Windows, zero-syscall on Unix) to re-commit before writing metadata on cache
   hit, and aligned `RawHeap::alloc_large_or_huge_init` with
   `P::ENABLE_POISONING`.
+- **#298**: Removed the dead `u32`-truncating `pages[0].alloc_count` write in
+  `allocate_large_or_huge` (leaving `Segment::requested_bytes` and
+  `Segment::huge_mapping_bytes` as the sole lossless sources), updated stale
+  page-0 comments, and added 64-bit `4 GiB` / exact `2^32`-multiple regression
+  tests.
+- **#299**: Simplified the redundant non-small shrink guard in
+  `realloc_can_reuse` (after `new_route.is_small()` rejects cross-path shrinks)
+  and added regression tests for `20_000 -> 10_000` (alignments `1` and `64`)
+  and over-aligned small shrinks across `StandardPolicy`, `SecurePolicy`,
+  `HardenedPolicy`, and `Heap`.
 
 ## Mnemosyne 1.0.0-rc.1 cohort - Unreleased
 
