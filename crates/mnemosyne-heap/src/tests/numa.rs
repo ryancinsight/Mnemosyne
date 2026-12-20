@@ -25,21 +25,23 @@ use themis::NumaNodeId;
     ignore = "NUMA placement uses unsupported platform calls under Miri"
 )]
 fn allocate_interleaved_returns_usable_aligned_memory() {
-    let layout = Layout::from_size_align(64 * 1024, 4096).expect("valid layout");
-    let ptr = allocate_interleaved(layout).expect("interleaved allocation succeeds");
+    let layout = Layout::from_size_align(64, 8).expect("valid layout");
+    let mut buf = allocate_interleaved(layout).expect("interleaved allocation succeeds");
     assert!(
-        (ptr.as_ptr() as usize).is_multiple_of(4096),
-        "page-aligned base"
+        buf.as_ptr().addr().is_multiple_of(4096),
+        "page-aligned base even for align=8"
     );
-    // SAFETY: `ptr` is a live allocation of `layout.size()` bytes.
-    unsafe { core::ptr::write(ptr.as_ptr(), 0xabu8) };
-    // SAFETY: read back the byte just written.
-    assert_eq!(unsafe { core::ptr::read(ptr.as_ptr()) }, 0xabu8);
-    // SAFETY: deallocate exactly the allocation `ptr` came from. On the
-    // Windows multi-node path this would be a VirtualFree region, but the
-    // single-node fallback (the only reachable path under the themis
-    // Windows probe) uses the standard allocator.
-    unsafe { std::alloc::dealloc(ptr.as_ptr(), layout) };
+    assert_eq!(buf.len(), 64);
+    buf.as_uninit_slice_mut()[0].write(0xabu8);
+    // SAFETY: byte 0 was initialized immediately above.
+    assert_eq!(unsafe { buf.as_uninit_slice()[0].assume_init() }, 0xabu8);
+    #[cfg(all(target_os = "linux", not(miri)))]
+    {
+        // SAFETY: `buf.as_ptr()` points to a live mapping owned by `buf`.
+        let mode = unsafe { mnemosyne_arena::numa::query_page_policy(buf.as_ptr()) }
+            .expect("get_mempolicy(MPOL_F_ADDR) succeeds");
+        assert_eq!(mode, mnemosyne_arena::numa::MPOL_INTERLEAVE);
+    }
 }
 
 #[test]

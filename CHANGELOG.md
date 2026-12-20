@@ -10,6 +10,9 @@
   `LocalAllocatorSlot`, reading/writing `is_allocating` one byte past the
   allocator (OOB write from safe code). There were no in-repo callers;
   `NightlyTls` also diverged between its owner-token cache and borrowed slot.
+- **#305**: `mnemosyne_heap::numa::allocate_interleaved` now returns an owning,
+  page-granular `NumaBuffer` (released uniformly via `DefaultBackend::deallocate`
+  on drop across all platforms) instead of a raw `NonNull<u8>`.
 
 ### Fixed
 

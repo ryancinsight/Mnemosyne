@@ -11,18 +11,19 @@
 //! The primitives are split by platform so each leaf owns one target's
 //! execution path (each is `#[cfg]`-gated to its target, so at most one is
 //! compiled in for any given build):
-//! - `linux` — full support: `bind_to_node` issues `mbind(MPOL_BIND)` and
-//!   `allocate_interleaved` issues `mbind(MPOL_INTERLEAVE)` after a standard
-//!   allocation.
-//! - `windows` — `allocate_interleaved` uses `VirtualAllocExNuma` when the
-//!   topology reports more than one node (chunked per-node commit) and falls
-//!   back to a plain allocation otherwise.
-//! - `fallback` — a `bind_to_node` no-op (Windows and other targets, which
-//!   have no `mbind` equivalent for existing allocations) and a plain
-//!   `allocate_interleaved` on targets without the Windows path.
+//! - `linux` — `bind_to_node` checks OS page alignment and issues
+//!   `mbind(MPOL_BIND)`; `allocate_interleaved` maps page-granular memory via
+//!   `DefaultBackend`, issues `mbind(MPOL_INTERLEAVE)`, and returns an owning
+//!   [`NumaBuffer`].
+//! - `windows` — `allocate_interleaved` uses `VirtualAllocExNuma` on
+//!   multi-node hosts and `DefaultBackend::allocate` (`VirtualAlloc`)
+//!   otherwise, returning a [`NumaBuffer`] released uniformly via
+//!   `VirtualFree(MEM_RELEASE)`.
+//! - `fallback` — a `bind_to_node` no-op and a page-granular [`NumaBuffer`]
+//!   allocation on targets without kernel interleave support.
 //!
 //! [`first_touch`] is cross-platform and realizes page placement on the
-//! faulting thread; it lives here alongside the shared [`NumaError`] type.
+//! faulting thread; it lives here alongside [`NumaBuffer`] and [`NumaError`].
 //!
 //! Binding is *best-effort* by contract: every caller in the stack treats a
 //! failed policy call as a locality hint that could not be honored, never as
@@ -50,12 +51,15 @@
 //! }
 //! ```
 
+mod buffer;
 #[cfg(not(target_os = "linux"))]
 mod fallback;
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "windows")]
 mod windows;
+
+pub use buffer::NumaBuffer;
 
 #[cfg(not(any(target_os = "linux", target_os = "windows")))]
 pub use fallback::allocate_interleaved;

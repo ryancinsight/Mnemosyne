@@ -1,9 +1,8 @@
 //! Linux NUMA primitives: `mbind`-based node binding and interleave
 //! allocation using the kernel memory-policy syscalls.
 
-use super::{FIRST_TOUCH_STRIDE, NumaError};
+use super::{FIRST_TOUCH_STRIDE, NumaBuffer, NumaError};
 use core::alloc::Layout;
-use core::ptr::NonNull;
 use mnemosyne_arena::numa::{
     MAX_NUMA_NODES, MPOL_MF_STRICT, mbind_interleave, mbind_single_node, os_page_size,
 };
@@ -48,40 +47,30 @@ pub unsafe fn bind_to_node(ptr: *mut u8, size: usize, node: NumaNodeId) -> Resul
         .map_err(|errno| NumaError::Syscall { errno, op: "mbind" })
 }
 
-/// Allocates memory interleaved across the topology's NUMA nodes.
+/// Allocates page-granular memory interleaved across the topology's NUMA nodes.
 ///
-/// A standard allocation followed by a best-effort `mbind(MPOL_INTERLEAVE)`
-/// over every node the topology reports, so the kernel distributes the pages
-/// round-robin as they are faulted. The returned pointer must be released
-/// with `std_alloc::alloc::dealloc`.
+/// Maps page-aligned memory via `DefaultBackend` and applies
+/// `mbind(MPOL_INTERLEAVE)` over every reported node (falling back to node zero
+/// when topology detection reports no nodes). The returned [`NumaBuffer`]
+/// unmaps the backing range automatically on drop.
 ///
 /// # Errors
 ///
-/// Returns [`NumaError::Allocation`] when the host allocation itself fails.
-/// The interleave policy call is best-effort and never turns a successful
-/// allocation into an error.
-pub fn allocate_interleaved(layout: Layout) -> Result<NonNull<u8>, NumaError> {
-    // SAFETY: `Layout` is a valid allocation layout by construction
-    // (nonzero size, power-of-two alignment); `alloc` returns null on
-    // failure, which is checked below.
-    let ptr = unsafe { std_alloc::alloc::alloc(layout) };
-    let Some(non_null) = NonNull::new(ptr) else {
-        return Err(NumaError::Allocation {
-            requested_bytes: layout.size(),
-        });
+/// Returns [`NumaError::Allocation`] when the backing mapping fails or
+/// [`NumaError::Syscall`] when the kernel rejects `mbind(MPOL_INTERLEAVE)`.
+pub fn allocate_interleaved(layout: Layout) -> Result<NumaBuffer, NumaError> {
+    let (buf, aligned_len) = NumaBuffer::allocate_page_granular(layout)?;
+    let detected = themis::CpuTopology::detect();
+    let res = match detected.as_ref().map(|t| t.numa_nodes()) {
+        Some(nodes) if !nodes.is_empty() => {
+            // SAFETY: `buf` owns an unfaulted page-aligned mapping of `aligned_len` bytes.
+            unsafe { mbind_interleave(buf.as_ptr(), aligned_len, nodes.iter().map(|n| n.id)) }
+        }
+        _ => {
+            // SAFETY: as above; fall back to node 0 when topology reports no nodes.
+            unsafe { mbind_interleave(buf.as_ptr(), aligned_len, [NumaNodeId::ZERO]) }
+        }
     };
-
-    if let Some(topology) = themis::CpuTopology::detect() {
-        // Best-effort: an unhonorable interleave policy leaves a usable allocation.
-        // SAFETY: `ptr` is a live, exclusively owned allocation of `layout.size()` bytes.
-        let _ = unsafe {
-            mbind_interleave(
-                ptr,
-                layout.size(),
-                topology.numa_nodes().iter().map(|node| node.id),
-            )
-        };
-    }
-
-    Ok(non_null)
+    res.map_err(|errno| NumaError::Syscall { errno, op: "mbind" })?;
+    Ok(buf)
 }
