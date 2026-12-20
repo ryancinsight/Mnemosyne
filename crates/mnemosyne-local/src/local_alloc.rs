@@ -93,7 +93,7 @@ impl<B: HasSegmentPool> ThreadAllocator<B> {
             orphan_segments_adopted: 0,
             recycle_sweeps: 0,
             cross_thread_reclaimed: 0,
-            rng_state: 0x123456789abcdefu64,
+            rng_state: mnemosyne_core::prng::DEFAULT_SEED,
             defrag_counter: 0,
             _phantom: PhantomData,
         }
@@ -104,20 +104,15 @@ impl<B: HasSegmentPool> ThreadAllocator<B> {
     /// different sequences per thread.
     #[inline]
     pub fn next_random(&mut self) -> u64 {
-        if self.rng_state == 0x123456789abcdefu64 {
+        if self.rng_state == mnemosyne_core::prng::DEFAULT_SEED {
             let seed = get_tls_seed() as u64;
             let addr = self as *const Self as usize as u64;
             self.rng_state = seed ^ addr;
             if self.rng_state == 0 {
-                self.rng_state = 0x123456789abcdefu64;
+                self.rng_state = mnemosyne_core::prng::DEFAULT_SEED;
             }
         }
-        let mut x = self.rng_state;
-        x ^= x << 13;
-        x ^= x >> 7;
-        x ^= x << 17;
-        self.rng_state = x;
-        x
+        mnemosyne_core::prng::xorshift64_next(&mut self.rng_state)
     }
 
     /// Returns the number of cross-thread-reclaimed blocks folded from threads
