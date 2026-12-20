@@ -17,9 +17,7 @@ use mnemosyne_core::types::Block;
 /// `SEGMENT_ALIGN`, which only holds for genuinely segment-aligned memory.
 #[test]
 fn page_address_derivation_index_in_segment() {
-    let _guard = TEST_LOCK
-        .lock()
-        .expect("local allocator test lock was poisoned");
+    let _guard = TEST_LOCK.acquire();
 
     // SAFETY: allocate a real segment-aligned segment from the backend.
     let seg = unsafe { allocate_segment::<DefaultBackend>() }.expect("segment allocation failed");
@@ -45,9 +43,7 @@ fn page_address_derivation_index_in_segment() {
 
 #[test]
 fn stats_snapshot_counts_active_and_empty_page_lists() {
-    let _guard = TEST_LOCK
-        .lock()
-        .expect("local allocator test lock was poisoned");
+    let _guard = TEST_LOCK.acquire();
     let mut alloc = ThreadAllocator::<MockBackend>::new();
     let class = size_to_class(16).expect("16 bytes is a small allocation");
 
@@ -101,9 +97,7 @@ fn stats_snapshot_counts_active_and_empty_page_lists() {
 
 #[test]
 fn test_page_recycling_different_classes() {
-    let _guard = TEST_LOCK
-        .lock()
-        .expect("local allocator test lock was poisoned");
+    let _guard = TEST_LOCK.acquire();
     let mut alloc = ThreadAllocator::<DefaultBackend>::new();
 
     // 1. Allocate a block of size class 0 (16 bytes now)
@@ -193,9 +187,7 @@ fn smallest_class_page_saturates_without_duplicate_or_early_refill() {
     // Filling one smallest-class (16-byte) page to capacity must drive
     // `alloc_count` up to `max_blocks` (4096 for a 64 KiB page) with
     // every pointer distinct and non-null.
-    let _guard = TEST_LOCK
-        .lock()
-        .expect("local allocator test lock was poisoned");
+    let _guard = TEST_LOCK.acquire();
     let mut alloc = ThreadAllocator::<DefaultBackend>::new();
 
     // Allocate the first 16-byte block to materialize the page and learn
@@ -294,9 +286,7 @@ fn smallest_class_page_saturates_without_duplicate_or_early_refill() {
 
 #[test]
 fn test_segment_occupancy_mask_cleanup_on_replacement() {
-    let _guard = TEST_LOCK
-        .lock()
-        .expect("local allocator test lock was poisoned");
+    let _guard = TEST_LOCK.acquire();
     let mut alloc = ThreadAllocator::<DefaultBackend>::new();
 
     // 1. Allocate a small block to initialize current_segment and pages

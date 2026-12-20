@@ -222,6 +222,7 @@ mod tests {
 
     #[test]
     fn pending_counts_flush_without_dropping_observations() {
+        let _guard = crate::local_alloc::TEST_LOCK.acquire();
         let global = [const {
             AllocClassCounters {
                 alloc_count: core::sync::atomic::AtomicU64::new(0),
@@ -253,6 +254,7 @@ mod tests {
 
     #[test]
     fn generation_counter_discards_stale_batches() {
+        let _guard = crate::local_alloc::TEST_LOCK.acquire();
         // Build pending alloc and dealloc slots with the CURRENT generation.
         let alloc_global = [const {
             AllocClassCounters {
@@ -312,6 +314,7 @@ mod tests {
     /// generation-based discard is actually triggered.
     #[test]
     fn reset_bin_stats_monotonically_advances_generation() {
+        let _guard = crate::local_alloc::TEST_LOCK.acquire();
         let gen_before = reset_generation_count();
         reset_bin_stats();
         let gen_after = reset_generation_count();
@@ -340,6 +343,7 @@ mod tests {
 
     #[test]
     fn derived_allocation_bytes_match_the_class_stride() {
+        let _guard = crate::local_alloc::TEST_LOCK.acquire();
         for snapshot in all_bin_snapshots() {
             assert_eq!(
                 snapshot.alloc_bytes,
@@ -361,6 +365,7 @@ mod tests {
     /// leak into the post-reset counters once that thread finally flushes.
     #[test]
     fn reset_excludes_a_batch_pending_on_another_thread() {
+        let _guard = crate::local_alloc::TEST_LOCK.acquire();
         const CLASS: usize = 5;
         // Both counts stay below FLUSH_BATCH, so neither batch flushes on its
         // own and only the explicit flushes move the global counter.

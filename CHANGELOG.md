@@ -41,6 +41,13 @@
   exact raw byte sizes in leak-detector mode and preserving `Sample` at
   `2 * size_of::<usize>()`), and seeded each thread's sampler RNG via
   `splitmix64` of an atomic counter and its TLS cell address.
+- **#325**: Replaced `TestLock::lock()` with poison-recovering
+  `TestLock::acquire()`, flushed `bin_stats` and reclaimed initialized TLS
+  allocator slots inside `TestLockGuard::drop` while holding the lock,
+  serialized the remaining unlocked `mnemosyne-local` unit tests under
+  `TEST_LOCK`, tightened `reclaim_returns_an_emptied_segment_to_the_pool`'s
+  measurement window, and fixed `global_alloc_tests::stats` (`test_purge`
+  concurrent TLS-teardown race + `lock_test()` poison recovery).
 
 ## Mnemosyne 1.0.0-rc.1 cohort - Unreleased
 

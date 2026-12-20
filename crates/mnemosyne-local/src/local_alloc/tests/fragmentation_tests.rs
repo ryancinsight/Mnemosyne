@@ -14,9 +14,7 @@ use mnemosyne_core::policy::StandardPolicy;
 /// 3. Freed blocks are actually reclaimable (reallocated from the free list).
 #[test]
 fn adversarial_fragmentation_alternating_classes() {
-    let _guard = TEST_LOCK
-        .lock()
-        .expect("local allocator test lock was poisoned");
+    let _guard = TEST_LOCK.acquire();
 
     let mut alloc = ThreadAllocator::<DefaultBackend>::new();
 
@@ -144,9 +142,7 @@ fn adversarial_fragmentation_alternating_classes() {
 /// 3. Re-allocation of the freed slots produces distinct, non-null pointers.
 #[test]
 fn adversarial_single_class_checkerboard() {
-    let _guard = TEST_LOCK
-        .lock()
-        .expect("local allocator test lock was poisoned");
+    let _guard = TEST_LOCK.acquire();
 
     let mut alloc = ThreadAllocator::<DefaultBackend>::new();
     const SIZE: usize = 32;
@@ -225,9 +221,7 @@ fn adversarial_single_class_checkerboard() {
 /// recycle freed pages for different size classes.
 #[test]
 fn adversarial_mixed_class_page_recycling() {
-    let _guard = TEST_LOCK
-        .lock()
-        .expect("local allocator test lock was poisoned");
+    let _guard = TEST_LOCK.acquire();
 
     let mut alloc = ThreadAllocator::<DefaultBackend>::new();
     const SIZES: [usize; 4] = [16, 32, 48, 64];

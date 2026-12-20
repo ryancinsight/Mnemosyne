@@ -5,9 +5,7 @@ use mnemosyne_core::policy::StandardPolicy;
 
 #[test]
 fn test_custom_backend_injection() {
-    let _guard = TEST_LOCK
-        .lock()
-        .expect("local allocator test lock was poisoned");
+    let _guard = TEST_LOCK.acquire();
     ALLOC_COUNT.store(0, Ordering::SeqCst);
     DEALLOC_COUNT.store(0, Ordering::SeqCst);
 
@@ -56,9 +54,7 @@ fn test_custom_backend_injection() {
 #[cfg(nightly_tls_active)]
 #[test]
 fn thread_exit_sentinel_reclaims_owned_segments_on_fast_tls_path() {
-    let _guard = TEST_LOCK
-        .lock()
-        .expect("local allocator test lock was poisoned");
+    let _guard = TEST_LOCK.acquire();
 
     // Drain any residue so the post-join count reflects only this thread.
     while let Some(seg) =
@@ -101,9 +97,7 @@ fn thread_exit_sentinel_reclaims_owned_segments_on_fast_tls_path() {
 
 #[test]
 fn thread_exit_reclaims_owned_segments_on_selected_tls_path() {
-    let _guard = TEST_LOCK
-        .lock()
-        .expect("local allocator test lock was poisoned");
+    let _guard = TEST_LOCK.acquire();
 
     // Drain any residue so the post-join count reflects only this thread.
     while let Some(seg) =

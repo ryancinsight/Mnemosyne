@@ -4,6 +4,7 @@ use super::*;
 
 #[test]
 fn usable_size_returns_block_size_for_small_allocations() {
+    let _guard = crate::local_alloc::TEST_LOCK.acquire();
     // Mnemosyne rounds small allocation requests up to the next
     // size class, so the usable size should match `class_to_size`
     // for every (request, alignment) pair the small-alloc test
@@ -44,6 +45,7 @@ fn usable_size_returns_block_size_for_small_allocations() {
 
 #[test]
 fn usable_size_never_under_reports_across_every_size_class() {
+    let _guard = crate::local_alloc::TEST_LOCK.acquire();
     // The lower-bound counterpart to
     // `usable_size_does_not_over_report_past_mapping_end_for_huge_allocations`.
     // An under-report is the more dangerous direction for small
@@ -92,9 +94,7 @@ fn usable_size_never_under_reports_across_every_size_class() {
 
 #[test]
 fn usable_size_returns_payload_remainder_for_huge_allocations() {
-    let _guard = crate::local_alloc::TEST_LOCK
-        .lock()
-        .expect("local allocator test lock was poisoned");
+    let _guard = crate::local_alloc::TEST_LOCK.acquire();
     // Direct large allocation through the arena. The returned
     // pointer carries enough payload to cover the requested size,
     // and `usable_size` reports at least that much (it may report
@@ -137,9 +137,7 @@ fn usable_size_returns_payload_remainder_for_huge_allocations() {
 
 #[test]
 fn usable_size_does_not_over_report_past_mapping_end_for_huge_allocations() {
-    let _guard = crate::local_alloc::TEST_LOCK
-        .lock()
-        .expect("local allocator test lock was poisoned");
+    let _guard = crate::local_alloc::TEST_LOCK.acquire();
     // Strict assertion that catches the SEGMENT_ALIGN-1 byte over-report
     // that resulted from using segment_ptr (aligned_addr) as the
     // mapping base instead of segment.raw_alloc_ptr. We compute the
@@ -191,9 +189,7 @@ fn usable_size_does_not_over_report_past_mapping_end_for_huge_allocations() {
 
 #[test]
 fn usable_size_ignores_payload_bytes_at_a_segment_aligned_huge_pointer() {
-    let _guard = crate::local_alloc::TEST_LOCK
-        .lock()
-        .expect("local allocator test lock was poisoned");
+    let _guard = crate::local_alloc::TEST_LOCK.acquire();
     // A huge allocation whose alignment request lands the payload on a segment
     // boundary makes `locate_segment` mask down to an address that holds user
     // data, not a segment header. The classifier used to read `block_size` from

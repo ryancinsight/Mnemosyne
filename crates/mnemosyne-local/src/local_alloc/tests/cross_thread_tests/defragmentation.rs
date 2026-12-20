@@ -4,9 +4,7 @@ use super::*;
 
 #[test]
 fn cross_thread_free_does_not_charge_non_owner_defrag_counter() {
-    let _guard = TEST_LOCK
-        .lock()
-        .expect("local allocator test lock was poisoned");
+    let _guard = TEST_LOCK.acquire();
     use std::thread;
 
     let mut owner = ThreadAllocator::<DefaultBackend>::new();
@@ -79,9 +77,7 @@ fn cross_thread_free_does_not_charge_non_owner_defrag_counter() {
 
 #[test]
 fn test_online_defragmentation_page_prioritization() {
-    let _guard = TEST_LOCK
-        .lock()
-        .expect("local allocator test lock was poisoned");
+    let _guard = TEST_LOCK.acquire();
 
     let mut alloc = ThreadAllocator::<DefaultBackend>::new();
 
@@ -138,9 +134,7 @@ fn test_online_defragmentation_page_prioritization() {
 
 #[test]
 fn test_periodic_defragmentation_segment_reclaim() {
-    let _guard = TEST_LOCK
-        .lock()
-        .expect("local allocator test lock was poisoned");
+    let _guard = TEST_LOCK.acquire();
 
     // Case 1: Count < 4. Empty segments should be retained.
     {
