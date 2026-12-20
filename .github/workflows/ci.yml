@@ -302,7 +302,7 @@ jobs:
           persist-credentials: false
 
       # PR runs scope Miri to the unsafe-bearing crates the PR actually
-      # touches instead of the full 9-step, ~45 min full sweep below after adding
+      # touches instead of the full 14-step, ~45 min full sweep below after adding
       # prof and facade Tree Borrows harnesses -- the full sweep still runs on every push to main
       # and on the weekly schedule above, so an untouched crate is never
       # unverified for long. A PR touching none of these crates still runs
@@ -317,7 +317,8 @@ jobs:
         run: |
           set -e
           git fetch --no-tags --depth=1 origin "${{ github.event.pull_request.base.sha }}"
-          changed="$(git diff --name-only "${{ github.event.pull_request.base.sha }}" HEAD)"
+          raw_changed="$(git diff --name-only "${{ github.event.pull_request.base.sha }}" HEAD)"
+          changed="$(printf '%s\n' "$raw_changed" | grep -vE '\.md$' || true)"
           groups=""
           echo "$changed" | grep -q '^crates/mnemosyne-arena/' && groups="$groups arena"
           echo "$changed" | grep -q '^crates/mnemosyne-core/' && groups="$groups core"
