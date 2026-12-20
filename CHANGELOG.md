@@ -28,6 +28,12 @@
 
 ### Fixed
 
+- **#386**: Stored exact exclusive mapping `ends` in a SoA `#[repr(C)]` registry
+  `Leaf` (`LEAF_BYTES` = 128 KiB on 64-bit, 16 KiB on 32-bit; `ends` `Relaxed`
+  before `donors` `Release` on register, inverse on unregister) and added
+  `registry::is_registered_addr`, delegating both `mnemosyne-c-shim`'s
+  `is_owned_ptr` and `mnemosyne-heap`'s `is_allocated_block` so trailing slack
+  in non-2 MiB-multiple mappings is no longer admitted as owned.
 - **#385**: Moved `NodeHugeBucket`'s per-band `retained_bytes` counter inside
   `TaggedStackState` under `mutation_lock` (eliminating unlocked `pop`/`purge`
   underflow races and removing 128 B/bucket of padding), ordered `try_push`

@@ -3,7 +3,7 @@
 
 use core::ffi::c_void;
 use mnemosyne_core::constants::OS_PAGE_BYTES;
-use mnemosyne_core::types::segment::registry::mapping_donor;
+use mnemosyne_core::types::segment::registry::is_registered_addr;
 
 /// Sets the calling thread's C `errno` to `err` on targets that expose it.
 #[inline]
@@ -83,5 +83,5 @@ pub(crate) fn os_page_size() -> usize {
 /// registered in the ADR 0012 chunk registry.
 #[inline]
 pub(crate) fn is_owned_ptr(ptr: *const c_void) -> bool {
-    !ptr.is_null() && !mapping_donor(ptr.addr()).is_null()
+    !ptr.is_null() && is_registered_addr(ptr.addr())
 }

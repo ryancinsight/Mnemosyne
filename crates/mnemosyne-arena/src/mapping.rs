@@ -120,9 +120,9 @@ const _: () = assert!(
 /// As [`registry::register_mapping`] for `mapping`/`len`.
 #[inline(never)]
 unsafe fn register(mapping: *mut u8, len: usize) -> Result<(), RegistrationError> {
-    // SAFETY: leaves are fresh host mappings of `LEAF_BYTES` (64 KiB on 64-bit,
-    // matching Windows granularity and below the 2 MiB THP-hint threshold; 8 KiB
-    // on 32-bit, where wasm32 rounds alignment to 64 KiB) that satisfy
+    // SAFETY: leaves are fresh host mappings of `LEAF_BYTES` (128 KiB on 64-bit,
+    // matching Windows granularity multiples and below the 2 MiB THP-hint threshold;
+    // 16 KiB on 32-bit, where wasm32 rounds alignment to 64 KiB) that satisfy
     // `align_of::<AtomicPtr<u8>>()`. Installed leaves stay live for the process;
     // a leaf losing the install race is immediately returned to `DefaultBackend`.
     // Unix `munmap` / Windows `VirtualFree` cannot fail on a freshly allocated
