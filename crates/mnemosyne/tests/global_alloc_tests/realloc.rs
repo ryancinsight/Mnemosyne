@@ -317,3 +317,34 @@ fn test_realloc_preserves_alignment_for_aligned_small() {
         ALLOCATOR.dealloc(p2, Layout::from_size_align(200, 64).expect("valid layout"));
     }
 }
+
+#[test]
+fn test_secure_huge_usable_size_grow_and_free_stays_within_committed_range() {
+    let _guard = lock_test();
+    let secure = MnemosyneAllocator::<SecurePolicy>::new();
+    let layout = Layout::from_size_align(100_000, 16).expect("valid layout");
+    unsafe {
+        let p = secure.alloc(layout);
+        assert!(!p.is_null());
+        let us = usable_size(p);
+        assert!(us >= layout.size());
+        core::ptr::write_bytes(p, 0xAB, us);
+        let q = secure.realloc(p, layout, us);
+        assert!(!q.is_null());
+        let q_us = usable_size(q);
+        assert!(q_us >= us);
+        core::ptr::write_bytes(q, 0xCD, q_us);
+        secure.dealloc(q, Layout::from_size_align(us, 16).expect("valid layout"));
+
+        // Reuse the cached segment under both StandardPolicy and SecurePolicy.
+        let std_ptr = ALLOCATOR.alloc(layout);
+        assert!(!std_ptr.is_null());
+        core::ptr::write_bytes(std_ptr, 0x55, usable_size(std_ptr));
+        ALLOCATOR.dealloc(std_ptr, layout);
+
+        let sec_ptr = secure.alloc(layout);
+        assert!(!sec_ptr.is_null());
+        core::ptr::write_bytes(sec_ptr, 0x66, usable_size(sec_ptr));
+        secure.dealloc(sec_ptr, layout);
+    }
+}

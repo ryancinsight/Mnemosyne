@@ -25,7 +25,7 @@ impl<P: AllocPolicy, B: HasSegmentPool + LocalAllocatorSelector<B>> RawHeap<P, B
     unsafe fn alloc_large_or_huge_init(size: usize, align: usize) -> *mut u8 {
         // SAFETY: by this function's contract `size`/`align` are a vetted
         // large/huge allocation request.
-        let ptr = unsafe { allocate_large_or_huge::<B>(size, align, true) };
+        let ptr = unsafe { allocate_large_or_huge::<B>(size, align, P::ENABLE_POISONING) };
         if !ptr.is_null() {
             // SAFETY: `ptr` is the non-null `size`-byte block just returned
             // by `allocate_large_or_huge`; initializing exactly `size` bytes

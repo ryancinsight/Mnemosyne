@@ -60,6 +60,11 @@ pub struct Segment {
     ///
     /// [`Page::block_size`]: crate::types::Page::block_size
     pub huge_mapping_bytes: HugeMappingBytes,
+    /// Bytes decommitted from the tail of a huge mapping (zero when fully committed).
+    ///
+    /// Excluded from [`Self::huge_mapping_suffix_from`] so `usable_size`,
+    /// in-place `realloc`, and free-time poisoning never touch decommitted pages.
+    huge_decommitted_tail_bytes: usize,
     /// Requested payload of a large or huge allocation.
     ///
     /// Zero on an ordinary segment. Distinct from [`Self::huge_mapping_bytes`],
@@ -197,6 +202,7 @@ impl Default for Segment {
             raw_alloc_ptr: core::ptr::null_mut(),
             ownership: SegmentOwnership::unowned(),
             huge_mapping_bytes: HugeMappingBytes::ZERO,
+            huge_decommitted_tail_bytes: 0,
             requested_bytes: RequestedBytes::ZERO,
             numa_node: NumaNodeId::ZERO,
             free_list_encrypted: false,
@@ -243,6 +249,7 @@ impl Segment {
             segment.free_list_encrypted = false;
             segment.numa_node = numa_node;
             segment.huge_mapping_bytes = HugeMappingBytes::ZERO;
+            segment.huge_decommitted_tail_bytes = 0;
             segment.requested_bytes = RequestedBytes::ZERO;
             segment.page_occupied_mask = 0;
             segment.page_linked_mask = 0;
@@ -262,26 +269,43 @@ impl Segment {
         }
     }
 
-    /// Returns the byte distance from `user_ptr` to the end of the OS-side
-    /// mapping for a huge allocation owned by this segment header.
+    /// Number of bytes decommitted from the tail of a huge mapping (zero when
+    /// fully committed).
+    #[inline]
+    pub fn huge_decommitted_tail_bytes(&self) -> usize {
+        self.huge_decommitted_tail_bytes
+    }
+
+    /// Records the number of trailing bytes currently decommitted on a huge
+    /// mapping.
+    #[inline]
+    pub fn set_huge_decommitted_tail_bytes(&mut self, bytes: usize) {
+        debug_assert!(
+            bytes <= self.huge_mapping_bytes.get(),
+            "decommitted tail {bytes} exceeds huge_mapping_bytes {}",
+            self.huge_mapping_bytes.get()
+        );
+        self.huge_decommitted_tail_bytes = bytes;
+    }
+
+    /// Returns the committed byte distance from `user_ptr` to the committed end
+    /// of the OS-side mapping for a huge allocation owned by this segment header.
     ///
     /// The mapping starts at `self.raw_alloc_ptr` and has length
     /// [`Self::huge_mapping_bytes`] (set to `total_alloc_size` by
-    /// `allocate_large_or_huge`). Callers that need the usable suffix of a
-    /// huge allocation — `usable_size`, the `SecurePolicy` poisoning
-    /// sizing, any future bounds-aware huge-alloc accessor — must use
-    /// this helper instead of computing `(self as usize) + mapping_bytes -
-    /// user_ptr`, because the segment header sits at `aligned_addr =
-    /// align_up(raw_alloc_ptr, SEGMENT_ALIGN)`, which can be up to
-    /// `SEGMENT_ALIGN - 1` bytes past `raw_alloc_ptr`. Using the
-    /// segment header as the base would over-report by exactly that
-    /// offset and walk callers past the OS mapping boundary.
+    /// `allocate_large_or_huge`). Any trailing bytes recorded in
+    /// [`Self::huge_decommitted_tail_bytes`] are excluded so `usable_size`,
+    /// in-place `realloc`, and free-time poisoning never touch decommitted
+    /// pages. Callers must use this helper instead of computing
+    /// `(self as usize) + mapping_bytes - user_ptr`, because the segment header
+    /// sits at `aligned_addr = align_up(raw_alloc_ptr, SEGMENT_ALIGN)`, which can
+    /// be up to `SEGMENT_ALIGN - 1` bytes past `raw_alloc_ptr`.
     ///
     /// # Safety
     ///
     /// `self` must be a segment header initialized by `Segment::initialize`
     /// for a direct mapping (`huge_mapping_bytes` non-zero). `user_ptr`
-    /// must lie within `[raw_alloc_ptr, raw_alloc_ptr + huge_mapping_bytes)`.
+    /// must lie within `[raw_alloc_ptr, raw_alloc_ptr + committed_bytes]`.
     #[inline]
     pub unsafe fn huge_mapping_suffix_from(&self, user_ptr: *const u8) -> usize {
         let huge_size = self.huge_mapping_bytes.get();
@@ -289,10 +313,13 @@ impl Segment {
             huge_size > 0,
             "huge_mapping_suffix_from called on a segment whose huge_mapping_bytes is zero"
         );
+        let committed_bytes = huge_size
+            .checked_sub(self.huge_decommitted_tail_bytes)
+            .expect("huge_decommitted_tail_bytes exceeds huge_mapping_bytes");
         let raw_ptr_addr = self.raw_alloc_ptr as usize;
-        let mapping_end = raw_ptr_addr
-            .checked_add(huge_size)
-            .expect("raw_alloc_ptr + huge_size overflowed the address space");
+        let committed_end = raw_ptr_addr
+            .checked_add(committed_bytes)
+            .expect("raw_alloc_ptr + committed_bytes overflowed the address space");
         let user_addr = user_ptr as usize;
         debug_assert!(
             user_addr >= raw_ptr_addr,
@@ -301,14 +328,14 @@ impl Segment {
             self.raw_alloc_ptr
         );
         debug_assert!(
-            user_addr <= mapping_end,
-            "user_ptr {:p} past mapping end (raw_alloc_ptr {:p}, size {})",
+            user_addr <= committed_end,
+            "user_ptr {:p} past committed end (raw_alloc_ptr {:p}, committed {})",
             user_ptr,
             self.raw_alloc_ptr,
-            huge_size
+            committed_bytes
         );
-        mapping_end
+        committed_end
             .checked_sub(user_addr)
-            .expect("user_ptr is outside the mapping interval")
+            .expect("user_ptr is outside the committed mapping interval")
     }
 }

@@ -166,4 +166,20 @@ pub trait MemoryBackend: Send + Sync + 'static {
     unsafe fn decommit(ptr: *mut u8, size: usize) -> bool {
         false
     }
+
+    /// Re-commits a previously decommitted page range so it is writable again.
+    ///
+    /// Backends whose `decommit` revokes page accessibility (such as Windows
+    /// `VirtualFree(MEM_DECOMMIT)`) must override this to re-commit the range.
+    /// Backends without decommit support return `true` by default; Unix
+    /// `madvise`-based backends keep pages accessible and override this to
+    /// return `true` with no syscall.
+    ///
+    /// # Safety
+    ///
+    /// `ptr`/`size` must describe a subrange of a live mapping previously
+    /// returned by `Self::allocate`.
+    unsafe fn commit(_ptr: *mut u8, _size: usize) -> bool {
+        !Self::SUPPORTS_DECOMMIT
+    }
 }

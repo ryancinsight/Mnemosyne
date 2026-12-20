@@ -114,15 +114,17 @@ unsafe fn initialize_allocated_segment(
 /// user data, and the head bounds are page-aligned (`raw_ptr` comes from the
 /// backend allocator and `aligned_addr` is a `SEGMENT_ALIGN` multiple), as
 /// `decommit` requires.
+/// Returns the number of tail-slack bytes successfully decommitted (0 when
+/// skipped or refused).
 #[inline]
 pub(crate) unsafe fn decommit_mapping_slack<B: mnemosyne_core::MemoryBackend>(
     raw_ptr: *mut u8,
     aligned_addr: usize,
     tail_slack_start: usize,
     mapping_end: usize,
-) {
+) -> usize {
     if !B::SUPPORTS_DECOMMIT {
-        return;
+        return 0;
     }
     let head_slack = aligned_addr - raw_ptr as usize;
     if head_slack > 0 {
@@ -134,9 +136,13 @@ pub(crate) unsafe fn decommit_mapping_slack<B: mnemosyne_core::MemoryBackend>(
         // SAFETY: per this function's contract, `[tail_slack_start,
         // mapping_end)` is a data-free subrange of the live mapping. Deriving
         // the subrange pointer from `raw_ptr` retains the mapping provenance.
+        let tail_len = mapping_end - tail_slack_start;
         let tail_slack = raw_ptr.map_addr(|_| tail_slack_start);
-        let _ = unsafe { B::decommit(tail_slack, mapping_end - tail_slack_start) };
+        if unsafe { B::decommit(tail_slack, tail_len) } {
+            return tail_len;
+        }
     }
+    0
 }
 
 /// A segment handed out by [`acquire_segment`], tagged with whether it may
@@ -338,7 +344,9 @@ unsafe fn map_fresh_segment<B: HasSegmentPool>() -> Option<*mut Segment> {
     // the live reservation covered by the base release, and the head bounds
     // are page-aligned (`raw_ptr` from `allocate`, `aligned_addr` a
     // `SEGMENT_ALIGN` multiple).
-    unsafe { decommit_mapping_slack::<B>(raw_ptr, aligned_addr, tail_slack_start, mapping_end) };
+    let _ = unsafe {
+        decommit_mapping_slack::<B>(raw_ptr, aligned_addr, tail_slack_start, mapping_end)
+    };
 
     Some(aligned_ptr)
 }

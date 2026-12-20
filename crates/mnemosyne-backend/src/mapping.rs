@@ -133,4 +133,15 @@ impl MemoryBackend for MemoryBackendWrapper {
     unsafe fn decommit(ptr: *mut u8, size: usize) -> bool {
         crate::reset::do_decommit::<DefaultBackend>(ptr, size)
     }
+
+    /// Re-commits a previously decommitted subrange of a live mapping.
+    ///
+    /// # Safety
+    ///
+    /// `ptr`/`size` must describe a subrange of a live mapping from `allocate`.
+    #[inline(always)]
+    unsafe fn commit(ptr: *mut u8, size: usize) -> bool {
+        // SAFETY: forwarded to `DefaultBackend::commit` with the same contract.
+        unsafe { DefaultBackend::commit(ptr, size) }
+    }
 }

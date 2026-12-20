@@ -114,12 +114,13 @@ fn usable_size_returns_payload_remainder_for_huge_allocations() {
         );
 
         let recovered = unsafe { *((ptr as *mut *mut Segment).sub(1)) };
-        let actual_remaining = unsafe { (*recovered).raw_alloc_ptr } as usize
-            + unsafe { (*recovered).huge_mapping_bytes.get() }
-            - ptr as usize;
+        let committed_len = unsafe { (*recovered).huge_mapping_bytes.get() }
+            - unsafe { (*recovered).huge_decommitted_tail_bytes() };
+        let actual_remaining =
+            unsafe { (*recovered).raw_alloc_ptr }.addr() + committed_len - ptr.addr();
         assert_eq!(
             reported, actual_remaining,
-            "usable_size = {reported} should equal the actual remaining mapping suffix {actual_remaining} for huge align {align}"
+            "usable_size = {reported} should equal the committed remaining suffix {actual_remaining} for huge align {align}"
         );
         let _released = unsafe {
             mnemosyne_arena::deallocate_large_or_huge::<MemoryBackendWrapper>(ptr, recovered)

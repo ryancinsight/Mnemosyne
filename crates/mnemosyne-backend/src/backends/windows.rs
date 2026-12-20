@@ -204,6 +204,32 @@ impl mnemosyne_core::MemoryBackend for DefaultBackend {
         }
     }
 
+    /// Re-commits a previously decommitted page range via
+    /// `VirtualAlloc(MEM_COMMIT, PAGE_READWRITE)` so it is writable again.
+    ///
+    /// # Safety
+    ///
+    /// `ptr`/`size` must describe a page-aligned subrange of an active
+    /// `VirtualAlloc` reservation previously returned by `allocate`.
+    unsafe fn commit(ptr: *mut u8, size: usize) -> bool {
+        if !vm_args_valid(ptr, size) {
+            return false;
+        }
+        #[cfg(not(miri))]
+        {
+            // SAFETY: ptr/size describe a page-aligned subrange of a live
+            // VirtualAlloc reservation; MEM_COMMIT restores read/write access.
+            let res =
+                unsafe { VirtualAlloc(ptr.cast::<c_void>(), size, MEM_COMMIT, PAGE_READWRITE) };
+            !res.is_null()
+        }
+        #[cfg(miri)]
+        {
+            // `vm_args_valid` is false under Miri, so the guard above returned.
+            false
+        }
+    }
+
     /// Installs a `PAGE_NOACCESS` guard region via `VirtualProtect`.
     /// Subsequent reads or writes to the protected pages raise an
     /// access-violation. The mapping itself remains reserved, so a
