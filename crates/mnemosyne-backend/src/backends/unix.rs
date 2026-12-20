@@ -393,6 +393,17 @@ impl mnemosyne_core::MemoryBackend for DefaultBackend {
             false
         }
     }
+
+    /// Unix `madvise`-based decommit keeps the mapping accessible and lazily
+    /// zero-faults on access, so re-committing requires no syscall.
+    ///
+    /// # Safety
+    ///
+    /// `ptr`/`size` must describe a subrange of a live mapping previously
+    /// returned by `allocate`.
+    unsafe fn commit(ptr: *mut u8, size: usize) -> bool {
+        !ptr.is_null() && size > 0
+    }
 }
 
 #[cfg(all(test, target_os = "linux"))]

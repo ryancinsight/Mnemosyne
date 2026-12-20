@@ -19,6 +19,13 @@
   overrun on 64-bit `pthread_key_t` targets such as macOS/iOS. Added an
   `x86_64-apple-darwin` CI compile check for `mnemosyne-memory-core`,
   `mnemosyne-prof`, and `mnemosyne-local --no-default-features`.
+- **#302**: Tracked decommitted huge-mapping tail bytes on `Segment`
+  (`huge_decommitted_tail_bytes`), excluded them from
+  `huge_mapping_suffix_from` / `usable_size` / in-place `realloc` / free-time
+  poisoning, added `MemoryBackend::commit` (`VirtualAlloc(MEM_COMMIT)` on
+  Windows, zero-syscall on Unix) to re-commit before writing metadata on cache
+  hit, and aligned `RawHeap::alloc_large_or_huge_init` with
+  `P::ENABLE_POISONING`.
 
 ## Mnemosyne 1.0.0-rc.1 cohort - Unreleased
 

@@ -238,6 +238,10 @@ struct DecommitRecordingHugeBackend;
 static DECOMMIT_HUGE_POOLS: BackendPools = BackendPools::new();
 static DECOMMIT_HUGE_CALLS: AtomicUsize = AtomicUsize::new(0);
 static DECOMMIT_HUGE_BYTES: AtomicUsize = AtomicUsize::new(0);
+static DECOMMIT_TAIL_START: AtomicUsize = AtomicUsize::new(0);
+static COMMIT_HUGE_CALLS: AtomicUsize = AtomicUsize::new(0);
+static COMMIT_HUGE_BYTES: AtomicUsize = AtomicUsize::new(0);
+static FAIL_COMMIT: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 
 impl MemoryBackend for DecommitRecordingHugeBackend {
     const SUPPORTS_DECOMMIT: bool = true;
@@ -258,9 +262,18 @@ impl MemoryBackend for DecommitRecordingHugeBackend {
     }
 
     unsafe fn decommit(ptr: *mut u8, size: usize) -> bool {
-        let _ = ptr;
         DECOMMIT_HUGE_CALLS.fetch_add(1, Ordering::Relaxed);
         DECOMMIT_HUGE_BYTES.fetch_add(size, Ordering::Relaxed);
+        DECOMMIT_TAIL_START.store(ptr.addr(), Ordering::Relaxed);
+        true
+    }
+
+    unsafe fn commit(_ptr: *mut u8, size: usize) -> bool {
+        if FAIL_COMMIT.load(Ordering::Relaxed) {
+            return false;
+        }
+        COMMIT_HUGE_CALLS.fetch_add(1, Ordering::Relaxed);
+        COMMIT_HUGE_BYTES.fetch_add(size, Ordering::Relaxed);
         true
     }
 }
@@ -278,6 +291,10 @@ fn huge_allocation_decommits_tail_slack() {
     let _guard = TEST_LOCK.lock().expect("arena test lock was poisoned");
     DECOMMIT_HUGE_CALLS.store(0, Ordering::Relaxed);
     DECOMMIT_HUGE_BYTES.store(0, Ordering::Relaxed);
+    DECOMMIT_TAIL_START.store(0, Ordering::Relaxed);
+    COMMIT_HUGE_CALLS.store(0, Ordering::Relaxed);
+    COMMIT_HUGE_BYTES.store(0, Ordering::Relaxed);
+    FAIL_COMMIT.store(false, Ordering::Relaxed);
 
     let size = 4 * 1024 * 1024;
     let align = 8;
@@ -287,35 +304,44 @@ fn huge_allocation_decommits_tail_slack() {
 
     let calls = DECOMMIT_HUGE_CALLS.load(Ordering::Relaxed);
     let bytes = DECOMMIT_HUGE_BYTES.load(Ordering::Relaxed);
+    let tail_start = DECOMMIT_TAIL_START.load(Ordering::Relaxed);
 
-    assert!(
-        calls >= 1,
-        "Expected at least 1 decommit call, got {}",
-        calls
-    );
+    assert!(calls >= 1, "Expected at least 1 decommit call, got {calls}");
     assert!(
         bytes >= SEGMENT_SIZE,
-        "Expected at least {} bytes decommitted, got {}",
-        SEGMENT_SIZE,
-        bytes
+        "Expected at least {SEGMENT_SIZE} bytes decommitted, got {bytes}"
     );
 
     let recovered = unsafe { *((user_ptr as *mut *mut Segment).sub(1)) };
+    let suffix = unsafe { (*recovered).huge_mapping_suffix_from(user_ptr) };
+    assert!(
+        user_ptr.addr() + suffix <= tail_start,
+        "usable suffix {suffix} enters decommitted tail starting at {tail_start:#x}"
+    );
+    // Simulate a deeper prior decommit so the pooled segment must re-commit on reuse.
+    let deep_tail = unsafe { (*recovered).huge_mapping_bytes.get() } - 2 * 1024 * 1024;
+    unsafe { (*recovered).set_huge_decommitted_tail_bytes(deep_tail) };
     let released =
         unsafe { deallocate_large_or_huge::<DecommitRecordingHugeBackend>(user_ptr, recovered) };
     assert!(released);
 
-    // Freeing a huge allocation caches its segment in the global huge pool for
-    // reuse rather than returning the mapping to the backend, so `released`
-    // above means "ownership transferred", not "mapping released". The cached
-    // segment is still live process-wide when the test ends, which leaves
-    // global state dirty for other tests and reads as a leak to any checker
-    // that inspects allocations at exit — Miri's leak detector reported exactly
-    // this mapping. Purging returns it through the backend, so the test is
-    // hermetic and leak checking stays meaningful instead of being switched off.
-    //
-    // SAFETY: this test holds `TEST_LOCK`, so no other test is touching this
-    // backend's pools, and the segment above is the only entry it cached.
+    let reused =
+        unsafe { allocate_large_or_huge::<DecommitRecordingHugeBackend>(size, align, false) };
+    assert!(!reused.is_null());
+    assert!(COMMIT_HUGE_CALLS.load(Ordering::Relaxed) >= 1);
+    assert!(COMMIT_HUGE_BYTES.load(Ordering::Relaxed) > 0);
+    let reused_seg = unsafe { *(reused.cast::<*mut Segment>().sub(1)) };
+    unsafe { (*reused_seg).set_huge_decommitted_tail_bytes(deep_tail) };
+    assert!(unsafe {
+        deallocate_large_or_huge::<DecommitRecordingHugeBackend>(reused, reused_seg)
+    });
+
+    // Verify commit failure releases the cached mapping and returns null.
+    FAIL_COMMIT.store(true, Ordering::Relaxed);
+    let failed =
+        unsafe { allocate_large_or_huge::<DecommitRecordingHugeBackend>(size, align, false) };
+    FAIL_COMMIT.store(false, Ordering::Relaxed);
+    assert!(failed.is_null());
     unsafe {
         <DecommitRecordingHugeBackend as HasSegmentPool>::global_huge_pool()
             .purge::<DecommitRecordingHugeBackend>();

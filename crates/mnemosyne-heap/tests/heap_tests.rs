@@ -251,3 +251,29 @@ fn overaligned_small_heap_blocks_use_pooled_size_classes() {
         heap.free_uninit(&mut token, moved);
     });
 }
+
+#[test]
+fn heap_huge_usable_size_grow_stays_within_committed_range() {
+    let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let layout = test_layout(100_000, 16);
+    scope::<StandardPolicy, MemoryBackendWrapper, _, _>(|heap, mut token| {
+        let block = heap.alloc(&token, layout).expect("standard huge alloc");
+        let usable = unsafe { mnemosyne_local::usable_size(block.as_ptr()) };
+        let grown = heap
+            .realloc(&mut token, block, layout, usable)
+            .expect("standard huge realloc")
+            .expect("nonzero");
+        unsafe { core::ptr::write_bytes(grown.as_ptr(), 0xAB, usable) };
+        heap.free_uninit(&mut token, grown);
+    });
+    scope::<mnemosyne_core::policy::SecurePolicy, MemoryBackendWrapper, _, _>(|heap, mut token| {
+        let block = heap.alloc(&token, layout).expect("secure huge alloc");
+        let usable = unsafe { mnemosyne_local::usable_size(block.as_ptr()) };
+        let grown = heap
+            .realloc(&mut token, block, layout, usable)
+            .expect("secure huge realloc")
+            .expect("nonzero");
+        unsafe { core::ptr::write_bytes(grown.as_ptr(), 0xCD, usable) };
+        heap.free_uninit(&mut token, grown);
+    });
+}

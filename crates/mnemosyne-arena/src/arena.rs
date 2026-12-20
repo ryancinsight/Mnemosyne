@@ -31,18 +31,19 @@ fn derive_large_or_huge_layout(size: usize, align: usize) -> Option<(usize, usiz
 }
 
 /// Performs the metadata initialization common to **both** fresh allocations and
-/// cache-hit segments: computes the aligned user pointer, writes the metadata
-/// slot, and returns the layout triple `(user_ptr, aligned_addr,
-/// tail_slack_start, mapping_end)`.
+/// cache-hit segments: computes the aligned user pointer, re-commits any
+/// needed tail slack on cache hits, writes the metadata slot, and returns the
+/// layout tuple `(user_ptr, aligned_addr, tail_slack_start, mapping_end)`.
 ///
 /// # Safety
 /// `raw_ptr` must be a live mapping of at least `total_alloc_size` bytes.
 #[inline(always)]
-unsafe fn init_segment_layout(
+unsafe fn init_segment_layout<B: HasSegmentPool>(
     raw_ptr: *mut u8,
     total_alloc_size: usize,
     alignment: usize,
     size: usize,
+    is_cache_hit: bool,
 ) -> Option<(*mut u8, usize, usize, usize)> {
     let raw_addr = raw_ptr.addr();
     let aligned_addr = checked_align_up(raw_addr, SEGMENT_ALIGN)?;
@@ -68,22 +69,66 @@ unsafe fn init_segment_layout(
         "payload end {payload_end:#x} must remain inside backend mapping end {mapping_end:#x}"
     );
 
+    if is_cache_hit {
+        // Re-commit before writing `metadata_slot` or `requested_bytes`.
+        // SAFETY: `aligned_ptr` is an exclusively owned cached huge mapping.
+        if !unsafe {
+            recommit_huge_tail_if_needed::<B>(raw_ptr, aligned_ptr, payload_end, mapping_end)
+        } {
+            return None;
+        }
+    }
+
     // Write the back-pointer and update alloc_count (live for both paths).
     // SAFETY: `aligned_ptr` was just computed as the SEGMENT_ALIGN-aligned
-    // base of the live mapping `raw_ptr`; page 0's `alloc_count` stores the
-    // requested allocation size. `metadata_slot` is the word immediately
-    // before `user_ptr`, inside the reserved prefix computed above.
+    // base of the live mapping `raw_ptr`; `metadata_slot` is the word
+    // immediately before `user_ptr`, inside the committed reserved prefix.
     unsafe {
         (*aligned_ptr).requested_bytes = RequestedBytes::new(size);
         if let Ok(count) = u32::try_from(size) {
             (*aligned_ptr).pages[0].alloc_count = count;
         }
-        let metadata_slot = (user_ptr as *mut *mut Segment).sub(1);
-        metadata_slot.write(aligned_ptr);
+        user_ptr.cast::<*mut Segment>().sub(1).write(aligned_ptr);
     }
 
     let tail_slack_start = checked_align_up(payload_end, ALLOC_PAGE_BYTES)?;
     Some((user_ptr, aligned_addr, tail_slack_start, mapping_end))
+}
+
+/// Re-commits tail slack on a cached huge segment if `payload_end` exceeds the
+/// prior committed end.
+///
+/// # Safety
+///
+/// `raw_ptr` and `aligned_ptr` must refer to a live, exclusively owned cached
+/// huge mapping ending at `mapping_end`.
+#[inline]
+unsafe fn recommit_huge_tail_if_needed<B: HasSegmentPool>(
+    raw_ptr: *mut u8,
+    aligned_ptr: *mut Segment,
+    payload_end: usize,
+    mapping_end: usize,
+) -> bool {
+    // SAFETY: `aligned_ptr` is the live, exclusively owned segment header.
+    let tail_decommitted = unsafe { (*aligned_ptr).huge_decommitted_tail_bytes() };
+    if tail_decommitted == 0 {
+        return true;
+    }
+    let Some(committed_end) = mapping_end.checked_sub(tail_decommitted) else {
+        return false;
+    };
+    if payload_end <= committed_end {
+        return true;
+    }
+    let target = checked_align_up(payload_end, ALLOC_PAGE_BYTES)
+        .map_or(mapping_end, |aligned| aligned.min(mapping_end));
+    // SAFETY: `[committed_end, target)` is a page-aligned subrange of `raw_ptr`.
+    if !unsafe { B::commit(raw_ptr.map_addr(|_| committed_end), target - committed_end) } {
+        return false;
+    }
+    // SAFETY: `aligned_ptr` is exclusively owned and `[committed_end, target)` is committed.
+    unsafe { (*aligned_ptr).set_huge_decommitted_tail_bytes(mapping_end - target) };
+    true
 }
 
 /// Initialises the segment header and shared metadata for a large/huge
@@ -102,7 +147,7 @@ unsafe fn init_segment_layout(
 /// no prior segment header; when `true` the segment header must be valid
 /// and previously initialised.
 #[inline(always)]
-unsafe fn initialize_large_or_huge_segment(
+unsafe fn initialize_large_or_huge_segment<B: HasSegmentPool>(
     raw_ptr: *mut u8,
     total_alloc_size: usize,
     alignment: usize,
@@ -119,9 +164,9 @@ unsafe fn initialize_large_or_huge_segment(
             (*aligned_ptr).huge_mapping_bytes = HugeMappingBytes::new(total_alloc_size);
         }
     }
-    // Shared: compute layout, set alloc_count, write back-pointer.
+    // Shared: compute layout, recommit if needed, set metadata, write back-pointer.
     // SAFETY: forwarded from this function's contract.
-    unsafe { init_segment_layout(raw_ptr, total_alloc_size, alignment, size) }
+    unsafe { init_segment_layout::<B>(raw_ptr, total_alloc_size, alignment, size, is_cache_hit) }
 }
 
 /// Allocates a block of memory of the given size and alignment.
@@ -160,7 +205,7 @@ pub unsafe fn allocate_large_or_huge<B: HasSegmentPool>(
         Some(segment) => {
             // SAFETY: `segment` was just popped from the huge pool, so it points
             // to a valid, initialized, exclusively-owned `Segment` whose header
-            // fields (`raw_alloc_ptr`, page-0 `block_size`) are live.
+            // fields (`raw_alloc_ptr`, `huge_mapping_bytes`) are live.
             unsafe {
                 (
                     (*segment).raw_alloc_ptr,
@@ -185,7 +230,7 @@ pub unsafe fn allocate_large_or_huge<B: HasSegmentPool>(
     // `is_cache_hit` correctly distinguishes the two so the header is only
     // re-initialized for fresh mappings.
     let (user_ptr, aligned_addr, tail_slack_start, mapping_end) = match unsafe {
-        initialize_large_or_huge_segment(raw_ptr, block_size, alignment, size, is_cache_hit)
+        initialize_large_or_huge_segment::<B>(raw_ptr, block_size, alignment, size, is_cache_hit)
     } {
         Some(val) => val,
         None => {
@@ -202,12 +247,19 @@ pub unsafe fn allocate_large_or_huge<B: HasSegmentPool>(
         // SAFETY: `[raw_ptr, aligned_addr)` precedes the header and
         // `[tail_slack_start, mapping_end)` succeeds the user payload, so
         // neither holds allocator or user data; both stay inside the fresh
-        // mapping released by `B::deallocate(raw_ptr, total_alloc_size)` on
+        // mapping released by `B::deallocate(raw_ptr, block_size)` on
         // the free path, and the head bounds are page-aligned (`raw_ptr` from
         // `B::allocate`, `aligned_addr` a `SEGMENT_ALIGN` multiple).
-        unsafe {
+        let tail_decommitted = unsafe {
             decommit_mapping_slack::<B>(raw_ptr, aligned_addr, tail_slack_start, mapping_end)
         };
+        if tail_decommitted > 0 {
+            // SAFETY: `aligned_addr` is the exclusively owned segment header.
+            unsafe {
+                (*raw_ptr.map_addr(|_| aligned_addr).cast::<Segment>())
+                    .set_huge_decommitted_tail_bytes(tail_decommitted);
+            }
+        }
     }
 
     user_ptr
