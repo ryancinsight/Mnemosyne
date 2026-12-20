@@ -44,12 +44,8 @@ impl GlobalHugePool {
             return false;
         }
 
-        // SAFETY: by this function's contract, ownership of `segment`
-        // transfers to the pool on a successful cache insertion.
-        unsafe {
-            bucket.push(segment, band);
-        }
-
+        // Publish totals before `bucket.push` so the stack lock's Release orders
+        // these increments before any concurrent `pop` or `purge` subtracts them.
         pool_node
             .total_count
             .value
@@ -58,6 +54,11 @@ impl GlobalHugePool {
             .total_bytes
             .value
             .fetch_add(size, core::sync::atomic::Ordering::Relaxed);
+        // SAFETY: by this function's contract, ownership of `segment`
+        // transfers to the pool on a successful cache insertion.
+        unsafe {
+            bucket.push(segment, band);
+        }
         true
     }
 }

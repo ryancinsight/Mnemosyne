@@ -215,3 +215,104 @@ fn segment_pool_concurrent_push_pop_conserves_every_segment() {
         }
     }
 }
+
+#[test]
+fn huge_pool_concurrent_push_pop_and_take_all_preserve_bytes() {
+    const THREADS: usize = 4;
+    const ITERS: usize = 40;
+    const SIZE: usize = 32 * 1024;
+    const NODE: NumaNodeId = NumaNodeId::ZERO;
+
+    let pool = Arc::new(GlobalHugePool::new());
+    let segs: Vec<*mut Segment> = (0..THREADS)
+        .map(|i| boxed_huge_segment(0x80_000 + i * 0x1_000, SIZE))
+        .collect();
+    for &seg in &segs {
+        // SAFETY: each boxed segment is exclusively owned until pushed.
+        unsafe { assert!(pool.try_push(seg, NODE)) };
+    }
+
+    let barrier = Arc::new(Barrier::new(THREADS));
+    let mut handles = Vec::with_capacity(THREADS);
+    for t in 0..THREADS {
+        let pool = Arc::clone(&pool);
+        let barrier = Arc::clone(&barrier);
+        handles.push(thread::spawn(move || {
+            barrier.wait();
+            for i in 0..ITERS {
+                if (t + i) % 3 == 0 {
+                    pool.check_and_repush_bucket(0, 1, THREADS * SIZE);
+                // SAFETY: `pop` transfers exclusive ownership of the returned segment.
+                } else if let Some(seg) = unsafe { pool.pop(SIZE, NODE) } {
+                    pool.assert_bucket_bytes_within(0, 1, THREADS * SIZE);
+                    // SAFETY: `seg` is exclusively owned and re-pushed once per pop.
+                    unsafe { assert!(pool.try_push(seg, NODE)) };
+                }
+            }
+        }));
+    }
+    for h in handles {
+        h.join().expect("worker panicked");
+    }
+
+    assert_eq!(pool.retained_blocks(), THREADS);
+    assert_eq!(pool.retained_bytes(), THREADS * SIZE);
+    for _ in 0..THREADS {
+        // SAFETY: draining exclusively owned segments after all workers joined.
+        let seg = unsafe { pool.pop(SIZE, NODE) }.expect("segment must remain cached");
+        // SAFETY: each drained pointer originated from `Box::into_raw` once.
+        unsafe { drop(Box::from_raw(seg)) };
+    }
+    assert_eq!(pool.retained_blocks(), 0);
+    assert_eq!(pool.retained_bytes(), 0);
+}
+
+#[cfg(target_pointer_width = "64")]
+#[test]
+fn huge_pool_purge_retains_segments_when_unmap_returns_false() {
+    use core::sync::atomic::{AtomicBool, Ordering};
+    use mnemosyne_core::MemoryBackend;
+    use mnemosyne_core::constants::SEGMENT_SIZE;
+
+    const FABRICATED_PURGE: usize = (1 << 45) + 9 * (1 << 34);
+    const BLOCK_SIZE: usize = SEGMENT_SIZE;
+    static REFUSE_UNMAP: AtomicBool = AtomicBool::new(true);
+
+    struct RefusingPurgeBackend;
+    impl MemoryBackend for RefusingPurgeBackend {
+        unsafe fn allocate(_size: usize) -> *mut u8 {
+            core::ptr::without_provenance_mut(FABRICATED_PURGE)
+        }
+        unsafe fn deallocate(_ptr: *mut u8, _size: usize) -> bool {
+            !REFUSE_UNMAP.swap(false, Ordering::Relaxed)
+        }
+    }
+
+    REFUSE_UNMAP.store(true, Ordering::Relaxed);
+    // SAFETY: fabricated span is never dereferenced and is unmapped before exit.
+    let mapping = unsafe { crate::mapping::map::<RefusingPurgeBackend>(BLOCK_SIZE) };
+    assert!(!mapping.is_null());
+
+    let pool = GlobalHugePool::new();
+    let seg = boxed_huge_segment(FABRICATED_PURGE, BLOCK_SIZE);
+    // SAFETY: `seg` is exclusively owned and matches `BLOCK_SIZE`.
+    unsafe { assert!(pool.try_push(seg, NumaNodeId::ZERO)) };
+
+    // SAFETY: exclusive pool access; first deallocate refuses, so `purge_counted` retains `seg`.
+    let released = unsafe { pool.purge_counted::<RefusingPurgeBackend>() };
+    assert_eq!(released, 0);
+    assert_eq!(pool.retained_blocks(), 1);
+    assert_eq!(pool.retained_bytes(), BLOCK_SIZE);
+
+    // SAFETY: exclusive pool access; pops back the single retained `seg`.
+    let recovered = unsafe { pool.pop(BLOCK_SIZE, NumaNodeId::ZERO) }
+        .expect("refused-unmap segment must stay cached in the pool");
+    assert_eq!(recovered, seg);
+    assert_eq!(pool.retained_blocks(), 0);
+    assert_eq!(pool.retained_bytes(), 0);
+
+    // SAFETY: second deallocate succeeds and cleans up the registry entry.
+    assert!(unsafe { crate::mapping::unmap::<RefusingPurgeBackend>(mapping, BLOCK_SIZE) });
+    // SAFETY: `recovered` came from `Box::into_raw` and is reclaimed once here.
+    unsafe { drop(Box::from_raw(recovered)) };
+}

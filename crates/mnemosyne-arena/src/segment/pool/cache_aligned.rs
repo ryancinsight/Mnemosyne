@@ -24,7 +24,10 @@ pub(crate) struct TaggedHead {
 pub(crate) struct TaggedStackState {
     pub(crate) head: TaggedHead,
     pub(crate) count: AtomicUsize,
+    pub(crate) bytes: AtomicUsize,
 }
+
+const _: () = assert!(core::mem::size_of::<TaggedStackState>() == 64);
 
 impl TaggedStackState {
     #[inline(always)]
@@ -32,12 +35,18 @@ impl TaggedStackState {
         Self {
             head: TaggedHead::new(),
             count: AtomicUsize::new(0),
+            bytes: AtomicUsize::new(0),
         }
     }
 
     #[inline(always)]
     pub(crate) fn len(&self) -> usize {
         self.count.load(core::sync::atomic::Ordering::Relaxed)
+    }
+
+    #[inline(always)]
+    pub(crate) fn bytes(&self) -> usize {
+        self.bytes.load(core::sync::atomic::Ordering::Relaxed)
     }
 }
 

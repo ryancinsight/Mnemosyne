@@ -22,7 +22,7 @@ pub(super) enum HugeBucketBand {
 }
 
 impl HugeBucketBand {
-    const ALL: [Self; HUGE_BUCKET_BANDS] = [Self::Lower, Self::Upper];
+    pub(super) const ALL: [Self; HUGE_BUCKET_BANDS] = [Self::Lower, Self::Upper];
 
     #[inline(always)]
     const fn index(self) -> usize {
@@ -40,7 +40,6 @@ impl HugeBucketBand {
 /// reclamation and tagged-head discipline is documented at the primitive.
 pub struct NodeHugeBucket {
     stacks: [TaggedSegmentStack; HUGE_BUCKET_BANDS],
-    retained_bytes: [CacheAlignedAtomicUsize; HUGE_BUCKET_BANDS],
 }
 
 impl NodeHugeBucket {
@@ -48,7 +47,6 @@ impl NodeHugeBucket {
     pub const fn new() -> Self {
         Self {
             stacks: [const { TaggedSegmentStack::new() }; HUGE_BUCKET_BANDS],
-            retained_bytes: [const { CacheAlignedAtomicUsize::new(0) }; HUGE_BUCKET_BANDS],
         }
     }
 
@@ -68,29 +66,16 @@ impl NodeHugeBucket {
         // SAFETY: the caller's contract guarantees that `segment` is valid and
         // initialized, so its page-0 size is readable before publication.
         let block_size = unsafe { (*segment).huge_mapping_bytes.get() };
-        self.retained_bytes[band.index()]
-            .value
-            .fetch_add(block_size, core::sync::atomic::Ordering::Relaxed);
         // SAFETY: forwarded contract — `segment` is an exclusively-owned huge
-        // `Segment` whose ownership transfers to the stack.
-        unsafe { self.stacks[band.index()].push(segment) };
+        // `Segment` whose ownership transfers to the stack with its exact size.
+        unsafe { self.stacks[band.index()].push_with_bytes(segment, block_size) };
     }
 
     /// Pops the head segment from one ordered band, if any.
     #[inline]
     pub(super) fn pop_head(&self, band: HugeBucketBand) -> Option<*mut Segment> {
-        let popped = self.stacks[band.index()].pop();
-        if popped.is_null() {
-            None
-        } else {
-            // SAFETY: a non-null result is exclusively owned by this caller,
-            // so its page-0 size remains readable while it leaves the bucket.
-            let block_size = unsafe { (*popped).huge_mapping_bytes.get() };
-            self.retained_bytes[band.index()]
-                .value
-                .fetch_sub(block_size, core::sync::atomic::Ordering::Relaxed);
-            Some(popped)
-        }
+        let popped = self.stacks[band.index()].pop_with_bytes();
+        (!popped.is_null()).then_some(popped)
     }
 
     /// Splices a pre-linked chain of `len` segments onto one ordered-band stack
@@ -113,36 +98,22 @@ impl NodeHugeBucket {
         len: usize,
         retained_bytes: usize,
     ) {
-        self.retained_bytes[band.index()]
-            .value
-            .fetch_add(retained_bytes, core::sync::atomic::Ordering::Relaxed);
         // SAFETY: forwarded contract — see this method's `# Safety`.
-        unsafe { self.stacks[band.index()].push_chain(head, tail, len) };
+        unsafe {
+            self.stacks[band.index()].push_chain_with_bytes(head, tail, len, retained_bytes);
+        }
     }
 
     #[inline(always)]
     pub(super) fn retained_bytes(&self, band: HugeBucketBand) -> usize {
-        self.retained_bytes[band.index()]
-            .value
-            .load(core::sync::atomic::Ordering::Relaxed)
+        self.stacks[band.index()].bytes()
     }
 
-    /// Detaches both retained band chains in one operation.
-    ///
-    /// The returned byte count is the exact sum recorded for all detached
-    /// chains. Each `(head, count)` pair is one independently detached band.
+    /// Detaches both retained band chains along with each band's lock-consistent
+    /// `(head, count, bytes)` tuple.
     #[inline]
-    pub(super) fn take_all(&self) -> ([(*mut Segment, usize); HUGE_BUCKET_BANDS], usize) {
-        let chains = HugeBucketBand::ALL.map(|band| self.stacks[band.index()].take_all());
-        let retained_bytes = HugeBucketBand::ALL
-            .into_iter()
-            .map(|band| {
-                self.retained_bytes[band.index()]
-                    .value
-                    .swap(0, core::sync::atomic::Ordering::Relaxed)
-            })
-            .sum();
-        (chains, retained_bytes)
+    pub(super) fn take_all(&self) -> [(*mut Segment, usize, usize); HUGE_BUCKET_BANDS] {
+        HugeBucketBand::ALL.map(|band| self.stacks[band.index()].take_all_with_bytes())
     }
 }
 

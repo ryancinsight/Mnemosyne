@@ -24,24 +24,23 @@ impl GlobalHugePool {
             let pool_node = &self.nodes[node];
             for bucket_idx in 0..HUGE_SIZE_BUCKETS {
                 let bucket = &pool_node.buckets[bucket_idx];
-                let (chains, retained_bytes) = bucket.take_all();
-                for (mut head, count) in chains {
+                let mut bucket_released_count = 0usize;
+                let mut bucket_released_bytes = 0usize;
+                for (band, (mut head, count, _bytes)) in
+                    super::super::node_huge_bucket::HugeBucketBand::ALL
+                        .into_iter()
+                        .zip(bucket.take_all())
+                {
                     if count == 0 {
                         continue;
                     }
-                    pool_node
-                        .total_count
-                        .value
-                        .fetch_sub(count, core::sync::atomic::Ordering::Relaxed);
-
                     while !head.is_null() {
                         // SAFETY: `head` is a segment detached from this bucket by
                         // `take_all` and is no longer reachable by any other thread
                         // (the caller guarantees no concurrent access during purge),
-                        // so it is exclusively owned here. Reading its links/size and
-                        // releasing its recorded mapping through the allocating
-                        // backend `B` is sound; `next` is captured before the mapping
-                        // is freed.
+                        // so it is exclusively owned here. `next` is captured before
+                        // releasing the mapping; if `unmap` refuses, the mapping was
+                        // re-registered and is re-pushed instead of leaked.
                         let next = unsafe {
                             let next = (*head)
                                 .next_free_segment
@@ -50,18 +49,77 @@ impl GlobalHugePool {
                             let block_size = (*head).huge_mapping_bytes.get();
                             if crate::mapping::unmap::<B>(raw_ptr, block_size) {
                                 released_bytes = released_bytes.saturating_add(block_size);
+                                bucket_released_count += 1;
+                                bucket_released_bytes =
+                                    bucket_released_bytes.saturating_add(block_size);
+                            } else {
+                                (*head).next_free_segment.store(
+                                    core::ptr::null_mut(),
+                                    core::sync::atomic::Ordering::Relaxed,
+                                );
+                                bucket.push(head, band);
                             }
                             next
                         };
                         head = next;
                     }
                 }
-                pool_node
-                    .total_bytes
-                    .value
-                    .fetch_sub(retained_bytes, core::sync::atomic::Ordering::Relaxed);
+                if bucket_released_count > 0 {
+                    pool_node
+                        .total_count
+                        .value
+                        .fetch_sub(bucket_released_count, core::sync::atomic::Ordering::Relaxed);
+                    pool_node
+                        .total_bytes
+                        .value
+                        .fetch_sub(bucket_released_bytes, core::sync::atomic::Ordering::Relaxed);
+                }
             }
         }
         released_bytes
+    }
+
+    #[cfg(test)]
+    pub(crate) fn check_and_repush_bucket(&self, node: usize, bucket_idx: usize, max_bytes: usize) {
+        use super::super::node_huge_bucket::HugeBucketBand;
+        let bucket = &self.nodes[node].buckets[bucket_idx];
+        for (band, (mut head, _count, bytes)) in
+            HugeBucketBand::ALL.into_iter().zip(bucket.take_all())
+        {
+            assert!(bytes <= max_bytes, "detached bytes drifted: {bytes}");
+            while !head.is_null() {
+                // SAFETY: detached exclusively by `take_all`.
+                let next = unsafe {
+                    let next = (*head)
+                        .next_free_segment
+                        .load(core::sync::atomic::Ordering::Relaxed);
+                    (*head)
+                        .next_free_segment
+                        .store(core::ptr::null_mut(), core::sync::atomic::Ordering::Relaxed);
+                    next
+                };
+                // SAFETY: re-pushing detached segment into its original band.
+                unsafe { bucket.push(head, band) };
+                head = next;
+            }
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn assert_bucket_bytes_within(
+        &self,
+        node: usize,
+        bucket_idx: usize,
+        max_bytes: usize,
+    ) {
+        use super::super::node_huge_bucket::HugeBucketBand;
+        let bucket = &self.nodes[node].buckets[bucket_idx];
+        for band in HugeBucketBand::ALL {
+            let bytes = bucket.retained_bytes(band);
+            assert!(
+                bytes <= max_bytes,
+                "band retained_bytes underflowed or drifted: {bytes}"
+            );
+        }
     }
 }
