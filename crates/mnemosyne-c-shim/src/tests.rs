@@ -51,7 +51,7 @@ fn test_c_shim_profiling_and_hooks() {
 // The shim shares process-wide allocator state with every other test
 // in the workspace; serialize the shim tests among themselves so their
 // own assertions stay deterministic.
-static SHIM_LOCK: Mutex<()> = Mutex::new(());
+pub(super) static SHIM_LOCK: Mutex<()> = Mutex::new(());
 
 #[test]
 fn malloc_free_round_trip_is_aligned_and_writable() {

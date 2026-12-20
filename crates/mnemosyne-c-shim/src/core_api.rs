@@ -4,15 +4,16 @@ use mnemosyne_backend::MemoryBackendWrapper;
 use mnemosyne_core::StandardPolicy;
 use mnemosyne_local::{thread_alloc, thread_free, usable_size};
 
-use crate::MALLOC_ALIGN;
+use crate::errno::{is_owned_ptr, set_errno};
+use crate::{EINVAL, ENOMEM, MALLOC_ALIGN};
 
 /// Allocates `size` bytes aligned to at least `MALLOC_ALIGN`.
 ///
-/// Returns `NULL` on failure. A zero-size request allocates a minimum
-/// 1-byte block so the returned pointer is unique and freeable, matching
-/// the common glibc/jemalloc behavior (the C standard permits either a
-/// null or a unique pointer for `malloc(0)`; a unique pointer avoids
-/// surprising callers that treat null as failure).
+/// Returns `NULL` and sets `errno = ENOMEM` on failure. A zero-size request
+/// allocates a minimum 1-byte block so the returned pointer is unique and
+/// freeable, matching the common glibc/jemalloc behavior (the C standard
+/// permits either a null or a unique pointer for `malloc(0)`; a unique pointer
+/// avoids surprising callers that treat null as failure).
 ///
 /// # Safety
 ///
@@ -29,20 +30,26 @@ pub unsafe extern "C" fn malloc(size: usize) -> *mut c_void {
     let request = if size == 0 { 1 } else { size };
     // SAFETY: MALLOC_ALIGN is a nonzero power of two; thread_alloc validates
     // the request and returns null on failure.
-    unsafe {
+    let ptr = unsafe {
         thread_alloc::<StandardPolicy, MemoryBackendWrapper>(request, MALLOC_ALIGN).cast::<c_void>()
+    };
+    if ptr.is_null() {
+        set_errno(ENOMEM);
     }
+    ptr
 }
 
-/// Releases a block previously returned by [`malloc`], [`calloc`],
-/// [`realloc`], [`crate::aligned_alloc`], or [`crate::posix_memalign`].
+/// Releases a block previously returned by this shim.
 ///
-/// A null pointer is ignored, matching `free(NULL)` semantics.
+/// A null pointer is ignored, matching `free(NULL)` semantics. When `ptr` does
+/// not lie inside a registered Mnemosyne mapping (for instance, a foreign
+/// pointer created before `LD_PRELOAD` or by an un-interposed allocator), the
+/// call returns without touching metadata instead of invoking UB.
 ///
 /// # Safety
 ///
-/// `ptr` must be null or a pointer returned by this shim and not yet
-/// freed.
+/// `ptr` must be null, a live pointer returned by this shim and not yet freed,
+/// or a foreign pointer ignored by the ADR 0012 ownership guard.
 // Not exported under `cfg(test)` or `cfg(fuzzing)`: on ELF targets a
 // `no_mangle` definition of a libc allocator symbol interposes process-wide,
 // so the test harness's — or libFuzzer's — own startup allocations would route
@@ -51,17 +58,40 @@ pub unsafe extern "C" fn malloc(size: usize) -> *mut c_void {
 // path, so suppressing only the C symbol costs no coverage.
 #[cfg_attr(not(any(test, fuzzing)), unsafe(no_mangle))]
 pub unsafe extern "C" fn free(ptr: *mut c_void) {
-    // thread_free is pointer-only (it derives the owning page/segment) and
-    // tolerates null, so no layout is needed here.
-    // SAFETY: `ptr` is either null (no-op) or a live allocation returned by
-    // this shim — same contract as C `free`. thread_free validates the pointer
-    // is from this allocator before touching any metadata.
+    if !is_owned_ptr(ptr) {
+        return;
+    }
+    // SAFETY: `is_owned_ptr` confirmed `ptr` falls inside a live registered
+    // Mnemosyne mapping; the caller guarantees it has not yet been freed.
     unsafe { thread_free::<StandardPolicy, MemoryBackendWrapper>(ptr.cast::<u8>()) };
+}
+
+/// C23 `free_sized`: delegates to [`free`].
+///
+/// # Safety
+///
+/// Same contract as [`free`].
+#[cfg_attr(not(any(test, fuzzing)), unsafe(no_mangle))]
+pub unsafe extern "C" fn free_sized(ptr: *mut c_void, _size: usize) {
+    // SAFETY: delegated directly to `free`.
+    unsafe { free(ptr) };
+}
+
+/// C23 `free_aligned_sized`: delegates to [`free`].
+///
+/// # Safety
+///
+/// Same contract as [`free`].
+#[cfg_attr(not(any(test, fuzzing)), unsafe(no_mangle))]
+pub unsafe extern "C" fn free_aligned_sized(ptr: *mut c_void, _alignment: usize, _size: usize) {
+    // SAFETY: delegated directly to `free`.
+    unsafe { free(ptr) };
 }
 
 /// Allocates `nmemb * size` zero-initialized bytes.
 ///
-/// Returns `NULL` on multiplication overflow or allocation failure.
+/// Returns `NULL` and sets `errno = ENOMEM` on multiplication overflow or
+/// allocation failure.
 ///
 /// # Safety
 ///
@@ -75,29 +105,34 @@ pub unsafe extern "C" fn free(ptr: *mut c_void) {
 #[cfg_attr(not(any(test, fuzzing)), unsafe(no_mangle))]
 pub unsafe extern "C" fn calloc(nmemb: usize, size: usize) -> *mut c_void {
     let Some(total) = nmemb.checked_mul(size) else {
+        set_errno(ENOMEM);
         return core::ptr::null_mut();
     };
     let request = if total == 0 { 1 } else { total };
     // SAFETY: MALLOC_ALIGN is a valid alignment; thread_alloc returns null on failure.
     let ptr =
         unsafe { thread_alloc::<StandardPolicy, MemoryBackendWrapper>(request, MALLOC_ALIGN) };
-    if !ptr.is_null() {
-        // Zero only the requested span. The user observes `total` bytes;
-        // the size-class slack beyond it is irrelevant to the caller.
-        // SAFETY: ptr is valid for writes of `total` bytes (>= request).
-        unsafe { core::ptr::write_bytes(ptr, 0, total) };
+    if ptr.is_null() {
+        set_errno(ENOMEM);
+        return core::ptr::null_mut();
     }
+    // Zero only the requested span. The user observes `total` bytes;
+    // the size-class slack beyond it is irrelevant to the caller.
+    // SAFETY: ptr is valid for writes of `total` bytes (<= request when total > 0).
+    unsafe { core::ptr::write_bytes(ptr, 0, total) };
     ptr.cast::<c_void>()
 }
 
 /// Resizes the allocation at `ptr` to `new_size` bytes.
 ///
 /// - `realloc(NULL, n)` behaves as `malloc(n)`.
+/// - Foreign (unregistered) pointers fail cleanly with `NULL` and `errno = EINVAL`.
 /// - `realloc(p, 0)` frees `p` and returns `NULL`.
 /// - Otherwise returns `ptr` unchanged when the new size still fits the
 ///   current usable size, or allocates a new block, copies
 ///   `min(usable_size(ptr), new_size)` bytes, frees the old block, and
-///   returns the new pointer.
+///   returns the new pointer (leaving `ptr` intact and `errno = ENOMEM` on
+///   failure).
 ///
 /// # Safety
 ///
@@ -112,22 +147,27 @@ pub unsafe extern "C" fn calloc(nmemb: usize, size: usize) -> *mut c_void {
 #[cfg_attr(not(any(test, fuzzing)), unsafe(no_mangle))]
 pub unsafe extern "C" fn realloc(ptr: *mut c_void, new_size: usize) -> *mut c_void {
     if ptr.is_null() {
-        // SAFETY: `new_size != 0` (guarded above) — malloc contract satisfied.
+        // SAFETY: `malloc` accepts all sizes including 0.
         return unsafe { malloc(new_size) };
     }
+    if !is_owned_ptr(ptr) {
+        set_errno(EINVAL);
+        return core::ptr::null_mut();
+    }
     if new_size == 0 {
-        // SAFETY: `ptr` is non-null (guarded above) — free contract satisfied.
+        // SAFETY: `ptr` is non-null and registered — free contract satisfied.
         unsafe { free(ptr) };
         return core::ptr::null_mut();
     }
 
-    // SAFETY: ptr is a live allocation from this shim.
+    // SAFETY: `is_owned_ptr` confirmed `ptr` falls inside a live registered mapping.
     let current_usable = unsafe { usable_size(ptr.cast::<u8>()) };
     if new_size <= current_usable {
         // The existing block already satisfies the request.
         return ptr;
     }
 
+    // SAFETY: `malloc` sets `errno = ENOMEM` on failure.
     let new_ptr = unsafe { malloc(new_size) };
     if !new_ptr.is_null() {
         // C semantics: preserve the lesser of the old usable region and the
@@ -150,14 +190,33 @@ pub unsafe extern "C" fn realloc(ptr: *mut c_void, new_size: usize) -> *mut c_vo
     new_ptr
 }
 
-/// Returns the number of usable bytes in the allocation at `ptr`.
+/// BSD/POSIX/glibc `reallocarray`: overflow-checked `realloc(ptr, nmemb * size)`.
 ///
-/// Mirrors glibc/jemalloc `malloc_usable_size`. Returns `0` for a null
-/// pointer.
+/// Sets `errno = ENOMEM` and returns `NULL` (leaving `ptr` untouched) when
+/// `nmemb * size` overflows.
 ///
 /// # Safety
 ///
-/// `ptr` must be null or a live pointer from this shim.
+/// Same contract as [`realloc`].
+#[cfg_attr(not(any(test, fuzzing)), unsafe(no_mangle))]
+pub unsafe extern "C" fn reallocarray(ptr: *mut c_void, nmemb: usize, size: usize) -> *mut c_void {
+    let Some(total) = nmemb.checked_mul(size) else {
+        set_errno(ENOMEM);
+        return core::ptr::null_mut();
+    };
+    // SAFETY: forwarded directly to `realloc`.
+    unsafe { realloc(ptr, total) }
+}
+
+/// Returns the number of usable bytes in the allocation at `ptr`.
+///
+/// Mirrors glibc/jemalloc `malloc_usable_size`. Returns `0` for null or
+/// unregistered foreign pointers.
+///
+/// # Safety
+///
+/// `ptr` must be null, a live pointer from this shim, or a foreign pointer
+/// ignored by the ADR 0012 ownership guard.
 // Not exported under `cfg(test)` or `cfg(fuzzing)`: on ELF targets a
 // `no_mangle` definition of a libc allocator symbol interposes process-wide,
 // so the test harness's — or libFuzzer's — own startup allocations would route
@@ -166,6 +225,9 @@ pub unsafe extern "C" fn realloc(ptr: *mut c_void, new_size: usize) -> *mut c_vo
 // path, so suppressing only the C symbol costs no coverage.
 #[cfg_attr(not(any(test, fuzzing)), unsafe(no_mangle))]
 pub unsafe extern "C" fn malloc_usable_size(ptr: *mut c_void) -> usize {
-    // SAFETY: usable_size tolerates null and classifies live shim pointers.
+    if !is_owned_ptr(ptr) {
+        return 0;
+    }
+    // SAFETY: `is_owned_ptr` confirmed `ptr` falls inside a live registered mapping.
     unsafe { usable_size(ptr.cast::<u8>()) }
 }
