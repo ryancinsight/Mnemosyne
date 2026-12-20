@@ -301,7 +301,52 @@ pub(in crate::types) fn assert_block_in_page(
     page_end: usize,
     error: &'static str,
 ) {
-    if addr < page_start || addr + block_size > page_end || (addr & (MIN_BLOCK_SIZE - 1)) != 0 {
+    if !block_in_page(addr, block_size, page_start, page_end) {
         abort_on_corruption(error);
+    }
+}
+
+/// Returns `true` when `addr` is `MIN_BLOCK_SIZE`-aligned and `[addr, addr + block_size)`
+/// lies inside `[page_start, page_end)` without integer overflow.
+#[inline(always)]
+#[must_use]
+pub(crate) const fn block_in_page(
+    addr: usize,
+    block_size: usize,
+    page_start: usize,
+    page_end: usize,
+) -> bool {
+    addr >= page_start
+        && match addr.checked_add(block_size) {
+            Some(end) => end <= page_end,
+            None => false,
+        }
+        && (addr & (MIN_BLOCK_SIZE - 1)) == 0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{MIN_BLOCK_SIZE, block_in_page};
+
+    #[test]
+    fn block_in_page_rejects_wraparound_bounds_and_misalignment() {
+        let start = 0x10000;
+        let end = start + 0x1000;
+        assert!(block_in_page(start, MIN_BLOCK_SIZE, start, end));
+        assert!(block_in_page(
+            end - MIN_BLOCK_SIZE,
+            MIN_BLOCK_SIZE,
+            start,
+            end
+        ));
+        assert!(!block_in_page(usize::MAX - 15, 16, start, end));
+        assert!(!block_in_page(
+            start - MIN_BLOCK_SIZE,
+            MIN_BLOCK_SIZE,
+            start,
+            end
+        ));
+        assert!(!block_in_page(end, MIN_BLOCK_SIZE, start, end));
+        assert!(!block_in_page(start + 1, MIN_BLOCK_SIZE, start, end));
     }
 }

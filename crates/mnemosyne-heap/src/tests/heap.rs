@@ -306,3 +306,57 @@ fn test_heap_free_returns_block_when_destructor_panics() {
         );
     });
 }
+
+#[test]
+fn test_free_uninit_and_realloc_skip_reference_on_uninit_or_poisoned_bool() {
+    use mnemosyne_core::policy::HardenedPolicy;
+
+    scope::<StandardPolicy, MemoryBackendWrapper, _, _>(|heap, mut token| {
+        let block = heap.alloc(&token, Layout::new::<bool>()).expect("alloc");
+        // SAFETY: storage is sized/aligned for `bool` and only passed to `free_uninit`.
+        let uninit_bool = unsafe { block.cast::<bool>() };
+        heap.free_uninit(&mut token, uninit_bool);
+
+        let block = heap.alloc(&token, Layout::new::<bool>()).expect("alloc");
+        // SAFETY: storage is sized/aligned for `bool` and grown without reading as `bool`.
+        let uninit_bool = unsafe { block.cast::<bool>() };
+        let grown = heap
+            .realloc(&mut token, uninit_bool, Layout::new::<bool>(), 16)
+            .expect("realloc ok")
+            .expect("replacement block");
+        heap.free_uninit(&mut token, grown);
+    });
+
+    scope::<HardenedPolicy, MemoryBackendWrapper, _, _>(|heap, mut token| {
+        let block = heap.alloc(&token, Layout::new::<bool>()).expect("alloc");
+        // SAFETY: `HardenedPolicy` poisons fresh bytes with `0xAD` (invalid `bool`),
+        // and `free_uninit` must never form `&bool`.
+        let poisoned_bool = unsafe { block.cast::<bool>() };
+        heap.free_uninit(&mut token, poisoned_bool);
+
+        let block = heap.alloc(&token, Layout::new::<bool>()).expect("alloc");
+        // SAFETY: same as above; `realloc` must inspect ownership without `&bool`.
+        let poisoned_bool = unsafe { block.cast::<bool>() };
+        let grown = heap
+            .realloc(&mut token, poisoned_bool, Layout::new::<bool>(), 16)
+            .expect("realloc ok")
+            .expect("replacement block");
+        heap.free_uninit(&mut token, grown);
+    });
+}
+
+#[test]
+fn test_free_uninit_skips_zst_and_empty_slice_dangling_blocks() {
+    scope::<StandardPolicy, MemoryBackendWrapper, _, _>(|heap, mut token| {
+        let before = heap.stats().current_thread_live_allocations;
+        let zst = BrandedBox::new(&heap, &token, ())
+            .expect("ZST box")
+            .into_raw();
+        heap.free_uninit(&mut token, zst);
+        let empty = BrandedVec::<bool>::new(&heap)
+            .into_boxed_slice(&mut token)
+            .into_raw();
+        heap.free_uninit(&mut token, empty);
+        assert_eq!(heap.stats().current_thread_live_allocations, before);
+    });
+}

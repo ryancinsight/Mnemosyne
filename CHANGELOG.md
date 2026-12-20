@@ -28,6 +28,19 @@
 
 ### Fixed
 
+- **#380**: Avoided constructing `&T` over potentially uninitialized or poisoned
+  storage in `Heap::free_uninit` and `Heap::realloc` by checking ownership via
+  `mapping_donor(ptr.addr())` instead of `core::mem::size_of_val(&*ptr)`.
+- **#381**: Replaced wrapping `addr + block_size` in
+  `mnemosyne_core::types::page::assert_block_in_page` with checked
+  `block_in_page`, and routed `mnemosyne_core::route::classify` through
+  `checked_align_up` so `usize::MAX` with `align > MIN_BLOCK_SIZE` routes to
+  `Route::Huge` without overflowing.
+- **#382**: Added `ios`, `tvos`, `watchos`, `visionos`, and `dragonfly` to the
+  Unix `MAP_ANON = 0x1000` constant guard and replaced `mmap`'s `offset: isize`
+  with a target-accurate `MmapOffset` (`i64` on 64-bit, Apple, BSDs, and 32-bit
+  Linux musl).
+
 - **#375**: Guarded `std::thread_local!` bootstrap and teardown in
   `mnemosyne-local` (`LocalAllocatorSlot` and `ThreadBinStats`) with a
   non-`Drop` `TLS_INIT_ACTIVE` flag, `try_with` teardown checks, a slot
