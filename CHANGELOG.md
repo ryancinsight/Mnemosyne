@@ -25,7 +25,13 @@
   dedicated page-granular mappings across `alloc`, `realloc`, and `free`
   (sharing `mnemosyne_arena::numa::os_page_size` and keeping `TieredBlock`
   at `32 B` on 64-bit targets).
-
+- **#301**: `mnemosyne-c-shim` now exports `memalign`, `valloc`, `pvalloc`,
+  `reallocarray`, `free_sized`, and `free_aligned_sized`, sets `errno`
+  (`ENOMEM`/`EINVAL`) on every failure path (leaving `errno` untouched for
+  `posix_memalign`), accepts non-multiple `aligned_alloc` sizes for
+  glibc/jemalloc/mimalloc/musl parity, and guards `free`/`realloc`/
+  `malloc_usable_size` against unregistered foreign pointers via the ADR 0012
+  chunk registry.
 - **#307**: `mnemosyne-core::os_tls` now uses `libc::pthread_key_t` and the
   `libc` pthread TLS FFI on Unix (with `OsTlsKey = usize` / `AtomicOsTlsKey =
   AtomicUsize` and a compile-time width assertion), preventing the 4-byte stack

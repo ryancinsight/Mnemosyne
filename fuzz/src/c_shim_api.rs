@@ -149,7 +149,6 @@ fn fuzz_aligned_alloc(raw_alignment: usize, raw_size: usize) {
 
     let valid_contract = alignment != 0
         && alignment.is_power_of_two()
-        && size.is_multiple_of(alignment)
         && alignment <= SEGMENT_SIZE
         && malloc_request(size) <= MAX_ALLOC_SIZE;
     if !valid_contract {
@@ -164,7 +163,7 @@ fn fuzz_aligned_alloc(raw_alignment: usize, raw_size: usize) {
         0,
         "aligned_alloc returned a misaligned pointer"
     );
-    assert_usable_at_least(ptr, if size == 0 { alignment } else { size });
+    assert_usable_at_least(ptr, malloc_request(size));
     write_request_edges(ptr, size);
     unsafe { mnemosyne_c_shim::free(ptr) };
 }

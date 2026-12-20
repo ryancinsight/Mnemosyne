@@ -4,15 +4,25 @@ This crate exposes the Mnemosyne allocator through standard C / POSIX entry poin
 
 ## Exposed Symbols
 
-The shim exports the following standard C allocator family functions (from `<stdlib.h>`, `<malloc.h>`, and POSIX):
+The shim exports the following standard C / POSIX / glibc / C23 allocator family functions:
 
 - `void *malloc(size_t size)`
 - `void free(void *ptr)`
+- `void free_sized(void *ptr, size_t size)`
+- `void free_aligned_sized(void *ptr, size_t alignment, size_t size)`
 - `void *calloc(size_t nmemb, size_t size)`
 - `void *realloc(void *ptr, size_t new_size)`
-- `void *aligned_alloc(size_t alignment, size_t size)`
+- `void *reallocarray(void *ptr, size_t nmemb, size_t size)`
+- `void *aligned_alloc(size_t alignment, size_t size)` (accepts non-multiple sizes for glibc/jemalloc/mimalloc/musl parity)
+- `void *memalign(size_t alignment, size_t size)`
+- `void *valloc(size_t size)`
+- `void *pvalloc(size_t size)`
 - `int posix_memalign(void **memptr, size_t alignment, size_t size)`
 - `size_t malloc_usable_size(void *ptr)`
+
+Failure paths set `errno` (`ENOMEM` on OOM/overflow, `EINVAL` on invalid alignment or foreign `realloc` pointer; `posix_memalign` returns its error code directly without modifying `errno`). `free`, `realloc`, and `malloc_usable_size` check the lock-free ADR 0012 chunk registry so unregistered foreign pointers cannot corrupt metadata.
+
+Windows CRT entry points (`_aligned_malloc`, `_aligned_free`, `_msize`, `_recalloc`, `_expand`) are not yet exported.
 
 ## Semantics: C vs. Rust `realloc`
 

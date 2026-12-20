@@ -1,8 +1,11 @@
 extern crate std;
 
 use super::*;
+use crate::errno::os_page_size;
 use crate::tests::SHIM_LOCK;
 use core::alloc::Layout;
+
+const OVER_CEILING_ALIGN: usize = 4 * 1024 * 1024;
 
 #[cfg(target_os = "linux")]
 fn get_errno() -> i32 {
@@ -16,20 +19,38 @@ fn clear_errno() {
 }
 
 #[test]
-fn sized_frees_release_allocated_blocks() {
+fn memalign_valloc_pvalloc_and_sized_frees_work() {
     let _guard = SHIM_LOCK.lock().expect("shim test lock poisoned");
-    // SAFETY: exercising `malloc` and `free_sized` with matching size.
-    let ptr = unsafe { malloc(37) };
-    assert!(!ptr.is_null());
-    // SAFETY: `ptr` is live from `malloc(37)` and freed once with the same size.
-    unsafe { free_sized(ptr, 37) };
+    let page = os_page_size();
+    // SAFETY: `128` is a valid power-of-two alignment.
+    let mem_ptr = unsafe { memalign(128, 37) };
+    assert!(!mem_ptr.is_null());
+    assert_eq!(mem_ptr.addr() % 128, 0);
+    // SAFETY: `mem_ptr` is live from `memalign(128, 37)` and freed once.
+    unsafe { free_aligned_sized(mem_ptr, 128, 37) };
 
-    // SAFETY: `128` is a valid power-of-two alignment and multiple of size.
-    let aligned = unsafe { aligned_alloc(128, 128) };
-    assert!(!aligned.is_null());
-    assert_eq!(aligned.addr() % 128, 0);
-    // SAFETY: `aligned` is live from `aligned_alloc(128, 128)` and freed once.
-    unsafe { free_aligned_sized(aligned, 128, 128) };
+    // SAFETY: exercising `valloc` with a non-zero byte count.
+    let valloc_ptr = unsafe { valloc(17) };
+    assert!(!valloc_ptr.is_null());
+    assert_eq!(valloc_ptr.addr() % page, 0);
+    // SAFETY: `valloc_ptr` is live from `valloc(17)` and freed once.
+    unsafe { free_sized(valloc_ptr, 17) };
+
+    // SAFETY: exercising `pvalloc` with a non-zero byte count.
+    let pvalloc_ptr = unsafe { pvalloc(17) };
+    assert!(!pvalloc_ptr.is_null());
+    assert_eq!(pvalloc_ptr.addr() % page, 0);
+    // SAFETY: `pvalloc_ptr` is a live allocation from `pvalloc(17)`.
+    assert!(unsafe { malloc_usable_size(pvalloc_ptr) } >= page);
+    // SAFETY: `pvalloc_ptr` is live and freed once.
+    unsafe { free(pvalloc_ptr) };
+
+    #[cfg(target_os = "linux")]
+    clear_errno();
+    // SAFETY: overflowing page-round request returns null with `ENOMEM`.
+    assert!(unsafe { pvalloc(core::hint::black_box(usize::MAX)) }.is_null());
+    #[cfg(target_os = "linux")]
+    assert_eq!(get_errno(), ENOMEM);
 }
 
 #[test]
@@ -70,7 +91,7 @@ fn reallocarray_handles_grow_shrink_zero_and_overflow() {
 
 #[cfg(target_os = "linux")]
 #[test]
-fn core_errno_matches_posix_on_failures() {
+fn errno_matches_posix_and_glibc_on_failures() {
     let _guard = SHIM_LOCK.lock().expect("shim test lock poisoned");
 
     clear_errno();
@@ -82,6 +103,22 @@ fn core_errno_matches_posix_on_failures() {
     // SAFETY: overflowing multiplication fails cleanly with null and `ENOMEM`.
     assert!(unsafe { calloc(core::hint::black_box(usize::MAX), 2) }.is_null());
     assert_eq!(get_errno(), ENOMEM);
+
+    clear_errno();
+    // SAFETY: non-power-of-two alignment fails cleanly with null and `EINVAL`.
+    assert!(unsafe { aligned_alloc(core::hint::black_box(48), 96) }.is_null());
+    assert_eq!(get_errno(), EINVAL);
+
+    clear_errno();
+    // SAFETY: alignment above the 2 MiB ceiling fails with null and `ENOMEM`.
+    assert!(unsafe { aligned_alloc(OVER_CEILING_ALIGN, OVER_CEILING_ALIGN) }.is_null());
+    assert_eq!(get_errno(), ENOMEM);
+
+    clear_errno();
+    let mut out: *mut c_void = core::ptr::null_mut();
+    // SAFETY: `out` is a valid writable slot; invalid alignment returns `EINVAL`.
+    assert_eq!(unsafe { posix_memalign(&mut out, 48, 64) }, EINVAL);
+    assert_eq!(get_errno(), 0, "posix_memalign must not modify errno");
 }
 
 #[test]

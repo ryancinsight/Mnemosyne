@@ -149,18 +149,24 @@ fn realloc_preserves_bytes_across_grow() {
 }
 
 #[test]
-fn aligned_alloc_honors_alignment_and_rejects_misuse() {
+fn aligned_alloc_honors_alignment_and_non_multiple_sizes() {
     let _guard = SHIM_LOCK.lock().expect("shim test lock poisoned");
-    let bad = unsafe { aligned_alloc(core::hint::black_box(64), core::hint::black_box(100)) };
-    let bad = core::hint::black_box(bad);
+    let non_mult = unsafe { aligned_alloc(core::hint::black_box(64), core::hint::black_box(100)) };
+    let non_mult = core::hint::black_box(non_mult);
     assert!(
-        bad.is_null(),
-        "aligned_alloc with non-multiple size must fail"
+        !non_mult.is_null(),
+        "aligned_alloc accepts non-multiple size for glibc/jemalloc/mimalloc/musl parity"
     );
+    assert_eq!(non_mult.addr() % 64, 0, "result must be 64-aligned");
+    unsafe {
+        non_mult.cast::<u8>().add(99).write(0x5a);
+        assert_eq!(non_mult.cast::<u8>().add(99).read(), 0x5a);
+        free(non_mult);
+    }
 
     let good = unsafe { aligned_alloc(64, 128) };
     assert!(!good.is_null());
-    assert_eq!(good as usize % 64, 0, "aligned_alloc result not 64-aligned");
+    assert_eq!(good.addr() % 64, 0, "aligned_alloc result not 64-aligned");
     unsafe { free(good) };
 }
 

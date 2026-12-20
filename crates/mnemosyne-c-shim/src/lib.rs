@@ -29,7 +29,7 @@ mod core_api;
 mod errno;
 mod prof_api;
 
-pub use aligned_api::{aligned_alloc, posix_memalign};
+pub use aligned_api::{aligned_alloc, memalign, posix_memalign, pvalloc, valloc};
 pub use core_api::{
     calloc, free, free_aligned_sized, free_sized, malloc, malloc_usable_size, realloc, reallocarray,
 };
