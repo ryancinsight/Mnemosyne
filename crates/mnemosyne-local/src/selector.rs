@@ -241,12 +241,6 @@ macro_rules! impl_local_allocator_selector {
                 }
 
                 #[inline(always)]
-                fn register_current_allocator_ptr(ptr: *mut core::ffi::c_void) {
-                    <SelectedTls as $crate::tls::TlsProvider<$backend>>::register_current_allocator_ptr(ptr);
-                    <EncryptedSelectedTls as $crate::tls::TlsProvider<$backend>>::register_current_allocator_ptr(ptr);
-                }
-
-                #[inline(always)]
                 fn with_allocator_for_policy<P: mnemosyne_core::AllocPolicy, R>(
                     f: impl FnOnce(&mut $crate::ThreadAllocator<$backend>) -> R,
                 ) -> Option<R> {

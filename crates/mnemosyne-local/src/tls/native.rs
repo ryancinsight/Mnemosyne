@@ -115,31 +115,10 @@ fn init_slot<const ARM_THREAD_EXIT: bool, B: HasSegmentPool, S: TlsSlotAccess<B>
     })
 }
 
-/// Publishes `ptr` into this thread's slot for the `O`/`S` slot ops.
-///
-/// A private free helper rather than an inline body so the public
-/// [`TlsProvider::register_current_allocator_ptr`] forwards its raw pointer to
-/// a safe function; that keeps the public trait method clear of
-/// `clippy::not_unsafe_ptr_arg_deref` (the write stores the pointer opaquely).
-#[inline(always)]
-fn publish_ptr<B: HasSegmentPool, S: TlsSlotAccess<B>, O: TlsSlotOps>(ptr: *mut core::ffi::c_void) {
-    let Some(key) = get_or_init_key(S::get_os_tls_key()) else {
-        return;
-    };
-    // SAFETY: `key` came from `get_or_init_key`, so it is a live OS TLS slot
-    // index for this process; `O::write` stores `ptr` opaquely.
-    unsafe { O::write(key, ptr) };
-}
-
 impl<B: HasSegmentPool, S: TlsSlotAccess<B>, O: TlsSlotOps> TlsProvider<B>
     for OsTlsProvider<B, S, O>
 {
     const IDENTIFIER: &'static str = O::IDENTIFIER;
-
-    #[inline(always)]
-    fn register_current_allocator_ptr(ptr: *mut core::ffi::c_void) {
-        publish_ptr::<B, S, O>(ptr);
-    }
 
     #[inline(always)]
     fn with_allocator<R>(f: impl FnOnce(&mut ThreadAllocator<B>) -> R) -> Option<R> {
@@ -152,12 +131,11 @@ impl<B: HasSegmentPool, S: TlsSlotAccess<B>, O: TlsSlotOps> TlsProvider<B>
         if !ptr.is_null() {
             // SAFETY: a non-null `ptr` in this thread's OS TLS slot `key` was
             // written by this thread's own `slot.allocator_ptr()` in the init
-            // branch below; the slot lives in thread-local storage, so the
+            // branch below (== the allocator address, by the slot's offset-0
+            // invariant). The slot lives in thread-local storage, so the
             // pointee is exclusively owned by the current thread and no other
             // thread aliases it. `is_allocating` rejects nested same-thread
             // access before a second `&mut` is created.
-            // SAFETY: `ptr` is this thread's own slot address (== the allocator
-            // address, by the slot's offset-0 invariant) written below.
             unsafe { LocalAllocatorSlot::<B>::with_allocator(ptr, f) }
         } else {
             let alloc_ptr = init_slot::<true, B, S, O>(key);
@@ -177,14 +155,11 @@ impl<B: HasSegmentPool, S: TlsSlotAccess<B>, O: TlsSlotOps> TlsProvider<B>
         // SAFETY: `key` is a live OS TLS slot index (`get_or_init_key`).
         let ptr = unsafe { O::read(key) };
         if !ptr.is_null() {
-            // SAFETY: `ptr` is this thread's own allocator pointer stored in OS
+            // SAFETY: `ptr` is this thread's own slot pointer stored in OS
             // TLS slot `key`; the slot is thread-local, so the pointee is
             // exclusive to the current thread (no cross-thread aliasing).
-            // `is_allocating` still gates same-thread re-entry, so no second
-            // live `&mut` to the cache can be created. The caller of this
-            // `unsafe fn` upholds the no-re-entry contract documented on
-            // `with_allocator_unguarded`.
-            // SAFETY: as above; the caller upholds the no-re-entry contract.
+            // `is_allocating` still gates same-thread re-entry, and the caller
+            // upholds `with_allocator_unguarded`'s no-re-entry contract.
             unsafe { LocalAllocatorSlot::<B>::with_allocator_unguarded(ptr, f) }
         } else {
             let alloc_ptr = init_slot::<true, B, S, O>(key);

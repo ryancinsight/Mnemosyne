@@ -1,5 +1,16 @@
 # Changelog
 
+## Mnemosyne 1.0.0-rc.2 cohort - Unreleased
+
+### Breaking
+
+- **#328**: Removed `LocalAllocatorSelector::register_current_allocator_ptr` and
+  `TlsProvider::register_current_allocator_ptr`. The safe method accepted a
+  bare `ThreadAllocator` pointer that `with_allocator` reinterpreted as a
+  `LocalAllocatorSlot`, reading/writing `is_allocating` one byte past the
+  allocator (OOB write from safe code). There were no in-repo callers;
+  `NightlyTls` also diverged between its owner-token cache and borrowed slot.
+
 ## Mnemosyne 1.0.0-rc.1 cohort - Unreleased
 
 ### Changed
