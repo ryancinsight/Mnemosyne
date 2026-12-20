@@ -1,8 +1,8 @@
 #![cfg_attr(nightly_tls_active, feature(thread_local))]
 
-use core::sync::atomic::AtomicU32;
 use criterion::{Criterion, black_box, criterion_group, criterion_main};
 use mnemosyne_backend::MemoryBackendWrapper;
+use mnemosyne_core::os_tls::{AtomicOsTlsKey, NO_KEY};
 use mnemosyne_local::LocalAllocatorSlot;
 use mnemosyne_local::tls::{
     AsmTls, CachedCellTls, NativeOsTls, StandardTls, TlsProvider, TlsSlotAccess,
@@ -15,7 +15,7 @@ std::thread_local! {
     static DUMMY_CACHE_CELL: core::cell::Cell<*mut core::ffi::c_void> = const { core::cell::Cell::new(core::ptr::null_mut()) };
 }
 
-static DUMMY_OS_TLS_KEY: AtomicU32 = AtomicU32::new(u32::MAX);
+static DUMMY_OS_TLS_KEY: AtomicOsTlsKey = AtomicOsTlsKey::new(NO_KEY);
 
 #[cfg(nightly_tls_active)]
 #[thread_local]
@@ -40,7 +40,7 @@ impl TlsSlotAccess<MemoryBackendWrapper> for BenchSlotAccess {
     }
 
     #[inline(always)]
-    fn get_os_tls_key() -> &'static AtomicU32 {
+    fn get_os_tls_key() -> &'static AtomicOsTlsKey {
         &DUMMY_OS_TLS_KEY
     }
 

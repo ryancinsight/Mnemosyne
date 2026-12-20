@@ -57,8 +57,8 @@ std::thread_local! {
 /// the key and the `cfg` gate — `std_tls`/`miri`/`nightly_tls` route the
 /// profiler state through `std::thread_local!` instead.
 #[cfg(all(not(nightly_tls_active), not(feature = "std_tls"), not(miri)))]
-static PROFILER_TLS_KEY: core::sync::atomic::AtomicU32 =
-    core::sync::atomic::AtomicU32::new(u32::MAX);
+static PROFILER_TLS_KEY: mnemosyne_core::os_tls::AtomicOsTlsKey =
+    mnemosyne_core::os_tls::AtomicOsTlsKey::new(mnemosyne_core::os_tls::NO_KEY);
 #[cfg(not(nightly_tls_active))]
 #[inline(always)]
 fn get_profiler_state() -> *mut ThreadState {

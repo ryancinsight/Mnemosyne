@@ -2,7 +2,7 @@
 //!
 //! The single home for the raw OS-TLS FFI: `TlsAlloc` / `TlsGetValue` /
 //! `TlsSetValue` on Windows and `pthread_key_create` / `pthread_getspecific` /
-//! `pthread_setspecific` elsewhere, plus the Windows x86-64 Thread Environment
+//! `pthread_setspecific` on Unix (stubbed on other targets), plus the Windows x86-64 Thread Environment
 //! Block (TEB) fast path that reads and writes a slot inline through `gs:`.
 //!
 //! Both TLS consumers in the workspace depend on this module rather than
@@ -24,10 +24,22 @@
 //! `prof`'s silent drop.
 
 use core::ffi::c_void;
-use core::sync::atomic::{AtomicU32, Ordering};
+use core::sync::atomic::{AtomicUsize, Ordering};
+
+/// Process-wide OS TLS slot index widened to hold any platform key losslessly.
+pub type OsTlsKey = usize;
+
+/// Atomic storage for a lazily initialized [`OsTlsKey`].
+pub type AtomicOsTlsKey = AtomicUsize;
 
 /// Sentinel meaning "no OS TLS key allocated yet".
-const NO_KEY: u32 = u32::MAX;
+pub const NO_KEY: OsTlsKey = OsTlsKey::MAX;
+
+#[cfg(unix)]
+const _: () = assert!(
+    core::mem::size_of::<libc::pthread_key_t>() <= core::mem::size_of::<OsTlsKey>(),
+    "libc::pthread_key_t must fit losslessly in OsTlsKey"
+);
 
 /// Returns this process's OS TLS key, allocating it once on first use.
 ///
@@ -41,7 +53,7 @@ const NO_KEY: u32 = u32::MAX;
 /// stronger of the two former orderings (`AcqRel`/`Acquire`): the path is cold
 /// and acquiring the winner's index on the loser branch costs nothing.
 #[inline(always)]
-pub fn get_or_init_key(atomic_key: &AtomicU32) -> Option<u32> {
+pub fn get_or_init_key(atomic_key: &AtomicOsTlsKey) -> Option<OsTlsKey> {
     let key = atomic_key.load(Ordering::Relaxed);
     if key == NO_KEY {
         return init_key(atomic_key);
@@ -52,13 +64,18 @@ pub fn get_or_init_key(atomic_key: &AtomicU32) -> Option<u32> {
 /// Publishes `key` into `atomic_key`, freeing it if another caller won.
 ///
 /// SSOT for the publish-or-free `compare_exchange` shared by both the Windows
-/// and POSIX allocation branches; only `free_fn` differs.
+/// and Unix allocation branches; only `free_fn` differs.
+#[cfg(any(windows, unix))]
 #[inline(always)]
-fn publish_key(atomic_key: &AtomicU32, key: u32, free_fn: impl FnOnce(u32)) -> Option<u32> {
+fn publish_key(
+    atomic_key: &AtomicOsTlsKey,
+    key: OsTlsKey,
+    free_fn: impl FnOnce(),
+) -> Option<OsTlsKey> {
     match atomic_key.compare_exchange(NO_KEY, key, Ordering::AcqRel, Ordering::Acquire) {
         Ok(_) => Some(key),
         Err(existing) => {
-            free_fn(key);
+            free_fn();
             (existing != NO_KEY).then_some(existing)
         }
     }
@@ -67,70 +84,98 @@ fn publish_key(atomic_key: &AtomicU32, key: u32, free_fn: impl FnOnce(u32)) -> O
 /// Allocates an OS TLS key and publishes it through `atomic_key`.
 #[cold]
 #[inline(never)]
-fn init_key(atomic_key: &AtomicU32) -> Option<u32> {
-    // SAFETY: `TlsAlloc`/`TlsFree` take no caller-supplied pointers;
-    // `pthread_key_create` receives a valid `&mut key` out-param and a `None`
-    // destructor; any key passed to `TlsFree`/`pthread_key_delete` was
-    // allocated by this call and is freed at most once on the CAS-loser path.
-    unsafe {
-        #[cfg(windows)]
-        {
-            unsafe extern "system" {
-                fn TlsAlloc() -> u32;
-                fn TlsFree(dwTlsIndex: u32) -> i32;
+fn init_key(atomic_key: &AtomicOsTlsKey) -> Option<OsTlsKey> {
+    #[cfg(windows)]
+    {
+        const TLS_OUT_OF_INDEXES: u32 = u32::MAX;
+        unsafe extern "system" {
+            fn TlsAlloc() -> u32;
+            fn TlsFree(dwTlsIndex: u32) -> i32;
+        }
+        // SAFETY: `TlsAlloc` takes no caller-supplied pointers; `TlsFree` is
+        // called at most once with the key returned by `TlsAlloc` on the
+        // CAS-loser path or if the key cannot be represented.
+        unsafe {
+            let raw = TlsAlloc();
+            if raw == TLS_OUT_OF_INDEXES {
+                return None;
             }
-            let key = TlsAlloc();
+            let Ok(key) = usize::try_from(raw) else {
+                let _ = TlsFree(raw);
+                return None;
+            };
             if key == NO_KEY {
+                let _ = TlsFree(raw);
                 return None;
             }
-            publish_key(atomic_key, key, |k| {
-                TlsFree(k);
+            publish_key(atomic_key, key, || {
+                let _ = TlsFree(raw);
             })
         }
-        #[cfg(not(windows))]
-        {
-            unsafe extern "C" {
-                fn pthread_key_create(
-                    key: *mut u32,
-                    destructor: Option<unsafe extern "C" fn(*mut c_void)>,
-                ) -> i32;
-                fn pthread_key_delete(key: u32) -> i32;
-            }
-            let mut key = 0u32;
-            if pthread_key_create(&mut key, None) != 0 {
+    }
+    #[cfg(unix)]
+    {
+        let mut raw: libc::pthread_key_t = 0;
+        // SAFETY: `pthread_key_create` receives a valid `&mut raw` out-param
+        // matching `libc::pthread_key_t` and a `None` destructor; `raw` is
+        // deleted at most once if unusable or on the CAS-loser path.
+        unsafe {
+            if libc::pthread_key_create(&mut raw, None) != 0 {
                 return None;
             }
-            publish_key(atomic_key, key, |k| {
-                pthread_key_delete(k);
+            let Ok(key) = usize::try_from(raw) else {
+                let _ = libc::pthread_key_delete(raw);
+                return None;
+            };
+            if key == NO_KEY {
+                let _ = libc::pthread_key_delete(raw);
+                return None;
+            }
+            publish_key(atomic_key, key, || {
+                let _ = libc::pthread_key_delete(raw);
             })
         }
+    }
+    #[cfg(not(any(windows, unix)))]
+    {
+        let _ = atomic_key;
+        None
     }
 }
 
 /// Reads the value stored in this thread's OS TLS slot `key`.
 ///
-/// Returns null for an unset slot, which the OS setter/getter contract
-/// permits.
+/// Returns null for an unset or out-of-range slot, which the OS setter/getter
+/// contract permits.
 #[inline(always)]
-pub fn read_value(key: u32) -> *mut c_void {
-    // SAFETY: `key` originates from `get_or_init_key`, i.e. a successful
-    // `TlsAlloc`/`pthread_key_create`, so it names a live slot; the getter reads
-    // this thread's own slot and never dereferences `key`.
-    unsafe {
-        #[cfg(windows)]
-        {
-            unsafe extern "system" {
-                fn TlsGetValue(dwTlsIndex: u32) -> *mut c_void;
-            }
-            TlsGetValue(key)
+pub fn read_value(key: OsTlsKey) -> *mut c_void {
+    #[cfg(windows)]
+    {
+        let Ok(raw) = u32::try_from(key) else {
+            return core::ptr::null_mut();
+        };
+        unsafe extern "system" {
+            fn TlsGetValue(dwTlsIndex: u32) -> *mut c_void;
         }
-        #[cfg(not(windows))]
-        {
-            unsafe extern "C" {
-                fn pthread_getspecific(key: u32) -> *mut c_void;
-            }
-            pthread_getspecific(key)
-        }
+        // SAFETY: `key` originates from `get_or_init_key`, i.e. a successful
+        // `TlsAlloc`, so `raw` names a live slot; the getter reads this
+        // thread's own slot and never dereferences the stored pointer.
+        unsafe { TlsGetValue(raw) }
+    }
+    #[cfg(unix)]
+    {
+        let Ok(raw) = libc::pthread_key_t::try_from(key) else {
+            return core::ptr::null_mut();
+        };
+        // SAFETY: `key` originates from `get_or_init_key`, i.e. a successful
+        // `pthread_key_create`, so `raw` names a live slot matching
+        // `libc::pthread_key_t`.
+        unsafe { libc::pthread_getspecific(raw) }
+    }
+    #[cfg(not(any(windows, unix)))]
+    {
+        let _ = key;
+        core::ptr::null_mut()
     }
 }
 
@@ -146,7 +191,7 @@ pub fn read_value(key: u32) -> *mut c_void {
 /// `clippy::not_unsafe_ptr_arg_deref` (a false positive here: the slot stores
 /// the pointer and never dereferences it).
 #[inline(always)]
-pub fn write_value(key: u32, value: *mut c_void) {
+pub fn write_value(key: OsTlsKey, value: *mut c_void) {
     write_value_ffi(key, value);
 }
 
@@ -155,29 +200,40 @@ pub fn write_value(key: u32, value: *mut c_void) {
 /// Non-public so the raw-pointer-taking platform call lives outside the
 /// public API surface the deref lint inspects.
 #[inline(always)]
-fn write_value_ffi(key: u32, value: *mut c_void) {
-    // SAFETY: `key` is a live slot from `get_or_init_key` (caller contract, see
-    // `write_value`); the setter stores the opaque `value` without
-    // dereferencing it.
-    unsafe {
-        #[cfg(windows)]
-        {
-            unsafe extern "system" {
-                fn TlsSetValue(dwTlsIndex: u32, lpTlsValue: *mut c_void) -> i32;
-            }
-            if TlsSetValue(key, value) == 0 {
+fn write_value_ffi(key: OsTlsKey, value: *mut c_void) {
+    #[cfg(windows)]
+    {
+        let Ok(raw) = u32::try_from(key) else {
+            crate::abort::abort_on_corruption("OS TLS slot key out of platform range");
+        };
+        unsafe extern "system" {
+            fn TlsSetValue(dwTlsIndex: u32, lpTlsValue: *mut c_void) -> i32;
+        }
+        // SAFETY: `key` is a live slot from `get_or_init_key` (caller contract);
+        // the setter stores the opaque `value` without dereferencing it.
+        unsafe {
+            if TlsSetValue(raw, value) == 0 {
                 crate::abort::abort_on_corruption("OS TLS slot write failed (TlsSetValue)");
             }
         }
-        #[cfg(not(windows))]
-        {
-            unsafe extern "C" {
-                fn pthread_setspecific(key: u32, value: *const c_void) -> i32;
-            }
-            if pthread_setspecific(key, value) != 0 {
+    }
+    #[cfg(unix)]
+    {
+        let Ok(raw) = libc::pthread_key_t::try_from(key) else {
+            crate::abort::abort_on_corruption("OS TLS slot key out of platform range");
+        };
+        // SAFETY: `key` is a live slot from `get_or_init_key` (caller contract);
+        // the setter stores the opaque `value` without dereferencing it.
+        unsafe {
+            if libc::pthread_setspecific(raw, value) != 0 {
                 crate::abort::abort_on_corruption("OS TLS slot write failed (pthread_setspecific)");
             }
         }
+    }
+    #[cfg(not(any(windows, unix)))]
+    {
+        let _ = (key, value);
+        crate::abort::abort_on_corruption("OS TLS unsupported on this target");
     }
 }
 
@@ -222,7 +278,7 @@ unsafe fn teb_expansion_slots() -> *mut *mut c_void {
 /// `index` must be a key returned by `TlsAlloc`.
 #[cfg(all(windows, target_arch = "x86_64", not(miri)))]
 #[inline(always)]
-pub unsafe fn read_teb_slot(index: u32) -> *mut c_void {
+pub unsafe fn read_teb_slot(index: OsTlsKey) -> *mut c_void {
     // SAFETY: `index` is a valid `TlsAlloc`-allocated key (caller contract); the
     // inline array (GS+0x1480) and the expansion pointer (GS+0x1780) are within
     // the well-known x86-64 TEB layout. The inline-asm reads only.
@@ -232,7 +288,7 @@ pub unsafe fn read_teb_slot(index: u32) -> *mut c_void {
             core::arch::asm!(
                 "mov {}, gs:[0x1480 + {} * 8]",
                 out(reg) val,
-                in(reg) index as usize,
+                in(reg) index,
                 options(nostack, preserves_flags, readonly)
             );
             val
@@ -241,7 +297,7 @@ pub unsafe fn read_teb_slot(index: u32) -> *mut c_void {
             if expansion_slots.is_null() {
                 core::ptr::null_mut()
             } else {
-                *expansion_slots.add(index as usize - 64)
+                *expansion_slots.add(index - 64)
             }
         }
     }
@@ -257,14 +313,14 @@ pub unsafe fn read_teb_slot(index: u32) -> *mut c_void {
 /// `index` must be a key returned by `TlsAlloc`.
 #[cfg(all(windows, target_arch = "x86_64", not(miri)))]
 #[inline(always)]
-pub unsafe fn write_teb_slot(index: u32, value: *mut c_void) {
+pub unsafe fn write_teb_slot(index: OsTlsKey, value: *mut c_void) {
     // SAFETY: as `read_teb_slot`; the store is a single aligned write to this
     // thread's own slot in the well-known x86-64 TEB layout.
     unsafe {
         if index < 64 {
             core::arch::asm!(
                 "mov gs:[0x1480 + {} * 8], {}",
-                in(reg) index as usize,
+                in(reg) index,
                 in(reg) value,
                 options(nostack, preserves_flags)
             );
@@ -273,8 +329,32 @@ pub unsafe fn write_teb_slot(index: u32, value: *mut c_void) {
             if expansion_slots.is_null() {
                 write_value(index, value);
             } else {
-                *expansion_slots.add(index as usize - 64) = value;
+                *expansion_slots.add(index - 64) = value;
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn os_tls_key_abi_width_and_roundtrip() {
+        #[cfg(unix)]
+        assert!(core::mem::size_of::<libc::pthread_key_t>() <= core::mem::size_of::<OsTlsKey>());
+
+        #[cfg(all(any(unix, windows), not(miri)))]
+        {
+            static TEST_KEY: AtomicOsTlsKey = AtomicOsTlsKey::new(NO_KEY);
+            let key = get_or_init_key(&TEST_KEY).expect("OS TLS key allocation must succeed");
+            assert_ne!(key, NO_KEY);
+            let mut sentinel = 0x5A5A_usize;
+            let ptr = (&raw mut sentinel).cast::<c_void>();
+            write_value(key, ptr);
+            assert_eq!(read_value(key), ptr);
+            write_value(key, core::ptr::null_mut());
+            assert!(read_value(key).is_null());
         }
     }
 }

@@ -17,6 +17,11 @@ name = "mnemosyne_core"
 [dependencies]
 themis = { workspace = true }
 
+# Platform-native `pthread_key_t` and pthread TLS FFI (avoids hand-declaring
+# key width across Linux `u32` vs Apple `c_ulong`).
+[target.'cfg(unix)'.dependencies]
+libc = { version = "0.2", default-features = false }
+
 [features]
 default = ["std"]
 std = []

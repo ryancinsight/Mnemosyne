@@ -11,6 +11,15 @@
   allocator (OOB write from safe code). There were no in-repo callers;
   `NightlyTls` also diverged between its owner-token cache and borrowed slot.
 
+### Fixed
+
+- **#307**: `mnemosyne-core::os_tls` now uses `libc::pthread_key_t` and the
+  `libc` pthread TLS FFI on Unix (with `OsTlsKey = usize` / `AtomicOsTlsKey =
+  AtomicUsize` and a compile-time width assertion), preventing the 4-byte stack
+  overrun on 64-bit `pthread_key_t` targets such as macOS/iOS. Added an
+  `x86_64-apple-darwin` CI compile check for `mnemosyne-memory-core`,
+  `mnemosyne-prof`, and `mnemosyne-local --no-default-features`.
+
 ## Mnemosyne 1.0.0-rc.1 cohort - Unreleased
 
 ### Changed

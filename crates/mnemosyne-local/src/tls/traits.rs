@@ -5,8 +5,8 @@
 //! `TlsProvider<B>` against types that implement `TlsSlotAccess<B>`.
 
 use crate::{LocalAllocatorSlot, ThreadAllocator};
-use core::sync::atomic::AtomicU32;
 use mnemosyne_arena::HasSegmentPool;
+use mnemosyne_core::os_tls::AtomicOsTlsKey;
 
 /// Trait providing access to the raw thread-local slot and exit registration hook.
 pub trait TlsSlotAccess<B: HasSegmentPool>: 'static {
@@ -20,7 +20,7 @@ pub trait TlsSlotAccess<B: HasSegmentPool>: 'static {
     fn arm_thread_exit(slot: &LocalAllocatorSlot<B>);
 
     /// Returns the static atomic holding the platform-native OS TLS key.
-    fn get_os_tls_key() -> &'static AtomicU32;
+    fn get_os_tls_key() -> &'static AtomicOsTlsKey;
 
     /// Executes the closure with a reference to the nightly `#[thread_local]` static.
     #[cfg(nightly_tls_active)]

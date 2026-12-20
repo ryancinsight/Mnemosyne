@@ -38,8 +38,8 @@ macro_rules! impl_local_allocator_selector {
                     #[thread_local]
                     static mut $quick: *mut core::ffi::c_void = core::ptr::null_mut();
 
-                    static $os_key: core::sync::atomic::AtomicU32 =
-                        core::sync::atomic::AtomicU32::new(u32::MAX);
+                    static $os_key: mnemosyne_core::os_tls::AtomicOsTlsKey =
+                        mnemosyne_core::os_tls::AtomicOsTlsKey::new(mnemosyne_core::os_tls::NO_KEY);
 
                     struct $slot_access;
                     impl $crate::tls::TlsSlotAccess<$backend> for $slot_access {
@@ -79,7 +79,7 @@ macro_rules! impl_local_allocator_selector {
                         }
 
                         #[inline(always)]
-                        fn get_os_tls_key() -> &'static core::sync::atomic::AtomicU32 {
+                        fn get_os_tls_key() -> &'static mnemosyne_core::os_tls::AtomicOsTlsKey {
                             &$os_key
                         }
 

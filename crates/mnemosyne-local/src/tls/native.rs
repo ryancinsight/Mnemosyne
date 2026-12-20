@@ -13,7 +13,7 @@ use super::traits::{TlsProvider, TlsSlotAccess};
 use crate::ThreadAllocator;
 use crate::tls_slot::LocalAllocatorSlot;
 use mnemosyne_arena::HasSegmentPool;
-use mnemosyne_core::os_tls::{get_or_init_key, read_value, write_value};
+use mnemosyne_core::os_tls::{OsTlsKey, get_or_init_key, read_value, write_value};
 
 /// The slot read/write pair a native provider uses.
 ///
@@ -28,7 +28,7 @@ pub trait TlsSlotOps: 'static {
     /// # Safety
     ///
     /// `key` must be a valid OS TLS slot index for this process.
-    unsafe fn read(key: u32) -> *mut core::ffi::c_void;
+    unsafe fn read(key: OsTlsKey) -> *mut core::ffi::c_void;
 
     /// Writes `ptr` into this thread's slot `key`.
     ///
@@ -36,7 +36,7 @@ pub trait TlsSlotOps: 'static {
     ///
     /// `key` must be a valid OS TLS slot index for this process; `ptr` is
     /// stored opaquely and never dereferenced.
-    unsafe fn write(key: u32, ptr: *mut core::ffi::c_void);
+    unsafe fn write(key: OsTlsKey, ptr: *mut core::ffi::c_void);
 }
 
 /// Slot ops backed by the OS API (`TlsGetValue`/`TlsSetValue`).
@@ -46,12 +46,12 @@ impl TlsSlotOps for OsValueOps {
     const IDENTIFIER: &'static str = "NativeOsTls";
 
     #[inline(always)]
-    unsafe fn read(key: u32) -> *mut core::ffi::c_void {
+    unsafe fn read(key: OsTlsKey) -> *mut core::ffi::c_void {
         read_value(key)
     }
 
     #[inline(always)]
-    unsafe fn write(key: u32, ptr: *mut core::ffi::c_void) {
+    unsafe fn write(key: OsTlsKey, ptr: *mut core::ffi::c_void) {
         write_value(key, ptr);
     }
 }
@@ -65,14 +65,14 @@ impl TlsSlotOps for TebSlotOps {
     const IDENTIFIER: &'static str = "AsmTls";
 
     #[inline(always)]
-    unsafe fn read(key: u32) -> *mut core::ffi::c_void {
+    unsafe fn read(key: OsTlsKey) -> *mut core::ffi::c_void {
         // SAFETY: forwarded — `key` is an OS TLS slot index per the caller's
         // contract.
         unsafe { mnemosyne_core::os_tls::read_teb_slot(key) }
     }
 
     #[inline(always)]
-    unsafe fn write(key: u32, ptr: *mut core::ffi::c_void) {
+    unsafe fn write(key: OsTlsKey, ptr: *mut core::ffi::c_void) {
         // SAFETY: forwarded — `key` is an OS TLS slot index per the caller's
         // contract; the write stores `ptr` opaquely.
         unsafe { mnemosyne_core::os_tls::write_teb_slot(key, ptr) };
@@ -100,7 +100,7 @@ pub type AsmTls<B, S> = NativeOsTls<B, S>;
 /// (`ARM_THREAD_EXIT`).
 #[inline(always)]
 fn init_slot<const ARM_THREAD_EXIT: bool, B: HasSegmentPool, S: TlsSlotAccess<B>, O: TlsSlotOps>(
-    key: u32,
+    key: OsTlsKey,
 ) -> *mut core::ffi::c_void {
     S::get_slot_standard(|slot| {
         let alloc_ptr = slot.allocator_ptr();
