@@ -36,6 +36,11 @@
   and added regression tests for `20_000 -> 10_000` (alignments `1` and `64`)
   and over-aligned small shrinks across `StandardPolicy`, `SecurePolicy`,
   `HardenedPolicy`, and `Heap`.
+- **#303**: Weighted Poisson heap samples by the Horvitz–Thompson estimator
+  `s / (1 - exp(-s / T))` using the interval `T` active at sample time (keeping
+  exact raw byte sizes in leak-detector mode and preserving `Sample` at
+  `2 * size_of::<usize>()`), and seeded each thread's sampler RNG via
+  `splitmix64` of an atomic counter and its TLS cell address.
 
 ## Mnemosyne 1.0.0-rc.1 cohort - Unreleased
 
