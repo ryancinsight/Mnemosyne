@@ -35,8 +35,10 @@ pub(crate) unsafe fn is_sole_active_page(
 }
 
 /// Commits an in-place block free onto a page that keeps its list membership:
-/// links `block` at the front of the page-local free list and decrements the
-/// live count without touching any page-list or segment-occupancy state.
+/// checks the backward-edge canary (when `encrypted`), poisons the block per
+/// `P`, rewrites the canary (when `encrypted`), links `block` at the front of
+/// the page-local free list, and decrements the live count without touching any
+/// page-list or segment-occupancy state.
 ///
 /// This is the hot "page stays active / is the current slicing segment" arm,
 /// shared by `thread_free` and the small-realloc old-block free. Because the
@@ -48,11 +50,11 @@ pub(crate) unsafe fn is_sole_active_page(
 /// # Safety
 ///
 /// `block` must be a live, non-null block previously allocated in `page` (its
-/// double-free/underflow guards must already have passed), `cookie` must be
-/// `page`'s encryption cookie (`0` when `!encrypted`), and `page_alloc_count`
-/// must be `page.alloc_count` (`>= 1`).
+/// `alloc_count == 0` and head-equality guards must already have passed),
+/// `cookie` must be `page`'s encryption cookie (`0` when `!encrypted`), and
+/// `page_alloc_count` must be `page.alloc_count` (`>= 1`).
 #[inline(always)]
-pub(crate) unsafe fn commit_in_place_free(
+pub(crate) unsafe fn commit_in_place_free<P: mnemosyne_core::policy::AllocPolicy>(
     block: *mut Block,
     page: *mut Page,
     cookie: usize,
@@ -61,8 +63,18 @@ pub(crate) unsafe fn commit_in_place_free(
     randomized: bool,
 ) {
     // SAFETY: `block` is a live, non-null block owned by `page` per the caller's
-    // contract; the free-list head mutation stays inside that page.
+    // contract; check the backward-edge canary before poisoning overwrites it,
+    // then rewrite the canary so subsequent double-frees still abort.
     unsafe {
+        if encrypted && Block::check_double_free(block, cookie) {
+            std::process::abort();
+        }
+        if P::ENABLE_POISONING {
+            crate::poison_freed_bytes::<P>(block.cast(), (*page).block_size.as_usize());
+        }
+        if encrypted {
+            Block::write_free_canary(block, cookie);
+        }
         let count_usize = usize::try_from(page_alloc_count).unwrap_or(usize::MAX);
         let (current_head, use_secondary) = Page::choose_free_head(page, count_usize, randomized);
         (*block).set_next_dynamic(current_head, encrypted, cookie);

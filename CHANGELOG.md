@@ -28,6 +28,22 @@
 
 ### Fixed
 
+- **#383**: Checked `HardenedPolicy` backward-edge double-free canaries before
+  poisoning (`0xDE`) and rewrote the canary after poisoning across
+  `classified.rs`, `free/internal.rs`, `realloc.rs`, `commit_in_place_free`, and
+  `RawHeap::free_owned`; gated `cookie_for_dynamic` strictly on segment
+  encryption; guarded `page_alloc_count == 0` and `secondary_free` head
+  equality on `RawHeap::free_owned` and `do_local_free_internal_raw`; checked
+  `list_state != 2` on `RawHeap::free_owned` and `thread_realloc` in-place
+  fast paths so full pages re-evaluate `DELAY_PAGE_WAKE` and wake properly;
+  and dispatched `RawHeap::free_owned` to
+  `do_local_free_internal_policy::<P, B>` instead of hardcoding
+  `StandardPolicy`.
+- **#384**: Fixed Windows x86-64 cross-policy `thread_realloc` dispatch when an
+  unencrypted segment is reallocated under `HardenedPolicy` (dispatching on the
+  segment's owning policy across `alloc_class`, `commit_in_place_free`, and
+  `do_local_free_internal_policy`), and replaced recursive full-orphan fallback
+  in `get_new_page_dynamic` with an iterative `while` loop.
 - **#380**: Avoided constructing `&T` over potentially uninitialized or poisoned
   storage in `Heap::free_uninit` and `Heap::realloc` by checking ownership via
   `mapping_donor(ptr.addr())` instead of `core::mem::size_of_val(&*ptr)`.

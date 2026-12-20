@@ -3,8 +3,8 @@ use crate::free_helpers::resolve_owner_slot;
 use crate::usable_size;
 use crate::validation::{init_bytes, poison_bytes};
 use crate::{
-    LocalAllocatorSelector, ThreadAllocator, initialize_allocated_bytes, poison_freed_bytes,
-    thread_alloc_layout, thread_free,
+    LocalAllocatorSelector, ThreadAllocator, initialize_allocated_bytes, thread_alloc_layout,
+    thread_free,
 };
 use core::alloc::Layout;
 use core::ptr::NonNull;
@@ -255,10 +255,12 @@ pub unsafe fn thread_realloc<
                 // randomization bits, so a standard-policy caller may still
                 // need to allocate/free under the owning hardened mode.
                 let encrypted = unsafe { Segment::free_list_encrypted(segment) };
-                let allocated = if encrypted {
+                let allocated = if encrypted == P::ENABLE_FREE_LIST_ENCRYPTION {
+                    unsafe { alloc.alloc_class::<P>(class) }
+                } else if encrypted {
                     unsafe { alloc.alloc_class::<mnemosyne_core::policy::HardenedPolicy>(class) }
                 } else {
-                    unsafe { alloc.alloc_class::<P>(class) }
+                    unsafe { alloc.alloc_class::<mnemosyne_core::policy::StandardPolicy>(class) }
                 };
                 new_ptr = allocated;
                 if !new_ptr.is_null() {
@@ -292,11 +294,6 @@ pub unsafe fn thread_realloc<
                         // owning the old block; reborrowing yields the sole
                         // live `&mut` for the free bookkeeping below.
                         let page_ref = &mut *page;
-                        if P::ENABLE_POISONING {
-                            // SAFETY: `ptr` is the old block, valid for the
-                            // page's `block_size` bytes being poisoned.
-                            poison_freed_bytes::<P>(ptr, page_ref.block_size.as_usize());
-                        }
                         let block = ptr as *mut Block;
                         let page_free = page_ref.free;
                         let page_alloc_count = page_ref.alloc_count;
@@ -315,28 +312,46 @@ pub unsafe fn thread_realloc<
                         {
                             std::process::abort();
                         }
-                        if page_free.is_some()
+                        if page_ref.list_state != 2
                             && (page_alloc_count != 1 || alloc.is_current_segment(segment))
                         {
                             // SAFETY: in-place free — `block` is the guarded
                             // old block, `cookie` is `page_ref`'s encryption
                             // cookie (`0` when `!encrypted`), and
-                            // `page_alloc_count` is its live count (`>= 1`),
-                            // so the shared commit stays inside this owned page.
-                            crate::free_helpers::commit_in_place_free(
-                                block,
-                                page_ref,
-                                cookie,
-                                encrypted,
-                                page_alloc_count,
-                                randomized,
-                            );
+                            // `page_alloc_count` is its live count (`>= 1`);
+                            // dispatch on the segment's owning policy so
+                            // cross-policy Windows calls match `alloc_class`.
+                            if encrypted == P::ENABLE_FREE_LIST_ENCRYPTION {
+                                crate::free_helpers::commit_in_place_free::<P>(
+                                    block,
+                                    page_ref,
+                                    cookie,
+                                    encrypted,
+                                    page_alloc_count,
+                                    randomized,
+                                );
+                            } else if encrypted {
+                                crate::free_helpers::commit_in_place_free::<
+                                    mnemosyne_core::policy::HardenedPolicy,
+                                >(
+                                    block, page_ref, cookie, true, page_alloc_count, randomized
+                                );
+                            } else {
+                                crate::free_helpers::commit_in_place_free::<
+                                    mnemosyne_core::policy::StandardPolicy,
+                                >(
+                                    block, page_ref, 0, false, page_alloc_count, randomized
+                                );
+                            }
                         } else {
                             // SAFETY: `block` belongs to `page_ref` in
                             // `segment` at `page_index`, and `alloc` owns
-                            // them — exactly `do_local_free_internal`'s
-                            // contract for the page-list transition path.
-                            let _became_empty = if encrypted {
+                            // them — dispatch on the segment's owning policy.
+                            let _became_empty = if encrypted == P::ENABLE_FREE_LIST_ENCRYPTION {
+                                crate::do_local_free_internal_policy::<P, B>(
+                                    alloc, block, page_ref, segment, page_index,
+                                )
+                            } else if encrypted {
                                 crate::do_local_free_internal_policy::<
                                     mnemosyne_core::policy::HardenedPolicy,
                                     B,
@@ -344,8 +359,11 @@ pub unsafe fn thread_realloc<
                                     alloc, block, page_ref, segment, page_index
                                 )
                             } else {
-                                crate::do_local_free_internal_policy::<P, B>(
-                                    alloc, block, page_ref, segment, page_index,
+                                crate::do_local_free_internal_policy::<
+                                    mnemosyne_core::policy::StandardPolicy,
+                                    B,
+                                >(
+                                    alloc, block, page_ref, segment, page_index
                                 )
                             };
                         }

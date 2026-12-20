@@ -84,13 +84,6 @@ pub(super) unsafe fn thread_free_classified<
         crate::bin_stats::record_dealloc(class);
     }
 
-    // SAFETY: `ptr` is the block being freed — `block_size` bytes this free owns
-    // exclusively until the block re-enters a free list — so the poison write
-    // stays inside the block.
-    if P::ENABLE_POISONING {
-        unsafe { poison_freed_bytes::<P>(ptr, (*page_ptr).block_size.as_usize()) };
-    }
-
     let block = ptr as *mut Block;
     // SAFETY: `segment` is the live mapping `locate_segment` recovered for `ptr`;
     // `owner` reads its ownership token, which is immutable while the segment
@@ -161,7 +154,7 @@ pub(super) unsafe fn thread_free_classified<
                 // live count (`>= 1`); the shared commit stays inside this
                 // owned page.
                 unsafe {
-                    commit_in_place_free(
+                    commit_in_place_free::<P>(
                         block,
                         page_ptr,
                         cookie,
@@ -244,6 +237,12 @@ pub(super) unsafe fn thread_free_classified<
         }
     }
 
+    if P::ENABLE_POISONING {
+        // SAFETY: `ptr` is the live block being handed to the cold/remote free
+        // path; poisoning `block_size` bytes stays inside the block before it
+        // is published to the per-CPU cache or atomic `thread_free` stack.
+        unsafe { poison_freed_bytes::<P>(ptr, (*page_ptr).block_size.as_usize()) };
+    }
     // SAFETY: `block`/`page_ptr`/`segment`/`page_index` are the validated pair
     // located for `ptr` above (`page_index > 0`); the `#[cold]` helper handles
     // the cross-thread / re-entrant push path.

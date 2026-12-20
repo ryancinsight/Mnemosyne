@@ -246,3 +246,52 @@ fn test_orphan_adoption_skips_policy_mismatched_segment() {
         crate::thread_free::<StandardPolicy, DefaultBackend>(ptr_s);
     }
 }
+
+#[test]
+fn test_get_new_page_dynamic_adopts_full_orphans_iteratively() {
+    use mnemosyne_core::constants::{ALLOC_PAGE_BYTES, MAX_SMALL_ALLOC_SIZE, PAGES_PER_SEGMENT};
+    use std::sync::mpsc;
+    use std::thread;
+    use std::vec::Vec;
+
+    struct SendPtr(*mut u8);
+    // SAFETY: test transfers exclusive ownership of each allocated block across threads.
+    unsafe impl Send for SendPtr {}
+
+    let _guard = TEST_LOCK.acquire();
+    unsafe { super::super::fixtures::drain_all_pools() };
+
+    let per_segment = (PAGES_PER_SEGMENT - 1) * (ALLOC_PAGE_BYTES / MAX_SMALL_ALLOC_SIZE);
+    let mut all_ptrs = Vec::with_capacity(2 * per_segment);
+    for _ in 0..2 {
+        let (tx, rx) = mpsc::channel();
+        thread::spawn(move || {
+            let mut alloc = ThreadAllocator::<DefaultBackend>::new();
+            let ptrs: Vec<SendPtr> = (0..per_segment)
+                .map(|_| {
+                    let p = unsafe { alloc.alloc::<StandardPolicy>(MAX_SMALL_ALLOC_SIZE) };
+                    assert!(!p.is_null(), "producer fill allocation failed");
+                    SendPtr(p)
+                })
+                .collect();
+            tx.send(ptrs).expect("send producer ptrs");
+        })
+        .join()
+        .expect("producer thread panicked");
+        all_ptrs.extend(rx.recv().expect("recv producer ptrs"));
+    }
+
+    let mut consumer = ThreadAllocator::<DefaultBackend>::new();
+    let ptr = unsafe { consumer.alloc::<StandardPolicy>(MAX_SMALL_ALLOC_SIZE) };
+    assert!(!ptr.is_null(), "consumer allocation failed");
+    let stats = consumer.stats();
+    assert_eq!(stats.orphan_segments_adopted, 2);
+    assert_eq!(stats.fresh_segments, 1);
+
+    unsafe {
+        crate::thread_free::<StandardPolicy, DefaultBackend>(ptr);
+        for SendPtr(p) in all_ptrs {
+            crate::thread_free::<StandardPolicy, DefaultBackend>(p);
+        }
+    }
+}

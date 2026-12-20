@@ -244,3 +244,55 @@ fn test_free_list_corruption_out_of_bounds_aborts_process() {
         panic!("Subprocess succeeded but was expected to abort!");
     }
 }
+
+#[test]
+fn hardened_in_place_free_preserves_canary_after_poison_and_clears_on_realloc() {
+    use mnemosyne_core::policy::{AllocPolicy, HardenedPolicy};
+    use mnemosyne_core::types::locate_segment;
+
+    let _guard = crate::local_alloc::TEST_LOCK.acquire();
+    unsafe {
+        // Two live blocks keep `page_alloc_count == 2` so freeing `b1` hits
+        // `commit_in_place_free::<HardenedPolicy>`.
+        let b1 = thread_alloc::<HardenedPolicy, MemoryBackendWrapper>(32, 8);
+        let b2 = thread_alloc::<HardenedPolicy, MemoryBackendWrapper>(32, 8);
+        assert!(!b1.is_null() && !b2.is_null());
+        core::ptr::write_bytes(b1, 0x55, 32);
+        thread_free::<HardenedPolicy, MemoryBackendWrapper>(b1);
+
+        let (segment, page_index) = locate_segment(b1);
+        let cookie = Segment::cookie_for_dynamic(segment, true, page_index);
+        assert!(
+            Block::check_double_free(b1.cast(), cookie),
+            "backward-edge canary must survive 0xDE poisoning on in-place free"
+        );
+        assert_eq!(
+            *b1.add(2 * core::mem::size_of::<Block>()),
+            HardenedPolicy::POISON_FREE_BYTE,
+            "bytes past link and canary must still be poisoned"
+        );
+
+        let mut reallocated = std::vec::Vec::new();
+        let mut reused = false;
+        for _ in 0..8 {
+            let p = thread_alloc::<HardenedPolicy, MemoryBackendWrapper>(32, 8);
+            assert!(!p.is_null());
+            if p == b1 {
+                assert!(
+                    !Block::check_double_free(p.cast(), cookie),
+                    "canary must be cleared when block is popped back out"
+                );
+                reused = true;
+            }
+            reallocated.push(p);
+            if reused {
+                break;
+            }
+        }
+        assert!(reused, "freed block should be reused within 8 pops");
+        for p in reallocated {
+            thread_free::<HardenedPolicy, MemoryBackendWrapper>(p);
+        }
+        thread_free::<HardenedPolicy, MemoryBackendWrapper>(b2);
+    }
+}
