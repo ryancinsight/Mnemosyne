@@ -30,7 +30,7 @@ pub unsafe extern "C" fn malloc(size: usize) -> *mut c_void {
     // SAFETY: MALLOC_ALIGN is a nonzero power of two; thread_alloc validates
     // the request and returns null on failure.
     unsafe {
-        thread_alloc::<StandardPolicy, MemoryBackendWrapper>(request, MALLOC_ALIGN) as *mut c_void
+        thread_alloc::<StandardPolicy, MemoryBackendWrapper>(request, MALLOC_ALIGN).cast::<c_void>()
     }
 }
 
@@ -56,7 +56,7 @@ pub unsafe extern "C" fn free(ptr: *mut c_void) {
     // SAFETY: `ptr` is either null (no-op) or a live allocation returned by
     // this shim — same contract as C `free`. thread_free validates the pointer
     // is from this allocator before touching any metadata.
-    unsafe { thread_free::<StandardPolicy, MemoryBackendWrapper>(ptr as *mut u8) };
+    unsafe { thread_free::<StandardPolicy, MemoryBackendWrapper>(ptr.cast::<u8>()) };
 }
 
 /// Allocates `nmemb * size` zero-initialized bytes.
@@ -87,7 +87,7 @@ pub unsafe extern "C" fn calloc(nmemb: usize, size: usize) -> *mut c_void {
         // SAFETY: ptr is valid for writes of `total` bytes (>= request).
         unsafe { core::ptr::write_bytes(ptr, 0, total) };
     }
-    ptr as *mut c_void
+    ptr.cast::<c_void>()
 }
 
 /// Resizes the allocation at `ptr` to `new_size` bytes.
@@ -122,7 +122,7 @@ pub unsafe extern "C" fn realloc(ptr: *mut c_void, new_size: usize) -> *mut c_vo
     }
 
     // SAFETY: ptr is a live allocation from this shim.
-    let current_usable = unsafe { usable_size(ptr as *mut u8) };
+    let current_usable = unsafe { usable_size(ptr.cast::<u8>()) };
     if new_size <= current_usable {
         // The existing block already satisfies the request.
         return ptr;
@@ -139,7 +139,11 @@ pub unsafe extern "C" fn realloc(ptr: *mut c_void, new_size: usize) -> *mut c_vo
         // SAFETY: both pointers are valid for `copy_len` bytes and do not
         // overlap (malloc returned a fresh block).
         unsafe {
-            core::ptr::copy_nonoverlapping(ptr as *const u8, new_ptr as *mut u8, copy_len);
+            core::ptr::copy_nonoverlapping(
+                ptr.cast_const().cast::<u8>(),
+                new_ptr.cast::<u8>(),
+                copy_len,
+            );
             free(ptr);
         }
     }
@@ -163,5 +167,5 @@ pub unsafe extern "C" fn realloc(ptr: *mut c_void, new_size: usize) -> *mut c_vo
 #[cfg_attr(not(any(test, fuzzing)), unsafe(no_mangle))]
 pub unsafe extern "C" fn malloc_usable_size(ptr: *mut c_void) -> usize {
     // SAFETY: usable_size tolerates null and classifies live shim pointers.
-    unsafe { usable_size(ptr as *mut u8) }
+    unsafe { usable_size(ptr.cast::<u8>()) }
 }

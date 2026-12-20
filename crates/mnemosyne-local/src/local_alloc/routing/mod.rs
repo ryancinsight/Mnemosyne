@@ -32,7 +32,7 @@ impl<B: HasSegmentPool> ThreadAllocator<B> {
 
             // 1. Check thread-local free list or lazy bump allocation.
             if let Some(block) = unsafe { try_allocate_page_local::<P>(page) } {
-                return block.as_ptr() as *mut u8;
+                return block.as_ptr().cast::<u8>();
             }
 
             // 2. Reclaim batched cross-thread frees only after the local list is empty.
@@ -41,7 +41,7 @@ impl<B: HasSegmentPool> ThreadAllocator<B> {
             if let Some(block) =
                 unsafe { try_reclaim_and_allocate::<P>(page, &mut self.cross_thread_reclaimed) }
             {
-                return block.as_ptr() as *mut u8;
+                return block.as_ptr().cast::<u8>();
             }
         }
 

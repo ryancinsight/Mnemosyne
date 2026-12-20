@@ -164,7 +164,7 @@ impl<'brand, 'heap, T: ?Sized, P: AllocPolicy, B: HasSegmentPool + LocalAllocato
             if core::mem::size_of_val(self.ptr.as_ref()) == 0 {
                 core::ptr::drop_in_place(self.ptr.as_ptr());
             } else {
-                let _free = BlockFreeGuard::new(self.heap, self.ptr.as_ptr() as *mut u8);
+                let _free = BlockFreeGuard::new(self.heap, self.ptr.as_ptr().cast::<u8>());
                 core::ptr::drop_in_place(self.ptr.as_ptr());
             }
         }

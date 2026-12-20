@@ -221,7 +221,7 @@ impl<'brand, P: AllocPolicy, B: HasSegmentPool + LocalAllocatorSelector<B>> Heap
             if core::mem::size_of_val(&*ptr) == 0 {
                 core::ptr::drop_in_place(ptr);
             } else {
-                let _free = BlockFreeGuard::new(self, ptr as *mut u8);
+                let _free = BlockFreeGuard::new(self, ptr.cast::<u8>());
                 core::ptr::drop_in_place(ptr);
             }
         }
@@ -247,7 +247,7 @@ impl<'brand, P: AllocPolicy, B: HasSegmentPool + LocalAllocatorSelector<B>> Heap
         // heap, satisfying `free_raw`'s contract.
         unsafe {
             if core::mem::size_of_val(&*ptr) != 0 {
-                self.free_raw(ptr as *mut u8);
+                self.free_raw(ptr.cast::<u8>());
             }
         }
     }
@@ -317,7 +317,7 @@ impl<'brand, P: AllocPolicy, B: HasSegmentPool + LocalAllocatorSelector<B>> Heap
     where
         for<'token> &'token mut Permit: WritePermit<'brand>,
     {
-        let ptr = block.ptr.as_ptr() as *mut u8;
+        let ptr = block.ptr.as_ptr().cast::<u8>();
         if new_size == 0 {
             self.free(permit, block);
             return Ok(None);
