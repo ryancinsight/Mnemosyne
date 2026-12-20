@@ -26,10 +26,13 @@ use core::ffi::c_void;
 
 mod aligned_api;
 mod core_api;
+mod errno;
 mod prof_api;
 
 pub use aligned_api::{aligned_alloc, posix_memalign};
-pub use core_api::{calloc, free, malloc, malloc_usable_size, realloc};
+pub use core_api::{
+    calloc, free, free_aligned_sized, free_sized, malloc, malloc_usable_size, realloc, reallocarray,
+};
 pub use prof_api::{
     mnemosyne_disable_leak_detector, mnemosyne_disable_profiling, mnemosyne_dump_leaks,
     mnemosyne_dump_profile, mnemosyne_enable_leak_detector, mnemosyne_enable_profiling,
@@ -57,3 +60,5 @@ const _: () = assert!(ENOMEM == 12);
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_interpose;
