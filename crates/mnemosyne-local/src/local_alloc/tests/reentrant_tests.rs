@@ -61,3 +61,36 @@ fn unguarded_cold_branch_uses_the_cached_allocator_pointer() {
         "unguarded cold branch must initialize the slot and run the closure"
     );
 }
+
+/// Regression guard for #328: `LocalAllocatorSlot`'s re-entrancy gate must
+/// never write past the slot itself (checked with sentinel bytes under Miri),
+/// and must reject nested access while the guarded borrow is live.
+#[test]
+fn slot_gate_stays_within_slot_bounds_and_rejects_reentry() {
+    #[repr(C)]
+    struct Probe {
+        slot: crate::LocalAllocatorSlot<MockBackend>,
+        tail: [u8; 16],
+    }
+
+    let probe = Probe {
+        slot: crate::LocalAllocatorSlot::new(),
+        tail: [0xAA; 16],
+    };
+    let ptr = probe.slot.allocator_ptr();
+    assert_eq!(
+        core::mem::offset_of!(Probe, tail),
+        core::mem::size_of::<crate::LocalAllocatorSlot<MockBackend>>()
+    );
+
+    // SAFETY: `ptr` comes directly from `probe.slot.allocator_ptr()` and
+    // `probe.slot` stays live and pinned in place on this thread throughout;
+    // the inner probe closure performs no allocator re-entry.
+    let nested = unsafe {
+        crate::LocalAllocatorSlot::<MockBackend>::with_allocator(ptr, |_outer| {
+            crate::LocalAllocatorSlot::<MockBackend>::with_allocator_unguarded(ptr, |_inner| 1)
+        })
+    };
+    assert_eq!(nested, Some(None));
+    assert_eq!(probe.tail, [0xAA; 16]);
+}

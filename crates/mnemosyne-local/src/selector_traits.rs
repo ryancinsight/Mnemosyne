@@ -86,11 +86,6 @@ pub trait LocalAllocatorSelector<B: HasSegmentPool>: HasSegmentPool {
     /// Returns the raw pointer to the thread-local allocator cache without triggering lazy initialization.
     fn get_allocator_ptr_raw() -> *mut core::ffi::c_void;
 
-    /// Registers a manually created allocator instance as the current thread's
-    /// active cache pointer for this backend mode so direct
-    /// `ThreadAllocator::new()` uses remain compatible with the public free path.
-    fn register_current_allocator_ptr(ptr: *mut core::ffi::c_void);
-
     /// Runs `f` against the TLS allocator selected by the compile-time
     /// free-list encryption mode.
     ///

@@ -16,11 +16,6 @@ impl<B: HasSegmentPool, S: TlsSlotAccess<B>> TlsProvider<B> for StandardTls<B, S
     const IDENTIFIER: &'static str = "StandardTls";
 
     #[inline(always)]
-    fn register_current_allocator_ptr(ptr: *mut core::ffi::c_void) {
-        S::get_cached_cell(|cell| cell.set(ptr));
-    }
-
-    #[inline(always)]
     fn with_allocator<R>(f: impl FnOnce(&mut ThreadAllocator<B>) -> R) -> Option<R> {
         S::slot_access_armed(f)
     }
@@ -66,23 +61,15 @@ impl<B: HasSegmentPool, S: TlsSlotAccess<B>> TlsProvider<B> for CachedCellTls<B,
     const IDENTIFIER: &'static str = "CachedCellTls";
 
     #[inline(always)]
-    fn register_current_allocator_ptr(ptr: *mut core::ffi::c_void) {
-        S::get_cached_cell(|cell| cell.set(ptr));
-    }
-
-    #[inline(always)]
     fn with_allocator<R>(f: impl FnOnce(&mut ThreadAllocator<B>) -> R) -> Option<R> {
         let ptr = S::get_cached_cell(|cell| cell.get());
         if !ptr.is_null() {
             // SAFETY: a non-null `ptr` in this thread's cache cell was written by
-            // this thread's own `slot.allocator_ptr()` in the init branch below.
+            // this thread's own `slot.allocator_ptr()` in the init branch below
+            // (== the allocator address, by the slot's offset-0 invariant).
             // The cell is a thread-local `Cell`, so the pointee is exclusive to
             // the current thread (no cross-thread aliasing); `is_allocating`
             // rejects nested same-thread access before a second `&mut` exists.
-            // The cached value is the slot address, which by the slot's
-            // offset-0 invariant is the same value as the allocator address the
-            // owner token uses — so this reinterpretation changes no token.
-            // SAFETY: `ptr` is this thread's own slot address cached below.
             unsafe { LocalAllocatorSlot::<B>::with_allocator(ptr, f) }
         } else {
             let alloc_ptr = init_cached_allocator_ptr::<true, B, S>();
@@ -97,23 +84,12 @@ impl<B: HasSegmentPool, S: TlsSlotAccess<B>> TlsProvider<B> for CachedCellTls<B,
     ) -> Option<R> {
         let ptr = S::get_cached_cell(|cell| cell.get());
         if !ptr.is_null() {
-            // The re-entry flag is read through a raw projection, before any
-            // reference exists — forming `&mut` first and then testing the flag
-            // commits the exact aliasing the flag exists to reject.
-            //
-            // This ordering is necessary but NOT sufficient, and the code is
-            // still unsound on the re-entrant path: a strongly-protected `&mut`
-            // excludes *all* access through other tags, so even this read
-            // conflicts with a live outer borrow. Miri reports it from
-            // `unguarded_fast_path_rejects_reentrant_borrow`. The flag cannot
-            // fix this while it lives inside the object it guards; relocating it
-            // out of `ThreadAllocator` is tracked as MN-440.
-            //
-            // SAFETY: `ptr` is this thread's own allocator pointer cached in its
-            // thread-local cell; the pointee is exclusive to the current thread,
-            // so projecting to one field and reading it is valid.
-            // SAFETY: `ptr` is this thread's own slot address cached below; the
-            // caller upholds `with_allocator_unguarded`'s no-re-entry contract.
+            // SAFETY: `ptr` is this thread's own `LocalAllocatorSlot` address
+            // cached below. `is_allocating` lives as a sibling field outside
+            // `ThreadAllocator` and is read via a raw place projection before
+            // forming any reference, so checking it never aliases a live
+            // protected `&mut ThreadAllocator` (MN-440). The caller upholds
+            // `with_allocator_unguarded`'s no-re-entry contract.
             unsafe { LocalAllocatorSlot::<B>::with_allocator_unguarded(ptr, f) }
         } else {
             let alloc_ptr = init_cached_allocator_ptr::<true, B, S>();
