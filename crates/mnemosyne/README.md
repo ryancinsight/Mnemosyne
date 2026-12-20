@@ -38,6 +38,10 @@ static ALLOCATOR: Mnemosyne = Mnemosyne;
   produced, for allocation-budget tests that must not see other threads.
 - Branded heap re-exports (`branded_scope`, `BrandedBox`, `BrandedVec`,
   `BrandedCell`) behind the `branded` feature.
+- Opt-in CUDA runtime state behind the default-OFF `cuda` feature (enables CUDA
+  backend segment pools, `decay_step` sweeps, per-thread TLS slots, and
+  `TieredHeap` CUDA sub-heaps; `mnemosyne-backend`'s zero-sized CUDA backend
+  types and `mnemosyne-heap`'s `TierSelection` remain unconditionally exported).
 
 The design follows mimalloc's free-list sharding and segment/page geometry and
 snmalloc's message-passing cross-thread frees. See the

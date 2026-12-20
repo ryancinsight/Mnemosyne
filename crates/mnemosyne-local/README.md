@@ -32,4 +32,11 @@ segment-register-relative load. Thread-exit segment reclamation, which a
 The feature requires a nightly compiler and is off by default; the stable build
 is unchanged.
 
+## `cuda`
+
+The optional `cuda` feature is off by default. Enabling it compiles the five
+CUDA `LocalAllocatorSelector` implementations (and their 10 per-thread TLS
+slots) together with `mnemosyne-arena/cuda` and `mnemosyne-decay/cuda` so the
+decay closed-set invariant stays intact.
+
 Licensed under MIT OR Apache-2.0.
