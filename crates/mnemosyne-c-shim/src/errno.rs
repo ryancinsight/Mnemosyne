@@ -1,7 +1,8 @@
-//! Target-scoped `errno` and ADR 0012 ownership guard helpers shared by the
-//! C ABI shim entry points.
+//! Target-scoped `errno`, OS page-size query, and ADR 0012 ownership guard
+//! helpers shared by the C ABI shim entry points.
 
 use core::ffi::c_void;
+use mnemosyne_core::constants::OS_PAGE_BYTES;
 use mnemosyne_core::types::segment::registry::mapping_donor;
 
 /// Sets the calling thread's C `errno` to `err` on targets that expose it.
@@ -58,6 +59,24 @@ pub(crate) fn set_errno(err: i32) {
         windows,
     )))]
     let _ = err;
+}
+
+/// Returns the runtime OS page size (falling back to [`OS_PAGE_BYTES`]).
+#[inline]
+pub(crate) fn os_page_size() -> usize {
+    #[cfg(unix)]
+    {
+        // SAFETY: `_SC_PAGESIZE` is a valid `sysconf` selector with no pointer args.
+        let page = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
+        usize::try_from(page)
+            .ok()
+            .filter(|&n| n > 0 && n.is_power_of_two())
+            .unwrap_or(OS_PAGE_BYTES)
+    }
+    #[cfg(not(unix))]
+    {
+        OS_PAGE_BYTES
+    }
 }
 
 /// Returns `true` when `ptr` is non-null and falls inside a live mapping
