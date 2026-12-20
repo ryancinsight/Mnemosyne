@@ -145,14 +145,7 @@ impl<'brand, 'heap, T, P: AllocPolicy, B: HasSegmentPool + LocalAllocatorSelecto
         let heap = boxed_slice.heap;
         let block = boxed_slice.into_raw();
         Self {
-            // SAFETY: `block.ptr` originates from a `BrandedBox<[T]>`'s
-            // `NonNull<[T]>` and is therefore non-null; reinterpreting the slice
-            // base address as the element pointer `*mut T` preserves
-            // non-nullness (and, for non-ZST `T`, the original allocation's
-            // alignment for `T`), so `new_unchecked` is sound. Ownership of the
-            // block transfers from the consumed box to the new vector with no
-            // copy.
-            ptr: unsafe { NonNull::new_unchecked(block.ptr.as_ptr() as *mut T) },
+            ptr: block.ptr.cast::<T>(),
             cap: if core::mem::size_of::<T>() == 0 {
                 usize::MAX
             } else {
@@ -276,7 +269,7 @@ impl<'brand, 'heap, T, P: AllocPolicy, B: HasSegmentPool + LocalAllocatorSelecto
             // drops nothing; `self.ptr`/`self.cap` reset to the dangling sentinel
             // right after, so the freed block is never reused.
             unsafe {
-                self.heap.free_raw(self.ptr.as_ptr() as *mut u8);
+                self.heap.free_raw(self.ptr.as_ptr().cast::<u8>());
             }
             self.ptr = NonNull::dangling();
             self.cap = 0;

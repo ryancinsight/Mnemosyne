@@ -171,8 +171,8 @@ impl<'brand, T: ?Sized> BrandedCell<'brand, T> {
         for<'permit> &'permit mut P: WritePermit<'brand>,
     {
         assert_ne!(
-            cell1.ptr.as_ptr() as *const (),
-            cell2.ptr.as_ptr() as *const (),
+            cell1.ptr.as_ptr().cast::<()>(),
+            cell2.ptr.as_ptr().cast::<()>(),
             "borrow_mut_2: cells must be distinct"
         );
         // SAFETY: the `assert_ne!` above proves `cell1` and `cell2` address
@@ -199,9 +199,9 @@ impl<'brand, T: ?Sized> BrandedCell<'brand, T> {
     where
         for<'permit> &'permit mut P: WritePermit<'brand>,
     {
-        let p1 = cell1.ptr.as_ptr() as *const ();
-        let p2 = cell2.ptr.as_ptr() as *const ();
-        let p3 = cell3.ptr.as_ptr() as *const ();
+        let p1 = cell1.ptr.as_ptr().cast::<()>();
+        let p2 = cell2.ptr.as_ptr().cast::<()>();
+        let p3 = cell3.ptr.as_ptr().cast::<()>();
         assert!(
             p1 != p2 && p2 != p3 && p1 != p3,
             "borrow_mut_3: cells must be distinct"

@@ -67,7 +67,7 @@ impl<P: AllocPolicy, B: HasSegmentPool + LocalAllocatorSelector<B>> RawHeap<P, B
         // `block_size != 0`) of the recovered `page`/`segment` at
         // `page_index`; `free_owned` consumes the matching block/page/segment
         // triple under the heap's exclusive access.
-        unsafe { self.free_owned(ptr as *mut Block, page, segment, page_index) };
+        unsafe { self.free_owned(ptr.cast::<Block>(), page, segment, page_index) };
     }
 
     /// # Safety
