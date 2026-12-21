@@ -28,17 +28,24 @@ impl ThreadState {
     #[inline(always)]
     fn debit(&self, size: usize) -> bool {
         if self.sampling_epoch.get() != SAMPLING_EPOCH.load(Ordering::Relaxed) {
-            // Acquire the new interval only when the current budget is stale.
-            self.sampling_epoch
-                .set(SAMPLING_EPOCH.load(Ordering::Acquire));
-            self.bytes_until_sample.set(0);
-        }
-        if self.bytes_until_sample.get() <= size {
+            self.refresh_epoch();
             return false;
         }
-        self.bytes_until_sample
-            .set(self.bytes_until_sample.get() - size);
+        let remaining = self.bytes_until_sample.get();
+        if remaining <= size {
+            return false;
+        }
+        self.bytes_until_sample.set(remaining - size);
         true
+    }
+
+    // Only the first debit after an interval change needs to acquire it.
+    #[cold]
+    #[inline(never)]
+    fn refresh_epoch(&self) {
+        self.sampling_epoch
+            .set(SAMPLING_EPOCH.load(Ordering::Acquire));
+        self.bytes_until_sample.set(0);
     }
 }
 

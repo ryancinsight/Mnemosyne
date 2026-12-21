@@ -39,6 +39,7 @@ jobs:
           BASE="${BASE:-$(git merge-base HEAD origin/main)}"
           git worktree add --detach "$RUNNER_TEMP/base" "$BASE"
           rustc -Vv
+          lscpu | grep -E "Model name|Vendor ID"
           for dir in "$RUNNER_TEMP/base" "$PWD"; do
             git -C "$dir" rev-parse HEAD
             dest="$dir/crates/mnemosyne-prof/examples"
