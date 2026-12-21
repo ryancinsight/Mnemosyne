@@ -140,3 +140,64 @@ fn large_non_multiple_allocation_receives_hugepage_hint() {
 
 /// The operating-system page, not the allocator's 64 KiB page.
 const PAGE_SIZE_FALLBACK: usize = mnemosyne_core::OS_PAGE_BYTES;
+
+#[cfg(not(miri))]
+#[test]
+fn linux_madv_free_initial_probe_records_purged_bytes_and_only_einval_disables() {
+    use core::sync::atomic::Ordering;
+
+    assert!(is_permanent_madv_free_rejection(EINVAL));
+    assert!(!is_permanent_madv_free_rejection(11)); // EAGAIN
+    assert!(!is_permanent_madv_free_rejection(12)); // ENOMEM
+
+    let _guard = HINT_COUNTER_LOCK
+        .lock()
+        .expect("hugepage hint counter lock was poisoned");
+    let size = PAGE_SIZE_FALLBACK;
+    // SAFETY: size is a non-zero multiple of the system page size.
+    let ptr = unsafe { DefaultBackend::allocate(size) };
+    assert!(!ptr.is_null());
+
+    MADV_FREE_SUPPORTED.store(2, Ordering::Relaxed);
+    let before = backend_memory_stats().purged_bytes;
+    // SAFETY: ptr covers [0, size) and holds no live data.
+    let ok = unsafe { DefaultBackend::decommit(ptr, size) };
+    assert!(ok, "decommit must succeed on Linux");
+    let cached = MADV_FREE_SUPPORTED.load(Ordering::Relaxed);
+    if cached == 1 {
+        assert_eq!(
+            backend_memory_stats().purged_bytes,
+            before + size,
+            "first successful MADV_FREE probe must record purged_bytes"
+        );
+    } else {
+        assert_eq!(cached, 0, "failed probe on EINVAL must cache 0");
+    }
+
+    // SAFETY: ptr is the exact base of the size-byte mapping.
+    assert!(unsafe { DefaultBackend::deallocate(ptr, size) });
+}
+
+#[test]
+fn linux_map_anon_and_mmap_offset_match_target_abi() {
+    #[cfg(any(
+        target_arch = "mips",
+        target_arch = "mips64",
+        target_arch = "mips32r6",
+        target_arch = "mips64r6"
+    ))]
+    assert_eq!(MAP_ANON, 0x800);
+    #[cfg(not(any(
+        target_arch = "mips",
+        target_arch = "mips64",
+        target_arch = "mips32r6",
+        target_arch = "mips64r6"
+    )))]
+    assert_eq!(MAP_ANON, 0x20);
+    #[cfg(any(
+        target_pointer_width = "64",
+        target_env = "musl",
+        all(target_arch = "x86_64", target_pointer_width = "32"),
+    ))]
+    assert_eq!(core::mem::size_of::<MmapOffset>(), 8);
+}

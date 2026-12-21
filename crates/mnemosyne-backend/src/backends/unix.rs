@@ -21,6 +21,22 @@ const MAP_PRIVATE: c_int = 2;
     target_os = "netbsd"
 ))]
 const MAP_ANON: c_int = 0x1000;
+#[cfg(any(target_os = "solaris", target_os = "illumos"))]
+const MAP_ANON: c_int = 0x100;
+#[cfg(all(
+    target_os = "linux",
+    any(
+        target_arch = "mips",
+        target_arch = "mips64",
+        target_arch = "mips32r6",
+        target_arch = "mips64r6"
+    )
+))]
+const MAP_ANON: c_int = 0x800;
+#[cfg(target_os = "aix")]
+const MAP_ANON: c_int = 0x10;
+#[cfg(target_os = "haiku")]
+const MAP_ANON: c_int = 0x08;
 #[cfg(not(any(
     target_os = "macos",
     target_os = "ios",
@@ -30,7 +46,20 @@ const MAP_ANON: c_int = 0x1000;
     target_os = "freebsd",
     target_os = "dragonfly",
     target_os = "openbsd",
-    target_os = "netbsd"
+    target_os = "netbsd",
+    target_os = "solaris",
+    target_os = "illumos",
+    all(
+        target_os = "linux",
+        any(
+            target_arch = "mips",
+            target_arch = "mips64",
+            target_arch = "mips32r6",
+            target_arch = "mips64r6"
+        )
+    ),
+    target_os = "aix",
+    target_os = "haiku",
 )))]
 const MAP_ANON: c_int = 0x20;
 
@@ -93,7 +122,13 @@ const MADV_HUGEPAGE: c_int = 14;
     target_os = "dragonfly",
     target_os = "openbsd",
     target_os = "netbsd",
+    target_os = "haiku",
     all(target_os = "linux", target_env = "musl"),
+    all(
+        target_os = "linux",
+        target_arch = "x86_64",
+        target_pointer_width = "32"
+    ),
 ))]
 type MmapOffset = i64;
 #[cfg(not(any(
@@ -107,12 +142,21 @@ type MmapOffset = i64;
     target_os = "dragonfly",
     target_os = "openbsd",
     target_os = "netbsd",
+    target_os = "haiku",
     all(target_os = "linux", target_env = "musl"),
+    all(
+        target_os = "linux",
+        target_arch = "x86_64",
+        target_pointer_width = "32"
+    ),
 )))]
 type MmapOffset = isize;
 
 #[cfg(target_pointer_width = "64")]
 const _: () = assert!(core::mem::size_of::<MmapOffset>() == 8);
+
+#[cfg(all(target_os = "linux", not(miri)))]
+const EINVAL: c_int = 22;
 
 unsafe extern "C" {
     fn mmap(
@@ -132,7 +176,52 @@ unsafe extern "C" {
     ))]
     fn madvise(addr: *mut c_void, length: usize, advice: c_int) -> c_int;
 
+    #[cfg(all(target_os = "linux", not(miri)))]
+    fn __errno_location() -> *mut c_int;
+
     fn mprotect(addr: *mut c_void, length: usize, prot: c_int) -> c_int;
+}
+
+#[cfg(all(target_os = "linux", not(miri)))]
+#[inline]
+fn is_permanent_madv_free_rejection(err: c_int) -> bool {
+    err == EINVAL
+}
+
+/// Attempts a Linux `MADV_FREE` purge, lazily caching kernel support.
+///
+/// Records `size` via `record_purge_only` on every successful `MADV_FREE` call
+/// (including the initial probe). Only caches `MADV_FREE_SUPPORTED = 0` on
+/// `EINVAL`, so transient errors such as `EAGAIN`/`ENOMEM` fall back to
+/// `MADV_DONTNEED` for this call without permanently disabling `MADV_FREE`.
+///
+/// # Safety
+///
+/// Same contract as `page_reset`: `ptr` is page-aligned inside an active
+/// mapping and `size` is a non-zero multiple of the system page size.
+#[cfg(all(target_os = "linux", not(miri)))]
+unsafe fn try_linux_madv_free(ptr: *mut u8, size: usize) -> bool {
+    use core::sync::atomic::Ordering;
+    let cached = MADV_FREE_SUPPORTED.load(Ordering::Relaxed);
+    if cached == 0 {
+        return false;
+    }
+    // SAFETY: caller guarantees `ptr`/`size` describe a page-aligned range
+    // inside an active mapping; `madvise` never invalidates it.
+    let res = unsafe { madvise(ptr.cast::<c_void>(), size, MADV_FREE) };
+    if res == 0 {
+        if cached == 2 {
+            MADV_FREE_SUPPORTED.store(1, Ordering::Relaxed);
+        }
+        crate::recorders::record_purge_only(size);
+        return true;
+    }
+    // SAFETY: `__errno_location` returns the calling thread's errno slot.
+    let err = unsafe { *__errno_location() };
+    if is_permanent_madv_free_rejection(err) {
+        MADV_FREE_SUPPORTED.store(0, Ordering::Relaxed);
+    }
+    false
 }
 
 /// Issues a Linux `MADV_HUGEPAGE` hint for a freshly mapped segment-sized
@@ -289,39 +378,18 @@ impl mnemosyne_core::MemoryBackend for DefaultBackend {
             // does not need to split a 2MB huge page.  Full-segment resets
             // (size >= SEGMENT_SIZE, SEGMENT_ALIGN-aligned base) are always
             // THP-safe and use MADV_DONTNEED for guaranteed zeroing.
-            let is_full_segment =
-                size >= SEGMENT_SIZE && (ptr as usize).is_multiple_of(SEGMENT_SIZE);
-            let advice = if is_full_segment {
-                MADV_DONTNEED
-            } else {
-                // Sub-THP range: use MADV_FREE if available to avoid THP
-                // splitting.  Fall back to MADV_DONTNEED if the kernel is
-                // too old (MADV_FREE_SUPPORTED == 0 after a failed probe).
-                use core::sync::atomic::Ordering;
-                let supported = MADV_FREE_SUPPORTED.load(Ordering::Relaxed);
-                if supported != 0 {
-                    MADV_FREE
-                } else {
-                    MADV_DONTNEED
-                }
-            };
+            let is_full_segment = size >= SEGMENT_SIZE && ptr.addr().is_multiple_of(SEGMENT_SIZE);
+            // Sub-THP range: lazy purge avoids THP splitting when supported.
+            // SAFETY: caller guarantees `ptr` is page-aligned inside an
+            // active mapping and `size` is a non-zero multiple of the
+            // system page size.
+            if !is_full_segment && unsafe { try_linux_madv_free(ptr, size) } {
+                return true;
+            }
             // SAFETY: caller guarantees `ptr` is page-aligned inside an
             // active mapping and `size` is a non-zero multiple of the
             // system page size; madvise never invalidates the mapping.
-            let res = unsafe { madvise(ptr as *mut c_void, size, advice) };
-            if res == 0 && advice == MADV_FREE {
-                // Lazy purge: not a strict reset (may retain contents).
-                crate::recorders::record_purge_only(size);
-            }
-            if res != 0 && advice == MADV_FREE {
-                // MADV_FREE failed (unsupported kernel or transient error);
-                // mark as unavailable and fall back to MADV_DONTNEED.
-                use core::sync::atomic::Ordering;
-                MADV_FREE_SUPPORTED.store(0, Ordering::Relaxed);
-                let res2 = unsafe { madvise(ptr as *mut c_void, size, MADV_DONTNEED) };
-                return res2 == 0;
-            }
-            res == 0
+            unsafe { madvise(ptr.cast::<c_void>(), size, MADV_DONTNEED) == 0 }
         }
         #[cfg(all(any(target_os = "macos", target_os = "freebsd"), not(miri)))]
         {
@@ -379,45 +447,14 @@ impl mnemosyne_core::MemoryBackend for DefaultBackend {
         // so it takes the same "unsupported target" `false` fallback.
         #[cfg(all(target_os = "linux", not(miri)))]
         {
-            // Prefer MADV_FREE (kernel >= 4.5): pages are reclaimed lazily
-            // under pressure without an IPI broadcast, which is critical for
-            // scientific workloads that release large segments frequently.
-            // MADV_DONTNEED triggers an IPI to all CPUs to flush TLBs; MADV_FREE
-            // defers that cost to the kernel's reclaim path or avoids it entirely
-            // when the process re-touches the range before reclaim.
-            //
-            // Probe the kernel once; subsequent calls skip the EINVAL check.
+            // Prefer MADV_FREE (kernel >= 4.5) to avoid IPI broadcast storms;
+            // fall back to MADV_DONTNEED when unavailable or rejected.
             // SAFETY: see `page_reset`; madvise never invalidates the mapping.
-            use core::sync::atomic::Ordering;
-            let cached = MADV_FREE_SUPPORTED.load(Ordering::Relaxed);
-            let use_free = if cached == 2 {
-                // First call: probe whether MADV_FREE is available.
-                let r = unsafe { madvise(ptr as *mut c_void, size, MADV_FREE) };
-                if r == 0 {
-                    MADV_FREE_SUPPORTED.store(1, Ordering::Relaxed);
-                    return true;
-                }
-                // EINVAL means MADV_FREE is not supported on this kernel.
-                MADV_FREE_SUPPORTED.store(0, Ordering::Relaxed);
-                false
-            } else {
-                cached == 1
-            };
-            let advice = if use_free { MADV_FREE } else { MADV_DONTNEED };
-            // SAFETY: as for the probe above -- `ptr`/`size` satisfy this
-            // function's documented contract, and `advice` is whichever of
-            // MADV_FREE / MADV_DONTNEED the probe found this kernel accepts.
-            // madvise discards page contents; it never invalidates the
-            // mapping, which the caller still owns until `munmap`.
-            let res = unsafe { madvise(ptr as *mut c_void, size, advice) };
-            if res == 0 && use_free {
-                // Track the lazy-purge subset: decommit_calls/bytes are
-                // recorded centrally by reset::do_decommit after this
-                // returns true; only the MADV_FREE portion needs a separate
-                // counter here.
-                crate::recorders::record_purge_only(size);
+            if unsafe { try_linux_madv_free(ptr, size) } {
+                return true;
             }
-            res == 0
+            // SAFETY: see `page_reset`.
+            unsafe { madvise(ptr.cast::<c_void>(), size, MADV_DONTNEED) == 0 }
         }
         #[cfg(all(any(target_os = "macos", target_os = "freebsd"), not(miri)))]
         {

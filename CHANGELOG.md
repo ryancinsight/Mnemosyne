@@ -28,6 +28,14 @@
 
 ### Fixed
 
+- **#392**: Added `ErrnoGuard` in `mnemosyne-c-shim` (factored `errno_ptr()` /
+  `get_errno()`) so `posix_memalign` and `free` (including `free_sized` and
+  `free_aligned_sized`) preserve `errno` across cold syscall paths.
+- **#391**: Fixed `mnemosyne-backend` Unix `MAP_ANON` constants for
+  Solaris/illumos (`0x100`), Linux MIPS (`0x800`), AIX (`0x10`), and Haiku
+  (`0x08`) and `MmapOffset = i64` on Haiku and Linux x32; unified Linux
+  `MADV_FREE` probing in `try_linux_madv_free` so the initial probe records
+  `purged_bytes` and only `EINVAL` disables `MADV_FREE_SUPPORTED`.
 - **#386**: Stored exact exclusive mapping `ends` in a SoA `#[repr(C)]` registry
   `Leaf` (`LEAF_BYTES` = 128 KiB on 64-bit, 16 KiB on 32-bit; `ends` `Relaxed`
   before `donors` `Release` on register, inverse on unregister) and added

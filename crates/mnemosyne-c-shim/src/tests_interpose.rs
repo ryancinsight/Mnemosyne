@@ -1,17 +1,13 @@
 extern crate std;
 
 use super::*;
+#[cfg(target_os = "linux")]
+use crate::errno::get_errno;
 use crate::errno::os_page_size;
 use crate::tests::SHIM_LOCK;
 use core::alloc::Layout;
 
 const OVER_CEILING_ALIGN: usize = 4 * 1024 * 1024;
-
-#[cfg(target_os = "linux")]
-fn get_errno() -> i32 {
-    // SAFETY: `__errno_location` returns the calling thread's errno slot.
-    unsafe { *libc::__errno_location() }
-}
 
 #[cfg(target_os = "linux")]
 fn clear_errno() {
@@ -150,4 +146,51 @@ fn foreign_pointer_is_ignored_by_free_usable_size_and_rejected_by_realloc() {
     );
     // SAFETY: release via the allocator that created it.
     unsafe { std::alloc::dealloc(foreign, layout) };
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn posix_memalign_and_free_preserve_errno() {
+    let _guard = SHIM_LOCK.lock().expect("shim test lock poisoned");
+    let sentinel = libc::ENOENT;
+
+    crate::errno::set_errno(sentinel);
+    let mut small: *mut c_void = core::ptr::null_mut();
+    // SAFETY: `small` is writable and alignment 64 is a valid power of two.
+    assert_eq!(unsafe { posix_memalign(&mut small, 64, 64) }, 0);
+    assert!(!small.is_null());
+    assert_eq!(
+        get_errno(),
+        sentinel,
+        "posix_memalign success changed errno"
+    );
+
+    crate::errno::set_errno(sentinel);
+    // SAFETY: `small` is live from `posix_memalign` above and freed once.
+    unsafe { free(small) };
+    assert_eq!(get_errno(), sentinel, "free(small) changed errno");
+
+    crate::errno::set_errno(sentinel);
+    let mut fail_out: *mut c_void = core::ptr::null_mut();
+    // SAFETY: `fail_out` is writable; impossible size must return `ENOMEM` without touching errno.
+    assert_eq!(
+        unsafe { posix_memalign(&mut fail_out, 64, core::hint::black_box(usize::MAX)) },
+        ENOMEM
+    );
+    assert_eq!(get_errno(), sentinel, "posix_memalign ENOMEM changed errno");
+
+    #[cfg(not(miri))]
+    {
+        crate::errno::set_errno(sentinel);
+        let mut huge: *mut c_void = core::ptr::null_mut();
+        // SAFETY: `huge` is writable; 4 MiB triggers a cold huge mapping syscall path.
+        assert_eq!(unsafe { posix_memalign(&mut huge, 64, 4 * 1024 * 1024) }, 0);
+        assert!(!huge.is_null());
+        assert_eq!(get_errno(), sentinel, "posix_memalign(4 MiB) changed errno");
+
+        crate::errno::set_errno(sentinel);
+        // SAFETY: `huge` is live from `posix_memalign` above and freed once.
+        unsafe { free(huge) };
+        assert_eq!(get_errno(), sentinel, "free(4 MiB) changed errno");
+    }
 }

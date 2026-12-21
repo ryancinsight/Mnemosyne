@@ -61,6 +61,7 @@ pub unsafe extern "C" fn free(ptr: *mut c_void) {
     if !is_owned_ptr(ptr) {
         return;
     }
+    let _errno = crate::errno::ErrnoGuard::save();
     // SAFETY: `is_owned_ptr` confirmed `ptr` falls inside a live registered
     // Mnemosyne mapping; the caller guarantees it has not yet been freed.
     unsafe { thread_free::<StandardPolicy, MemoryBackendWrapper>(ptr.cast::<u8>()) };
