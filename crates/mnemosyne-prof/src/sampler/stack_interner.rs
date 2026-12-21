@@ -3,6 +3,7 @@ use std::sync::{Arc, Mutex};
 
 use super::frame_ptr::FramePtr;
 use super::hasher::FastBuildHasher;
+use crate::control::Generation;
 
 /// Interned identity of a captured stack trace.
 ///
@@ -104,25 +105,31 @@ pub(super) fn resolve_stack(id: StackId) -> Option<Arc<[FramePtr]>> {
 
 /// Interns `frames`, returning its stable [`StackId`]. Allocates only on a
 /// first-seen call site; repeat sites are a hash lookup with no allocation.
-pub(super) fn intern_stack(frames: &[FramePtr]) -> StackId {
+pub(super) fn intern_stack(generation: Generation, frames: &[FramePtr]) -> Option<StackId> {
     let shard = stack_interner_shard(frames);
     {
         let mut guard = get_stack_interner(shard);
+        if !generation.is_current() {
+            return None;
+        }
         let interner = guard
             .as_mut()
             .expect("stack interner shard must be initialized");
         if let Some(&id) = interner.forward.get(frames) {
-            return interner.retain(id);
+            return Some(interner.retain(id));
         }
     }
 
     let arc: Arc<[FramePtr]> = Arc::from(frames);
     let mut guard = get_stack_interner(shard);
+    if !generation.is_current() {
+        return None;
+    }
     let interner = guard
         .as_mut()
         .expect("stack interner shard must be initialized");
     if let Some(&id) = interner.forward.get(arc.as_ref()) {
-        return interner.retain(id);
+        return Some(interner.retain(id));
     }
     let id = if let Some(local_id) = interner.free_ids.pop() {
         let id = StackId::new(shard, local_id);
@@ -146,14 +153,17 @@ pub(super) fn intern_stack(frames: &[FramePtr]) -> StackId {
         id
     };
     interner.forward.insert(arc, id);
-    id
+    Some(id)
 }
 
-pub(super) fn release_stack(id: StackId) {
+pub(super) fn release_stack(generation: Generation, id: StackId) {
     let mut guard = STACK_INTERNER[id.shard()]
         .mutex
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if !generation.is_current() {
+        return;
+    }
     let retired = guard.as_mut().and_then(|interner| interner.release(id));
     drop(guard);
     // The entry and map key can hold the final two strong references. Their
@@ -168,7 +178,9 @@ pub(super) fn reset_stack_interner_state() {
             .mutex
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        *lock = None;
+        let retired = lock.take();
+        drop(lock);
+        drop(retired);
     }
 }
 
@@ -219,6 +231,14 @@ impl StackInternerShard {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn intern_stack(frames: &[FramePtr]) -> StackId {
+        super::intern_stack(Generation::current().unwrap(), frames).unwrap()
+    }
+
+    fn release_stack(id: StackId) {
+        super::release_stack(Generation::current().unwrap(), id);
+    }
 
     fn frames_for_shards<const N: usize>() -> [(usize, [FramePtr; 2]); N] {
         let mut frames = [(usize::MAX, [FramePtr::NULL; 2]); N];

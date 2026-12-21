@@ -1,6 +1,6 @@
 use core::sync::atomic::Ordering;
 
-use crate::control::SAMPLE_INTERVAL;
+use crate::control::{Generation, SAMPLE_INTERVAL};
 use crate::tls::{debit_sampling_budget, set_sampling_budget};
 use mnemosyne_core::SampleWeight;
 
@@ -14,7 +14,16 @@ pub(crate) fn reset_sampler_state() {
     reset_stack_interner_state();
 }
 
-pub(crate) fn sample_alloc_inner(ptr: *mut u8, size: usize, leak_active: bool) {
+pub(crate) fn sample_alloc_inner(
+    generation: Generation,
+    ptr: *mut u8,
+    size: usize,
+    leak_active: bool,
+) {
+    // A user callback can itself reset and re-enable the profiler.
+    if !generation.is_current() {
+        return;
+    }
     let weight = if leak_active {
         size
     } else {
@@ -24,15 +33,18 @@ pub(crate) fn sample_alloc_inner(ptr: *mut u8, size: usize, leak_active: bool) {
         poisson_sample_weight(size, mean)
     };
 
-    let stack = capture_stack();
+    let Some(stack) = capture_stack(generation) else {
+        return;
+    };
     if let Some(replaced) = insert_sample(
-        ptr as usize,
+        generation,
+        ptr.addr(),
         Sample {
             size: SampleWeight::new(weight),
             stack,
         },
     ) {
-        release_stack(replaced.stack);
+        release_stack(generation, replaced.stack);
     }
 }
 
@@ -82,10 +94,10 @@ fn should_sample(size: usize, draw_interval: impl FnOnce(usize) -> usize) -> Opt
     Some(mean)
 }
 
-pub(crate) fn sample_free_inner(ptr: *mut u8) {
-    let removed = remove_sample(ptr as usize);
+pub(crate) fn sample_free_inner(generation: Generation, ptr: *mut u8) {
+    let removed = remove_sample(generation, ptr.addr());
     if let Some(sample) = removed {
-        release_stack(sample.stack);
+        release_stack(generation, sample.stack);
     }
 }
 

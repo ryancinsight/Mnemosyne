@@ -4,8 +4,8 @@
 use core::sync::atomic::Ordering;
 
 use crate::control::{
-    ALLOC_HOOK, FREE_HOOK, FREE_HOOK_BIT, FREE_WORK_STATE, LEAK_DETECTOR_ACTIVE, PROFILING_ACTIVE,
-    PROFILING_OR_HOOKS_ACTIVE,
+    ALLOC_HOOK, FREE_HOOK, FREE_HOOK_BIT, FREE_WORK_STATE, Generation, LEAK_DETECTOR_ACTIVE,
+    PROFILING_ACTIVE, PROFILING_OR_HOOKS_ACTIVE,
 };
 use crate::sampler;
 use crate::tls::{HookGuard, should_skip_alloc_fast_path};
@@ -36,6 +36,9 @@ fn on_alloc_cold(ptr: *mut u8, size: usize) {
     if ptr.is_null() {
         return;
     }
+    let Some(generation) = Generation::current() else {
+        return;
+    };
 
     let hook_ptr = ALLOC_HOOK.load(Ordering::Relaxed);
     let active = PROFILING_ACTIVE.load(Ordering::Relaxed);
@@ -62,7 +65,7 @@ fn on_alloc_cold(ptr: *mut u8, size: usize) {
     }
 
     if active || leak_active {
-        sampler::sample_alloc_inner(ptr, size, leak_active);
+        sampler::sample_alloc_inner(generation, ptr, size, leak_active);
     }
 }
 
@@ -105,6 +108,9 @@ fn on_free_cold(ptr: *mut u8, size: usize) {
     if ptr.is_null() {
         return;
     }
+    let Some(generation) = Generation::current() else {
+        return;
+    };
 
     // Pairs with `FREE_WORK_STATE.0.fetch_or(FREE_HOOK_BIT, Release)` in
     // `register_free_hook` so observing `FREE_HOOK_BIT` implies observing the
@@ -142,6 +148,6 @@ fn on_free_cold(ptr: *mut u8, size: usize) {
     }
 
     if samples_resident {
-        sampler::sample_free_inner(ptr);
+        sampler::sample_free_inner(generation, ptr);
     }
 }

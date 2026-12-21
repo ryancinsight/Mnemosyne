@@ -1,13 +1,14 @@
 use super::StackId;
 use super::frame_ptr::FramePtr;
 use super::stack_interner::intern_stack;
+use crate::control::Generation;
 
 /// Maximum captured stack depth (instruction pointers per sample).
 pub(super) const MAX_STACK_FRAMES: usize = 32;
 
-pub(super) fn capture_stack() -> StackId {
+pub(super) fn capture_stack(generation: Generation) -> Option<StackId> {
     let (frames, len) = capture_stack_frames();
-    intern_stack(&frames[..len])
+    intern_stack(generation, &frames[..len])
 }
 
 fn capture_stack_frames() -> ([FramePtr; MAX_STACK_FRAMES], usize) {
