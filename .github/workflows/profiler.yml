@@ -50,7 +50,8 @@ jobs:
             cp scripts/profiler_pairs.rs "$bin/profiler_direct.rs"
             (cd "$dir" && cargo build --locked --release -p mnemosyne-prof --bin profiler_direct)
             cp scripts/profiler_pairs.rs "$dest/"
-            (cd "$dir" && cargo build --locked --release -p mnemosyne-prof --features std_tls --example profiler_pairs)
+            cp scripts/profiler_pairs.allocator.rs "$dest/allocator_pairs.rs"
+            (cd "$dir" && cargo build --locked --release -p mnemosyne-prof --features std_tls --example profiler_pairs --example allocator_pairs)
           done
           echo "Direct dependency (no std_tls)"
           python3 scripts/profiler_pairs.py "$RUNNER_TEMP/base/target/release/profiler_direct" \
@@ -58,6 +59,9 @@ jobs:
           echo "Facade feature set (std_tls)"
           python3 scripts/profiler_pairs.py "$RUNNER_TEMP/base/target/release/examples/profiler_pairs" \
             "$PWD/target/release/examples/profiler_pairs"
+          echo "Mnemosyne GlobalAlloc (64-byte blocks)"
+          python3 scripts/profiler_pairs.py "$RUNNER_TEMP/base/target/release/examples/allocator_pairs" \
+            "$PWD/target/release/examples/allocator_pairs" --allocator
       - name: Run profiler tests with portable TLS
         if: always()
         run: cargo nextest run --locked -p mnemosyne-prof --features std_tls

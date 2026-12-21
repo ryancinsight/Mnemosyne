@@ -4,7 +4,9 @@ import statistics
 import subprocess
 import sys
 
-base, candidate = sys.argv[1:]
+base, candidate, *options = sys.argv[1:]
+cases = ({"allocator_disabled", "allocator_budget"} if options == ["--allocator"]
+         else {"disabled", "budget", "callback", "capture"})
 os.sched_setaffinity(0, {min(os.sched_getaffinity(0))})
 
 
@@ -14,7 +16,7 @@ def run(binary):
     for row in rows:
         name, ns, count = row.split()
         values[name] = int(ns) / int(count)
-    assert set(values) == {"disabled", "budget", "callback", "capture"}
+    assert set(values) == cases
     print(binary, values, flush=True)
     return values
 
