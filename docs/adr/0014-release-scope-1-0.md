@@ -1,7 +1,7 @@
 # ADR 0014: Mnemosyne release scope for 1.0
 
 - Status: Accepted
-- Date: 2026-11-10
+- Date: 2026-11-10 (version ladder revised 2026-12-21)
 - Class: `[arch]` `[minor]`
 
 ## Context
@@ -23,6 +23,15 @@ Adopt a three-milestone ladder to 1.0 recorded in `backlog/milestones.md`:
   verified contracts.
 - **M-1.0** (1.0.0): stable allocator surface (authority-gated) with
   documented contracts and release gates satisfied.
+
+### Revision 2026-12-21
+
+The milestone versions above were overtaken: 0.11.0 and 0.12.0 shipped without
+closing the milestones, and `main` was relabelled `1.0.0-rc.1` unpublished.
+[docs/roadmap-1.0.md](../roadmap-1.0.md) now carries the ladder: the 0.13.x
+line ships `main`'s fixes and closes M-core-allocation and M-policies-backends,
+0.14.0 makes the breaking API cleanup the audit found, 0.14.x qualifies, and
+beta, RC and 1.0.0 publish on explicit approval.
 
 ## Alternatives
 

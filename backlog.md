@@ -12,6 +12,10 @@
 
 ### Repository sprint backlog
 
+> **Superseded 2026-12-21:** the current version ladder is [docs/roadmap-1.0.md](docs/roadmap-1.0.md).
+> The sprint and per-crate tables below planned from Memory 0.10.2 and are kept
+> only until 0.13.8 retires them.
+
 Sprint versions are `mnemosyne-memory` targets. Components have their own version
 sequences below. A patch sprint can qualify an existing artifact or ship a
 compatible correction. Reserve a new patch only for a releasable change, including

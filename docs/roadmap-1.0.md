@@ -1,0 +1,165 @@
+# Mnemosyne 1.0.0 readiness audit and patch roadmap
+
+- Date: 2026-12-21
+- Basis: `main` at [`34b4442`](https://github.com/ryancinsight/mnemosyne/commit/34b4442) (#395)
+- Supersedes the sprint table in [`backlog.md`](../backlog.md#mnemosyne-stable-qualification),
+  which planned from Memory 0.10.2 and no longer matches the published or
+  in-tree lines. [ADR 0014](adr/0014-release-scope-1-0.md) keeps the milestone
+  names; this file carries the version ladder.
+
+## Where Mnemosyne stands
+
+| Package | crates.io | `main` manifest | 0.13 cohort target |
+| --- | --- | --- | --- |
+| `mnemosyne-memory` (facade) | 0.12.0 | 1.0.0-rc.1 | 0.13.0 |
+| `mnemosyne-memory-core` | 0.4.0 | 1.0.0-rc.1 | 0.5.0 |
+| `mnemosyne-backend` | 0.6.2 | 1.0.0-rc.1 | 0.7.0 |
+| `mnemosyne-prof` | 0.3.0 | 1.0.0-rc.1 | 0.4.0 |
+| `mnemosyne-hardened` | 0.3.0 | 1.0.0-rc.1 | 0.4.0 |
+| `mnemosyne-arena` | 0.9.0 | 1.0.0-rc.1 | 0.10.0 |
+| `mnemosyne-decay` | 0.5.0 | 1.0.0-rc.1 | 0.6.0 |
+| `mnemosyne-local` | 0.9.0 | 1.0.0-rc.1 | 0.10.0 |
+| `mnemosyne-heap` | 0.9.0 | 1.0.0-rc.1 | 0.10.0 |
+| `mnemosyne-c-shim` | 0.3.5 | 1.0.0-rc.1 | 0.4.0 |
+| `mnemosyne-build-util` | 0.2.1 | 0.2.1 | 0.2.1 (unchanged) |
+
+`main` was relabelled `1.0.0-rc.1` in #364 without a publish, so the 0.13.0
+breaking cohort and 19 merged fix PRs since (#365 to #395, including a
+safe-code out-of-bounds write, uninitialised `&T` construction and
+`LD_PRELOAD` TLS recursion) are not on crates.io. Consumers on git
+dependencies that require `0.11.0` (hermes, hyperion, proteus, tyche) break on
+their next lock refresh.
+
+### What passes today (verified on `34b4442`)
+
+- `cargo build` / `cargo test --workspace --locked`: 603 passed, 0 failed, 1 ignored.
+- `cargo clippy --workspace --all-targets [--all-features] -- -D warnings`, warning-denied `cargo doc`.
+- `cargo +1.95 check --workspace --locked` (declared MSRV).
+- `cargo publish --dry-run --locked` for all ten cohort crates together, in dependency order.
+  `themis` and `melinoe` git dependencies package as registry requirements and
+  resolve to crates.io `themis-topology` 0.11.6 and `melinoe` 0.10.2, so the old
+  `MNEM-PROVIDER-PUBLISH-1` blocker is clear.
+- Hosted CI: Loom, ThreadSanitizer, ASan fuzz, native `aarch64` (Miri SB/TB still running on `34b4442` at writing).
+- `cargo semver-checks` against crates.io: the only breaks are the ones the
+  0.13.0 cohort already records (`Page`/`Segment` alignment in core,
+  `fast_path_cache` and `register_current_allocator_ptr` removal in local).
+
+### Why the API is not ready to freeze
+
+A 1.0 freeze now would lock in these, each of which is breaking to fix later:
+
+1. **0.x dependency types in the public API.** `melinoe` 0.10 tokens and permit
+   bounds sit on every branded `Heap`, `TieredHeap`, `BrandedBox` and
+   `BrandedVec` method and are re-exported by the facade; `themis` 0.11
+   `NumaNodeId`, `MemoryTier` and `PlacementHint` are re-exported and appear in
+   pub fields and errors; `aequitas` 0.12 `Information`/`Byte` are re-exported
+   from core. Any minor bump of those providers would force a Mnemosyne major.
+2. **Allocator internals are public.** Every core module is `pub mod` with glob
+   re-exports; `Segment` (13 pub fields), `Page` (11) and `ThreadAllocator` (17)
+   expose layout; `pub static` option atomics bypass `set_options` clamping;
+   raw Linux `mbind` plumbing and backend `cuda` test helpers are public.
+3. **Traits that should be closed are open.** `AllocPolicy` and
+   `HasSegmentPool` are "sealed" through a reachable `private::Sealed`;
+   `MemoryBackend` is a safe, unsealed trait the allocator trusts for memory
+   safety; local's selector and TLS traits are unsealed.
+4. **No `#[non_exhaustive]`** on `MemoryStats` (29 pub fields),
+   `MnemosyneOptions`, `BackendMemoryStats`, `ThreadAllocatorStats`,
+   `HugePoolStats`, `TierSelection`, `SegmentRelease`, `DeallocPath` and others.
+5. **Test hooks ship in the public surface**: `reset_profiler_for_testing`
+   (also exported from the C shim), `reset_options_for_testing`, the hidden
+   `internal` module and the `dealloc-probe` module.
+6. **Panics reachable from allocation paths**, where unwinding out of
+   `GlobalAlloc` is undefined behaviour: `mnemosyne-local`
+   `local_alloc/page/allocation.rs` slow path, two `no_std` `panic!` in arena
+   `arena.rs`, three in `core::types::segment::header::huge_mapping_suffix_from`, the decay
+   thread spawn, and prof stack interning.
+
+Packaging gaps: no `LICENSE-MIT`/`LICENSE-APACHE` files; `windows-sys` 0.61
+against 0.101; benchmark-only `criterion` 0.5 and `tikv-jemallocator` 0.6
+against 0.8; workspace floors `eunomia` 0.13.0 (0.13.8 out), `themis` 0.11.1,
+`melinoe` 0.10.0.
+
+## Release rules for this ladder
+
+- Additive or fix-only change: patch. Breaking change before 1.0: the next
+  minor, batched so each minor publishes once.
+- Publication stays armed per release PR (`cohort-json` in
+  `.github/workflows/rust-release.yml`, Atlas ADR 0068); merging ordinary PRs
+  publishes nothing. `mnemosyne-build-util` publishes only when it changes.
+- Every PR: competing-PR and monomorphization check, an independent review
+  before merge, latest published dependencies, fixes at the root crate.
+- `1.0.0-beta.1`, each `1.0.0-rc.N` and `1.0.0` publish only on the owner's explicit approval.
+
+## Roadmap
+
+Versions name the facade (`mnemosyne-memory`); component packages move with
+the cohort numbers in the table above and take a patch only when they change.
+
+### 0.13.x — ship what is on `main`
+
+| Version | Change | Exit |
+| --- | --- | --- |
+| 0.13.0 | Relabel the unreleased `1.0.0-rc.1`/`rc.2` cohort to the 0.13.0 cohort numbers; switch `themis`/`melinoe` to registry dependencies; raise floors to the newest releases (`eunomia` 0.13.8, `themis-topology` 0.11.6, `melinoe` 0.10.2, `windows-sys` 0.101) and refresh the lock; add licence files. Arm the cohort in the same release PR. tyche #236 and metis #736 require `1.0.0-rc.1` git versions; retarget them in the same window. | Ten crates published; fresh registry consumer builds; semver gate green. |
+| 0.13.1 | #393 `AlignedVec::reserve` ZST overflow and #394 profiler reset race (left to the in-flight series that filed them; taken here only if no PR appears). | Regression tests; Miri on the touched paths. |
+| 0.13.2 | No panic on allocation paths: route the listed `expect`s through `abort_on_corruption`, return errors where a caller can recover without changing a public signature (signature changes go to 0.14.0-f), deny `clippy::expect_used` in library code. | Clippy deny passes; fault-injection test for each former panic site. |
+| 0.13.3 | Backend Unix syscalls from `libc` (`MAP_ANON`, `MAP_PRIVATE`, `off_t`, `mmap`) instead of hand-written cfg tables, fixing Hurd, QNX, VxWorks and riscv32 glibc; ABI tests assert against `libc`. | Cross-target `cargo check` matrix; constant tests compare with `libc`. |
+| 0.13.4 | One errno helper and one cached `os_page_size` in core (errno in backend, arena and c-shim; page size in arena and c-shim; arena keeps `os_page_size` as a re-export); preserve `errno` around backend `madvise`/`munmap` so the C shim's `free` fast path drops its extra `__errno_location` call. | Benchmarks for `free` before/after; errno tests unchanged. |
+| 0.13.5 | One cold `abort_on_corruption` sink for the eleven inline `abort()` blocks; `Mnemosyne` forwards to `MnemosyneAllocator<StandardPolicy>` instead of repeating the `GlobalAlloc` body. | Code-size and allocation benchmarks no worse; tests pass. |
+| 0.13.6 | Deprecate everything 0.14.0 removes (arena `checked_align_up`, local compatibility re-exports, slice-duplicate `AlignedVec`/`AlignedBuf` methods, facade `Cuda*` and `LEMIRE_DIV_SHIFT` re-exports, test hooks outside a `test-hooks` feature), with replacements named. Re-exports are deprecated through deprecated wrapper items (const, fn, type alias), since `#[deprecated]` on `pub use` warns no one. | `cargo doc` shows every replacement; consumers warned one release ahead. |
+| 0.13.7 | Apollo worker scratch retention (MN-SCRATCH-RELEASE-2026-09-03) and the Miri stress bound (MN-MIRI-STRESS-BOUND). | Second pass allocation-free; paired retention probe. |
+| 0.13.8 | Close the rescue items (MN-RESCUE-QUEUE, -REFS, -PRS) and retire the stale backlog sprint table. | Each rescue hunk ported or rejected with a reason. |
+
+### 0.14.0 — the breaking API cleanup (one publish)
+
+Landed as separate PRs on `main`, published once:
+
+| Slice | Change |
+| --- | --- |
+| 0.14.0-a | Real sealing for `AllocPolicy`, `HasSegmentPool`, local selector/TLS traits; `MemoryBackend` becomes an `unsafe trait`. |
+| 0.14.0-b | `#[non_exhaustive]` on stats, options and growth-prone enums, with constructors or builders where callers build them. |
+| 0.14.0-c | Curated public surface: private core modules with explicit re-exports, accessors in place of `Segment`/`Page`/`ThreadAllocator` pub fields, private option statics, private raw NUMA plumbing, `cuda` modules behind the feature, test hooks behind `test-hooks` (no C export of the profiler reset). |
+| 0.14.0-d | Provider types at the seam: Mnemosyne-owned `NumaNodeId`, tier and placement types with `From` interop behind a `themis` feature; `aequitas` interop behind an `aequitas` feature; branded API keeps `melinoe` under `branded` and is gated on melinoe 1.0 (see blockers). |
+| 0.14.0-e | Remove the 0.13.6 deprecations; one arena purge/deallocate call returning a report instead of six variants; explicit facade re-exports instead of `pub use scratch::*`; facade re-exports the traits its generics are bounded by. |
+| 0.14.0-f | API shape: `BrandedVec::reserve` returns a real error type; `dump_profile` takes `impl AsRef<Path>`; the same public API on stable and nightly (`nightly_tls`); decide where `kernel_budget` lives with its consumer Moirai. |
+| 0.14.0-g | `mnemosyne-hardened`: keep as a thin policy crate with its own contract, or fold into the facade and stop at 0.14; decided with semver-checks evidence in the PR. |
+
+Each slice runs `cargo semver-checks`; consumers that break get their migration
+in the same window (kwavers-core is the one known direct break: it moves five
+packages together).
+
+### 0.14.x — qualification
+
+| Version | Change | Exit |
+| --- | --- | --- |
+| 0.14.1 | Atlas row 0.2.7: alignment, ownership, reclamation and failure rollback under real Moirai and Apollo callers. | Rollback tests pass in both consumers at the 0.14 pins. |
+| 0.14.2 | Benchmarks on `criterion` 0.8 and `tikv-jemallocator` 0.8; quiet-host comparison and retained-memory report (AR-4, MNEM-TAGGED-POOL-PACK-1). | Repeatable rows with no regression against 0.12.0. |
+| 0.14.3 | Stability policy for `memory_stats_json` and the C ABI symbol list; C header and ABI tests per supported libc. | Documented contract; ABI tests in CI. |
+| 0.14.4 | Migration guide 0.12 → 1.0, README/book refresh, `# Errors`/`# Panics` docs enforced. | `missing_errors_doc`/`missing_panics_doc` pass. |
+| 0.14.5 | Fresh-consumer receipts: every dependent on the registry 0.14 line with no git overrides. | Consumer builds recorded per repo. |
+
+### 1.0 prereleases and stable (each on explicit approval)
+
+| Version | Change | Exit |
+| --- | --- | --- |
+| 1.0.0-beta.1 | Freeze the Rust API, C ABI, features, MSRV and tier matrix. | API inventory reviewed; no open correctness item. |
+| 1.0.0-rc.1 | Exact-artifact rerun of native, Miri/Loom/TSan, benchmark and Atlas consumer gates; RC numbers increment on any code change. | All required gates green on the published artifacts. |
+| 1.0.0 | Publish providers-first, then the facade; verify in fresh consumers. | Registry archives, tags and consumer locks agree. |
+| 1.0.1+ | Compatible fixes only. | — |
+
+### Blockers outside this repository
+
+- `melinoe`, `themis-topology` and `aequitas` stay in the public API (or behind
+  features) and should reach 1.0 before Mnemosyne 1.0, or 0.14.0-d moves them
+  fully behind non-default features.
+- Native Windows and Apple runtime evidence needs owner hardware.
+- `rust-lang/miri#2686` (MN-LOCAL-MIRI-UB): record as a tooling limit with the
+  Tree Borrows coverage, or wait for the fix.
+
+### Consumer order
+
+Mnemosyne is the lowest provider, so its RC comes before Moirai's and tyche's.
+Moirai `main` is also at an unpublished `1.0.0-rc.1`; its own 1.0 plan decides
+whether it publishes a 0.x line that requires Mnemosyne 0.13/0.14 first.
+Dependents move in this order once a line is on crates.io: Moirai, horae,
+proteus; hermes, hyperion, tyche; leto; hephaestus, gaia, athena; apollo,
+harmonia, metis; Coeus; asclepius, ritk with helios; kwavers; CFDrs.
