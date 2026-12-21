@@ -80,13 +80,9 @@ fn with_state<R>(unavailable: R, f: impl FnOnce(&ThreadState) -> R) -> R {
 }
 
 #[inline(always)]
-pub(crate) fn should_skip_alloc_fast_path(
-    size: usize,
-    hook_absent: bool,
-    leak_inactive: bool,
-) -> bool {
+pub(crate) fn should_skip_alloc_fast_path(size: usize, budgeted: bool) -> bool {
     with_state(true, |state| {
-        state.phase.get() != HookPhase::Idle || (hook_absent && leak_inactive && state.debit(size))
+        state.phase.get() != HookPhase::Idle || (budgeted && state.debit(size))
     })
 }
 

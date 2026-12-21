@@ -40,6 +40,7 @@ jobs:
           git worktree add --detach "$RUNNER_TEMP/base" "$BASE"
           rustc -Vv
           lscpu | grep -E "Model name|Vendor ID"
+          python3 scripts/safety_ratchet.py check
           for dir in "$RUNNER_TEMP/base" "$PWD"; do
             git -C "$dir" rev-parse HEAD
             dest="$dir/crates/mnemosyne-prof/examples"

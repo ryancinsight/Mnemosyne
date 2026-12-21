@@ -208,3 +208,36 @@ fn free_callback_spanning_reset_cannot_remove_a_reused_address() {
     assert!(!crate::has_free_work(ptr.addr()));
     crate::reset_profiler_for_testing();
 }
+
+#[test]
+fn free_only_and_sampling_transitions_preserve_alloc_callbacks() {
+    use core::sync::atomic::{AtomicUsize, Ordering};
+    use mnemosyne_core::{RequestedBytes, SampleInterval};
+
+    static CALLS: AtomicUsize = AtomicUsize::new(0);
+    unsafe extern "C" fn count(_: *mut core::ffi::c_void, _: usize) {
+        CALLS.fetch_add(1, Ordering::Relaxed);
+    }
+
+    let _lock = lock_profiler_state();
+    crate::reset_profiler_for_testing();
+    crate::register_free_hook(Some(count));
+    assert!(crate::is_active());
+    let ptr = core::ptr::without_provenance_mut(0x4000);
+    crate::on_alloc(ptr, RequestedBytes::new(64));
+    assert_eq!(CALLS.load(Ordering::Relaxed), 0);
+    crate::enable_profiling(SampleInterval::new(1024));
+    assert!(!crate::tls::debit_sampling_budget(1));
+    crate::tls::set_sampling_budget(4096);
+    crate::register_alloc_hook(Some(count));
+    crate::on_alloc(ptr, RequestedBytes::new(64));
+    assert_eq!(CALLS.load(Ordering::Relaxed), 1);
+    crate::register_alloc_hook(None);
+    crate::on_alloc(ptr, RequestedBytes::new(64));
+    assert_eq!(CALLS.load(Ordering::Relaxed), 1);
+    crate::disable_profiling();
+    assert!(crate::is_active());
+    crate::register_free_hook(None);
+    assert!(!crate::is_active());
+    crate::reset_profiler_for_testing();
+}

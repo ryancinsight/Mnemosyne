@@ -4,8 +4,8 @@
 use core::sync::atomic::Ordering;
 
 use crate::control::{
-    ALLOC_HOOK, FREE_HOOK, FREE_HOOK_BIT, FREE_WORK_STATE, Generation, LEAK_DETECTOR_ACTIVE,
-    PROFILING_ACTIVE, PROFILING_OR_HOOKS_ACTIVE,
+    ALLOC_HOOK, ALLOC_MODE, BUDGETED, FREE_HOOK, FREE_HOOK_BIT, FREE_WORK_STATE, Generation,
+    LEAK_DETECTOR_ACTIVE, PROFILING_ACTIVE,
 };
 use crate::sampler;
 use crate::tls::{HookGuard, should_skip_alloc_fast_path};
@@ -17,14 +17,13 @@ use mnemosyne_core::{FreedExtent, RequestedBytes};
 /// Poisson heap sampler is active.
 #[inline(always)]
 pub fn on_alloc(ptr: *mut u8, requested: RequestedBytes) {
-    if !PROFILING_OR_HOOKS_ACTIVE.load(Ordering::Relaxed) {
+    let mode = ALLOC_MODE.load(Ordering::Relaxed);
+    if mode < BUDGETED {
         return;
     }
 
-    let hook_ptr = ALLOC_HOOK.load(Ordering::Relaxed);
-    let leak_inactive = !LEAK_DETECTOR_ACTIVE.load(Ordering::Relaxed);
     let size = requested.get();
-    if should_skip_alloc_fast_path(size, hook_ptr.is_null(), leak_inactive) {
+    if should_skip_alloc_fast_path(size, mode == BUDGETED) {
         return;
     }
 
