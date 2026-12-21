@@ -185,7 +185,7 @@ on `main` as `1.0.0-rc.1`/`rc.2` and never published under those numbers; the
 ### External blockers before 1.0.0
 
 - `melinoe`, `themis-topology` and `aequitas` types in the public API (see
-  the roadmap's 0.14.0-d slice).
+  the roadmap's 0.18.0).
 - Native Windows and Apple hardware sign-off receipts.
 - Upstream `rust-lang/miri#2686` (`MN-LOCAL-MIRI-UB`, Stacked Borrows on the
   `GlobalAlloc` facade).
