@@ -228,6 +228,9 @@ fn free_only_and_sampling_transitions_preserve_alloc_callbacks() {
     assert_eq!(CALLS.load(Ordering::Relaxed), 0);
     crate::enable_profiling(SampleInterval::new(1024));
     assert!(!crate::tls::debit_sampling_budget(1));
+    crate::tls::set_sampling_budget(128);
+    crate::on_alloc(core::ptr::null_mut(), RequestedBytes::new(64));
+    assert!(crate::tls::debit_sampling_budget(64));
     crate::tls::set_sampling_budget(4096);
     crate::register_alloc_hook(Some(count));
     crate::on_alloc(ptr, RequestedBytes::new(64));

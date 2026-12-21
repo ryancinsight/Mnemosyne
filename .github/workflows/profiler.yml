@@ -9,6 +9,8 @@ on:
   pull_request:
     paths:
       - 'crates/mnemosyne-prof/**'
+      - 'crates/mnemosyne-local/src/alloc.rs'
+      - 'crates/mnemosyne-heap/src/raw_heap/state.rs'
       - 'scripts/profiler_pairs.*'
       - '.github/workflows/profiler.yml'
 
@@ -71,12 +73,15 @@ jobs:
       - name: Run profiler tests with portable TLS
         if: always()
         run: cargo nextest run --locked -p mnemosyne-prof --features std_tls
+      - name: Verify allocator dispatch and teardown
+        if: always()
+        run: cargo nextest run --locked -p mnemosyne-local -p mnemosyne-heap -p mnemosyne-memory
       - name: Check profiler formatting
         if: always()
-        run: cargo fmt -p mnemosyne-prof -- --check
+        run: cargo fmt --all -- --check
       - name: Lint profiler
         if: always()
-        run: cargo clippy --locked -p mnemosyne-prof --all-targets -- -D warnings
+        run: cargo clippy --locked -p mnemosyne-prof -p mnemosyne-local -p mnemosyne-heap --all-targets -- -D warnings
 
   teardown:
     strategy:

@@ -63,7 +63,7 @@ impl<P: AllocPolicy, B: HasSegmentPool + LocalAllocatorSelector<B>> RawHeap<P, B
         // `unsafe impl Send`) guarantees no concurrent accessor on another
         // thread.
         let ptr = unsafe { self.alloc_inner(layout) };
-        if mnemosyne_prof::is_active() && !ptr.is_null() {
+        if !ptr.is_null() {
             mnemosyne_prof::on_alloc(ptr, mnemosyne_core::RequestedBytes::new(layout.size()));
         }
         ptr

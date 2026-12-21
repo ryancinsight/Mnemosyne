@@ -68,7 +68,7 @@ pub unsafe fn thread_alloc<
         // satisfying `thread_alloc_checked`'s preconditions.
         unsafe { thread_alloc_checked::<P, B>(size, align) }
     };
-    if mnemosyne_prof::is_active() && !ptr.is_null() {
+    if !ptr.is_null() {
         mnemosyne_prof::on_alloc(ptr, mnemosyne_core::RequestedBytes::new(size));
     }
     ptr
@@ -127,7 +127,7 @@ pub unsafe fn thread_alloc_layout<
     // SAFETY: `size` comes from a valid `Layout` (non-zero, checked above);
     // `align` is a non-zero power of two per the Layout contract.
     let ptr = unsafe { thread_alloc_checked::<P, B>(size, align) };
-    if mnemosyne_prof::is_active() && !ptr.is_null() {
+    if !ptr.is_null() {
         mnemosyne_prof::on_alloc(ptr, mnemosyne_core::RequestedBytes::new(size));
     }
     ptr

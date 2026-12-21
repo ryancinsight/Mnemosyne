@@ -18,7 +18,7 @@ use mnemosyne_core::{FreedExtent, RequestedBytes};
 #[inline(always)]
 pub fn on_alloc(ptr: *mut u8, requested: RequestedBytes) {
     let mode = ALLOC_MODE.load(Ordering::Relaxed);
-    if mode < BUDGETED {
+    if mode < BUDGETED || ptr.is_null() {
         return;
     }
 
@@ -32,14 +32,11 @@ pub fn on_alloc(ptr: *mut u8, requested: RequestedBytes) {
 
 #[inline(never)]
 fn on_alloc_cold(ptr: *mut u8, size: usize) {
-    if ptr.is_null() {
-        return;
-    }
     let Some(generation) = Generation::current() else {
         return;
     };
 
-    let hook_ptr = ALLOC_HOOK.load(Ordering::Relaxed);
+    let hook_ptr = ALLOC_HOOK.load(Ordering::Acquire);
     let active = PROFILING_ACTIVE.load(Ordering::Relaxed);
     let leak_active = LEAK_DETECTOR_ACTIVE.load(Ordering::Relaxed);
     if hook_ptr.is_null() && !active && !leak_active {
