@@ -229,7 +229,7 @@ impl<'brand, P: AllocPolicy, B: HasSegmentPool + LocalAllocatorSelector<B>> Heap
 
     #[inline(always)]
     fn is_allocated_block(ptr: *mut u8) -> bool {
-        !mnemosyne_core::types::segment::registry::mapping_donor(ptr.addr()).is_null()
+        mnemosyne_core::types::segment::registry::is_registered_addr(ptr.addr())
     }
 
     /// Frees a block of memory back to this heap without dropping the value.

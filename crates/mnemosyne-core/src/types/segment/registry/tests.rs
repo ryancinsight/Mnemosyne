@@ -106,7 +106,45 @@ fn a_leaf_failure_unregisters_the_chunks_already_registered() {
     assert_eq!(result, Err(RegistrationError::LeafUnavailable));
     assert_eq!(calls, 2);
     assert!(mapping_donor(base).is_null());
+    assert!(!is_registered_addr(base));
     assert!(mapping_donor(boundary).is_null());
+    assert!(!is_registered_addr(boundary));
+}
+
+#[test]
+fn is_registered_addr_rejects_trailing_slack_of_non_segment_multiple_mapping() {
+    let base = test_leaf_base(0) + 16 * SEGMENT_SIZE;
+    let len = SEGMENT_SIZE + 128 * 1024;
+    assert_eq!(register_at(base, len), Ok(()));
+    assert!(is_registered_addr(base));
+    assert!(is_registered_addr(base + len - 1));
+    assert!(!is_registered_addr(base - 1));
+    assert!(!mapping_donor(base + len).is_null());
+    assert!(!is_registered_addr(base + len));
+    assert!(!is_registered_addr(base + 2 * SEGMENT_SIZE - 1));
+
+    // SAFETY: `base`/`len` were registered above and nothing frees inside them.
+    unsafe { unregister_mapping(core::ptr::without_provenance_mut(base), len) };
+    assert!(!is_registered_addr(base));
+    assert!(!is_registered_addr(base + SEGMENT_SIZE));
+
+    let unaligned_start = test_leaf_base(0) + 20 * SEGMENT_SIZE + 64 * 1024;
+    let chunk_base = test_leaf_base(0) + 21 * SEGMENT_SIZE;
+    let unaligned_len = SEGMENT_SIZE;
+    assert_eq!(register_at(unaligned_start, unaligned_len), Ok(()));
+    assert!(!is_registered_addr(unaligned_start));
+    assert!(is_registered_addr(chunk_base));
+    assert!(is_registered_addr(unaligned_start + unaligned_len - 1));
+    assert!(!is_registered_addr(unaligned_start - 1));
+    assert!(!is_registered_addr(unaligned_start + unaligned_len));
+    // SAFETY: `unaligned_start`/`unaligned_len` were registered above.
+    unsafe {
+        unregister_mapping(
+            core::ptr::without_provenance_mut(unaligned_start),
+            unaligned_len,
+        )
+    };
+    assert!(!is_registered_addr(chunk_base));
 }
 
 #[cfg(target_pointer_width = "64")]

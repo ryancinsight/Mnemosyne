@@ -442,3 +442,51 @@ fn ffi_sweep_is_null_or_valid_aligned_writable_freeable() {
         }
     }
 }
+
+#[test]
+fn is_owned_ptr_rejects_trailing_slack_of_non_segment_multiple_mapping() {
+    use mnemosyne_core::constants::SEGMENT_SIZE;
+    use mnemosyne_core::types::segment::registry::{
+        LEAF_BYTES, VA_BITS, mapping_donor, register_mapping, unregister_mapping,
+    };
+    use std::alloc::{Layout, alloc, dealloc};
+
+    let _guard = SHIM_LOCK.lock().expect("shim test lock poisoned");
+    let shift = SEGMENT_SIZE.trailing_zeros();
+    let base = (1usize << (VA_BITS - shift - 2)) * SEGMENT_SIZE;
+    let len = SEGMENT_SIZE + 64 * 1024;
+    let leaf_layout = Layout::from_size_align(
+        LEAF_BYTES,
+        core::mem::align_of::<core::sync::atomic::AtomicPtr<u8>>(),
+    )
+    .expect("leaf layout must be valid");
+    let mapping = core::ptr::without_provenance_mut::<u8>(base);
+
+    // SAFETY: fabricated address is never dereferenced (the test checks only
+    // ownership rejection on the trailing slack); leaves come from the global
+    // allocator with `LEAF_BYTES` size and `AtomicPtr<u8>` alignment.
+    unsafe {
+        register_mapping(
+            mapping,
+            len,
+            // SAFETY: `leaf_layout` has non-zero size (`LEAF_BYTES`).
+            || alloc(leaf_layout),
+            // SAFETY: `leaf` was allocated with `leaf_layout` by the closure above.
+            |leaf| dealloc(leaf, leaf_layout),
+        )
+    }
+    .expect("fabricated mapping registration must succeed");
+
+    let trailing = core::ptr::without_provenance_mut::<c_void>(base + len);
+    assert!(!mapping_donor(trailing.addr()).is_null());
+    assert!(!errno::is_owned_ptr(trailing));
+    // SAFETY: `trailing` is rejected by `is_owned_ptr`, so neither call
+    // dereferences it or touches allocator metadata.
+    unsafe {
+        assert_eq!(malloc_usable_size(trailing), 0);
+        free(trailing);
+    }
+
+    // SAFETY: `mapping`/`len` were registered above with no concurrent frees.
+    unsafe { unregister_mapping(mapping, len) };
+}

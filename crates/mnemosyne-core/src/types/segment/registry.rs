@@ -16,8 +16,12 @@
 //! Uses `core` atomics directly (`static` root cannot use
 //! [`loom_shim`](crate::loom_shim)). A leaf is zeroed before its `Release` CAS
 //! installs it; readers load root slots with `Acquire` to observe the zeroing.
-//! Donor accesses are `Relaxed` because allocation hand-off orders a free after
-//! its block's registration.
+//! Registration stores `ends[idx]` (`Relaxed`) before `donors[idx]` (`Release`),
+//! and unregistration clears `donors[idx]` (`Release`) before `ends[idx]`
+//! (`Relaxed`), so [`is_registered_addr`] loads `donors[idx]` (`Acquire`) then
+//! `ends[idx]` (`Relaxed`) to observe exact `[mapping, mapping + len)` bounds.
+//! [`mapping_donor`] keeps its `Relaxed` load because allocation hand-off
+//! orders a free after its block's registration.
 
 use crate::constants::SEGMENT_SIZE;
 use core::sync::atomic::{AtomicPtr, AtomicUsize, Ordering};
@@ -45,12 +49,14 @@ const LEAF_LEN: usize = 1 << LEAF_BITS;
 const ROOT_LEN: usize = 1 << ROOT_BITS;
 
 /// Bytes of one registry leaf; the size every `allocate_leaf` call must supply.
-pub const LEAF_BYTES: usize = LEAF_LEN * size_of::<AtomicPtr<u8>>();
+pub const LEAF_BYTES: usize = size_of::<Leaf>();
 
-/// One level-2 table: a donor pointer per chunk, null when unregistered.
-#[repr(transparent)]
+/// One level-2 table (SoA): a donor pointer per chunk plus its exclusive end
+/// address so hot-path [`mapping_donor`] keeps 8 donors per 64-byte cache line.
+#[repr(C)]
 struct Leaf {
     donors: [AtomicPtr<u8>; LEAF_LEN],
+    ends: [AtomicUsize; LEAF_LEN],
 }
 
 #[repr(align(64))]
@@ -125,6 +131,10 @@ pub unsafe fn register_mapping(
     mut allocate_leaf: impl FnMut() -> *mut u8,
     mut release_leaf: impl FnMut(*mut u8),
 ) -> Result<(), RegistrationError> {
+    let end = mapping
+        .addr()
+        .checked_add(len)
+        .ok_or(RegistrationError::BeyondAddressSpace)?;
     let chunks = chunk_range(mapping.addr(), len).ok_or(RegistrationError::BeyondAddressSpace)?;
     if chunks.end > ROOT_LEN << LEAF_BITS {
         return Err(RegistrationError::BeyondAddressSpace);
@@ -147,7 +157,7 @@ pub unsafe fn register_mapping(
                 return Err(RegistrationError::LeafUnavailable);
             }
             // SAFETY: `allocate_leaf` returned `LEAF_BYTES` writable bytes; a
-            // zeroed leaf is a leaf of null donors.
+            // zeroed leaf is a leaf of null donors and zero ends.
             unsafe { core::ptr::write_bytes(fresh.cast::<u8>(), 0, LEAF_BYTES) };
             // Success Release: publishes the zeroing to every later Acquire load
             // of the slot; the replaced null carries nothing to acquire. Failure
@@ -170,12 +180,16 @@ pub unsafe fn register_mapping(
                 }
             };
         }
-        // Relaxed: a free of a block in the mapping is ordered after this store
-        // by the allocation hand-off (module docs, Atomics).
+        let idx = chunk & (LEAF_LEN - 1);
         // SAFETY: `leaf` is non-null, aligned, zero-initialized (via local
         // `write_bytes` or the `Acquire` load), never freed, and accessed only
-        // atomically; the index is masked to `LEAF_LEN`.
-        unsafe { (*leaf).donors[chunk & (LEAF_LEN - 1)].store(mapping, Ordering::Relaxed) };
+        // atomically; `idx` is masked to `LEAF_LEN`. Storing `ends` (`Relaxed`)
+        // before `donors` (`Release`) publishes exact bounds to
+        // `is_registered_addr`.
+        unsafe {
+            (*leaf).ends[idx].store(end, Ordering::Relaxed);
+            (*leaf).donors[idx].store(mapping, Ordering::Release);
+        }
     }
     Ok(())
 }
@@ -198,7 +212,7 @@ pub unsafe fn unregister_mapping(mapping: *mut u8, len: usize) {
     unsafe { unregister_mapping_chunks(chunks) };
 }
 
-/// Clears the donor of every chunk in `chunks`.
+/// Clears the donor and end bound of every chunk in `chunks`.
 ///
 /// # Safety
 ///
@@ -213,9 +227,11 @@ unsafe fn unregister_mapping_chunks(chunks: core::ops::Range<usize>) {
         // SAFETY: a non-null root entry is an aligned, zero-initialized
         // installed leaf (via `Acquire` above), never freed.
         if let Some(leaf) = unsafe { leaf.as_ref() } {
-            // Relaxed: the caller guarantees no free in these chunks follows, so
-            // no load needs to be ordered after the cleared donor.
-            leaf.donors[chunk & (LEAF_LEN - 1)].store(core::ptr::null_mut(), Ordering::Relaxed);
+            let idx = chunk & (LEAF_LEN - 1);
+            // Clear `donors` (`Release`) before `ends` (`Relaxed`) so readers
+            // checking `is_registered_addr` observe either null or zero (fail-closed).
+            leaf.donors[idx].store(core::ptr::null_mut(), Ordering::Release);
+            leaf.ends[idx].store(0, Ordering::Relaxed);
         }
     }
 }
@@ -243,6 +259,33 @@ pub fn mapping_donor(addr: usize) -> *mut u8 {
         Some(leaf) => leaf.donors[chunk & (LEAF_LEN - 1)].load(Ordering::Relaxed),
         None => core::ptr::null_mut(),
     }
+}
+
+/// Returns `true` when `addr` falls inside `[mapping, mapping + len)` of a
+/// live registered mapping in the chunk holding `addr`.
+#[inline]
+#[must_use]
+pub fn is_registered_addr(addr: usize) -> bool {
+    let chunk = addr >> CHUNK_SHIFT;
+    let Some(slot) = ROOT.0.get(chunk >> LEAF_BITS) else {
+        return false;
+    };
+    // Acquire: pairs with the installing compare-exchange's Release, so the
+    // leaf's zeroing happens-before the donor load below.
+    let leaf = slot.load(Ordering::Acquire);
+    // SAFETY: a non-null root entry is an installed leaf, never freed.
+    let Some(leaf) = (unsafe { leaf.as_ref() }) else {
+        return false;
+    };
+    let idx = chunk & (LEAF_LEN - 1);
+    // Acquire: pairs with `register_mapping`'s Release store to `donors[idx]`,
+    // ensuring `ends[idx]` reflects at least that registration's bound.
+    let donor = leaf.donors[idx].load(Ordering::Acquire);
+    if donor.is_null() {
+        return false;
+    }
+    let end = leaf.ends[idx].load(Ordering::Relaxed);
+    addr >= donor.addr() && addr < end
 }
 
 #[cfg(test)]
