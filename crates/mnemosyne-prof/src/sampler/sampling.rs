@@ -27,7 +27,7 @@ pub(crate) fn sample_alloc_inner(
     let weight = if leak_active {
         size
     } else {
-        let Some(mean) = should_sample(size, next_sample_interval) else {
+        let Some(mean) = should_sample(generation, size, next_sample_interval) else {
             return;
         };
         poisson_sample_weight(size, mean)
@@ -83,8 +83,14 @@ pub(super) fn poisson_sample_weight(size: usize, mean: usize) -> usize {
 }
 
 #[inline]
-fn should_sample(size: usize, draw_interval: impl FnOnce(usize) -> usize) -> Option<usize> {
-    if debit_sampling_budget(size) {
+fn should_sample(
+    generation: Generation,
+    size: usize,
+    draw_interval: impl FnOnce(usize) -> usize,
+) -> Option<usize> {
+    // If the debit acquired a new session's epoch, an old callback must
+    // not install a replacement interval for that session.
+    if debit_sampling_budget(size) || !generation.is_current() {
         return None;
     }
     // The triggering allocation reached the old boundary. The replacement
@@ -111,9 +117,22 @@ mod tests {
         // budget by publishing a new sampling epoch between allocations.
         let _guard = crate::tests::lock_profiler_state();
 
-        assert!(should_sample(400, |_| 700).is_some());
-        assert!(should_sample(400, |_| panic!("the new interval still has room")).is_none());
-        assert!(should_sample(300, |_| 700).is_some());
+        let generation = Generation::current().expect("no concurrent reset");
+        assert!(should_sample(generation, 400, |_| 700).is_some());
+        assert!(should_sample(generation, 400, |_| unreachable!()).is_none());
+        assert!(should_sample(generation, 300, |_| 700).is_some());
+    }
+
+    #[test]
+    fn stale_debit_cannot_seed_the_next_session() {
+        let _lock = crate::tests::lock_profiler_state();
+        let old = Generation::current().expect("no concurrent reset");
+        crate::reset_profiler_for_testing();
+        crate::enable_profiling(mnemosyne_core::SampleInterval::new(1024));
+        assert!(should_sample(old, 1, |_| unreachable!()).is_none());
+        let new = Generation::current().expect("no concurrent reset");
+        assert_eq!(should_sample(new, 1, |_| 512), Some(1024));
+        crate::reset_profiler_for_testing();
     }
 
     #[test]

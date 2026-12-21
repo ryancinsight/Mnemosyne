@@ -156,3 +156,22 @@ fn dump_leaks_and_dump_profile_preserve_frame_provenance() {
         "profile report must not be empty for a live sampled allocation"
     );
 }
+
+#[test]
+fn reset_inside_alloc_callback_invalidates_the_outer_sample() {
+    unsafe extern "C" fn reset(_: *mut core::ffi::c_void, _: usize) {
+        crate::reset_profiler_for_testing();
+        crate::enable_leak_detector();
+    }
+
+    let _lock = lock_profiler_state();
+    crate::reset_profiler_for_testing();
+    crate::enable_leak_detector();
+    crate::register_alloc_hook(Some(reset));
+    let ptr = core::ptr::without_provenance_mut(0x4000);
+    crate::on_alloc(ptr, mnemosyne_core::RequestedBytes::new(64));
+    assert!(!crate::has_free_work(ptr.addr()));
+    crate::on_alloc(ptr, mnemosyne_core::RequestedBytes::new(64));
+    assert!(crate::has_free_work(ptr.addr()));
+    crate::reset_profiler_for_testing();
+}

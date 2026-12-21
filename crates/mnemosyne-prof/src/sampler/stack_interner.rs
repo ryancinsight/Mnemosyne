@@ -233,11 +233,12 @@ mod tests {
     use super::*;
 
     fn intern_stack(frames: &[FramePtr]) -> StackId {
-        super::intern_stack(Generation::current().unwrap(), frames).unwrap()
+        let generation = Generation::current().expect("no concurrent reset");
+        super::intern_stack(generation, frames).expect("current stack")
     }
 
     fn release_stack(id: StackId) {
-        super::release_stack(Generation::current().unwrap(), id);
+        super::release_stack(Generation::current().expect("no concurrent reset"), id);
     }
 
     fn frames_for_shards<const N: usize>() -> [(usize, [FramePtr; 2]); N] {
@@ -273,6 +274,64 @@ mod tests {
             }
         }
         panic!("invariant: deterministic stack hash did not find a distinct same-shard stack");
+    }
+
+    #[test]
+    fn reset_between_capture_and_publication_or_retirement() {
+        use super::super::store::{active_sample_snapshot, insert_sample, remove_sample};
+        use crate::Sample;
+        use core::sync::atomic::Ordering;
+        use mnemosyne_core::SampleWeight;
+
+        const PTR: usize = 0x4080;
+        let _lock = crate::tests::lock_profiler_state();
+        crate::reset_profiler_for_testing();
+        let old = Generation::current().expect("no concurrent reset");
+        let [(shard, before)] = frames_for_shards::<1>();
+        let after = distinct_frames_for_shard(shard, &before);
+        let sample = |stack| Sample {
+            size: SampleWeight::new(64),
+            stack,
+        };
+
+        // Suspend one capture, a removed sample and a displaced sample
+        // between their real shard operations. All own the same old ID.
+        let pending = sample(intern_stack(&before));
+        insert_sample(old, PTR, sample(intern_stack(&before)));
+        let displaced = insert_sample(old, PTR, sample(intern_stack(&before)))
+            .expect("replacement must return its predecessor");
+        let freed = remove_sample(old, PTR).expect("live sample");
+
+        // Join fixes the interleaving without scheduler assumptions or sleeps.
+        let new_id = std::thread::spawn(move || {
+            crate::reset_profiler_for_testing();
+            let current = Generation::current().expect("no concurrent reset");
+            let id = intern_stack(&after);
+            insert_sample(current, PTR, sample(id));
+            id
+        })
+        .join()
+        .expect("reset worker");
+        assert_eq!(pending.stack, new_id);
+        assert_ne!(before, after);
+        assert!(super::intern_stack(old, &after).is_none());
+        assert!(insert_sample(old, PTR, pending).is_none());
+        assert!(insert_sample(old, PTR + 64, pending).is_none());
+        assert!(remove_sample(old, PTR).is_none());
+        super::release_stack(old, displaced.stack);
+        super::release_stack(old, freed.stack);
+
+        let live = active_sample_snapshot();
+        assert_eq!(live.len(), 1);
+        assert_eq!(live[0].ptr, PTR);
+        assert_eq!(live[0].stack.as_ref(), &after);
+        assert!(!crate::has_free_work(PTR + 64));
+        let current = Generation::current().expect("no concurrent reset");
+        let last = remove_sample(current, PTR).expect("new sample");
+        super::release_stack(current, last.stack);
+        assert!(resolve_stack(new_id).is_none());
+        assert_eq!(crate::control::FREE_WORK_STATE.0.load(Ordering::Acquire), 0);
+        crate::reset_profiler_for_testing();
     }
 
     #[test]

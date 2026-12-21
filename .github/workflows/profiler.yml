@@ -34,10 +34,18 @@ jobs:
           for dir in "$RUNNER_TEMP/base" "$PWD"; do
             git -C "$dir" rev-parse HEAD
             dest="$dir/crates/mnemosyne-prof/examples"
-            mkdir -p "$dest"
+            bin="$dir/crates/mnemosyne-prof/src/bin"
+            mkdir -p "$dest" "$bin"
+            # A normal binary avoids feature unification with dev dependencies.
+            cp scripts/profiler_pairs.rs "$bin/profiler_direct.rs"
+            (cd "$dir" && cargo build --locked --release -p mnemosyne-prof --bin profiler_direct)
             cp scripts/profiler_pairs.rs "$dest/"
-            (cd "$dir" && cargo build --locked --release -p mnemosyne-prof --example profiler_pairs)
+            (cd "$dir" && cargo build --locked --release -p mnemosyne-prof --features std_tls --example profiler_pairs)
           done
+          echo "Direct dependency (no std_tls)"
+          python3 scripts/profiler_pairs.py "$RUNNER_TEMP/base/target/release/profiler_direct" \
+            "$PWD/target/release/profiler_direct"
+          echo "Facade feature set (std_tls)"
           python3 scripts/profiler_pairs.py "$RUNNER_TEMP/base/target/release/examples/profiler_pairs" \
             "$PWD/target/release/examples/profiler_pairs"
       - name: Run profiler tests with portable TLS
@@ -49,3 +57,15 @@ jobs:
       - name: Lint profiler
         if: always()
         run: cargo clippy --locked -p mnemosyne-prof --all-targets -- -D warnings
+
+  nightly:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4
+        with:
+          toolchain: nightly
+      - run: cargo +nightly test --locked -p mnemosyne-prof --lib --features nightly_tls

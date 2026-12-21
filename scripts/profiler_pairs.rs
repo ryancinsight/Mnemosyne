@@ -22,7 +22,9 @@ fn measure(name: &str, n: usize) {
     let start = Instant::now();
     pairs(n);
     let elapsed = start.elapsed().as_nanos();
-    assert!(!prof::has_free_work(0x1000));
+    for i in 0..64 {
+        assert!(!prof::has_free_work(0x1000 + 64 * i));
+    }
     println!("{name} {elapsed} {n}");
     prof::reset_profiler_for_testing();
 }
@@ -34,5 +36,9 @@ fn main() {
     prof::register_alloc_hook(Some(hook));
     measure("callback", 5_000_000);
     prof::enable_leak_detector();
+    let probe = core::ptr::without_provenance_mut(0x1000);
+    prof::on_alloc(probe, RequestedBytes::new(64));
+    assert!(prof::has_free_work(probe.addr()));
+    prof::on_free(probe, FreedExtent::Block(BlockBytes::new(64)));
     measure("capture", 20_000);
 }

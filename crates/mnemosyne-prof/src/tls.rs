@@ -10,33 +10,34 @@ enum HookPhase {
     UserCallback,
 }
 
-#[derive(Clone, Copy)]
 struct ThreadState {
-    bytes_until_sample: usize,
-    sampling_epoch: usize,
-    phase: HookPhase,
+    bytes_until_sample: Cell<usize>,
+    sampling_epoch: Cell<usize>,
+    phase: Cell<HookPhase>,
 }
 
 impl ThreadState {
     const fn new() -> Self {
         Self {
-            bytes_until_sample: 0,
-            sampling_epoch: 0,
-            phase: HookPhase::Idle,
+            bytes_until_sample: Cell::new(0),
+            sampling_epoch: Cell::new(0),
+            phase: Cell::new(HookPhase::Idle),
         }
     }
 
     #[inline(always)]
-    fn debit(&mut self, size: usize) -> bool {
-        if self.sampling_epoch != SAMPLING_EPOCH.load(Ordering::Relaxed) {
+    fn debit(&self, size: usize) -> bool {
+        if self.sampling_epoch.get() != SAMPLING_EPOCH.load(Ordering::Relaxed) {
             // Acquire the new interval only when the current budget is stale.
-            self.sampling_epoch = SAMPLING_EPOCH.load(Ordering::Acquire);
-            self.bytes_until_sample = 0;
+            self.sampling_epoch
+                .set(SAMPLING_EPOCH.load(Ordering::Acquire));
+            self.bytes_until_sample.set(0);
         }
-        if self.bytes_until_sample <= size {
+        if self.bytes_until_sample.get() <= size {
             return false;
         }
-        self.bytes_until_sample -= size;
+        self.bytes_until_sample
+            .set(self.bytes_until_sample.get() - size);
         true
     }
 }
@@ -45,35 +46,29 @@ impl ThreadState {
 // destructor-less OS slot cannot track the lifetime of boxed pthread TLS.
 #[cfg(nightly_tls_active)]
 #[thread_local]
-static THREAD_STATE: Cell<ThreadState> = Cell::new(ThreadState::new());
+static THREAD_STATE: ThreadState = ThreadState::new();
 
 #[cfg(not(nightly_tls_active))]
 std::thread_local! {
-    static THREAD_STATE: Cell<ThreadState> = const { Cell::new(ThreadState::new()) };
+    static THREAD_STATE: ThreadState = const { ThreadState::new() };
 }
 
 /// As in mnemosyne-local's bootstrap guard, fail closed during teardown.
 /// The short field edits never allocate, invoke user code or reenter TLS.
 #[inline(always)]
-fn with_state<R>(unavailable: R, f: impl FnOnce(&mut ThreadState) -> R) -> R {
+fn with_state<R>(unavailable: R, f: impl FnOnce(&ThreadState) -> R) -> R {
     #[cfg(test)]
     if tests::UNAVAILABLE.try_with(Cell::get).unwrap_or(true) {
         return unavailable;
     }
-    let update = |cell: &Cell<ThreadState>| {
-        let mut state = cell.get();
-        let result = f(&mut state);
-        cell.set(state);
-        result
-    };
     #[cfg(nightly_tls_active)]
     {
         let _ = unavailable;
-        update(&THREAD_STATE)
+        f(&THREAD_STATE)
     }
     #[cfg(not(nightly_tls_active))]
     {
-        THREAD_STATE.try_with(update).unwrap_or(unavailable)
+        THREAD_STATE.try_with(f).unwrap_or(unavailable)
     }
 }
 
@@ -84,7 +79,7 @@ pub(crate) fn should_skip_alloc_fast_path(
     leak_inactive: bool,
 ) -> bool {
     with_state(true, |state| {
-        state.phase != HookPhase::Idle || (hook_absent && leak_inactive && state.debit(size))
+        state.phase.get() != HookPhase::Idle || (hook_absent && leak_inactive && state.debit(size))
     })
 }
 
@@ -95,7 +90,7 @@ pub(crate) fn debit_sampling_budget(size: usize) -> bool {
 
 #[inline]
 pub(crate) fn set_sampling_budget(bytes: usize) {
-    with_state((), |state| state.bytes_until_sample = bytes);
+    with_state((), |state| state.bytes_until_sample.set(bytes));
 }
 
 pub(crate) struct HookGuard(HookPhase);
@@ -103,9 +98,9 @@ pub(crate) struct HookGuard(HookPhase);
 impl HookGuard {
     pub(crate) fn enter(allow_nested_free: bool) -> Option<Self> {
         with_state(None, |state| {
-            let phase = state.phase;
+            let phase = state.phase.get();
             if phase == HookPhase::Idle || (allow_nested_free && phase == HookPhase::UserCallback) {
-                state.phase = HookPhase::Internal;
+                state.phase.set(HookPhase::Internal);
                 Some(Self(phase))
             } else {
                 None
@@ -128,15 +123,13 @@ impl HookGuard {
     }
 
     fn replace(phase: HookPhase) -> Option<Self> {
-        with_state(None, |state| {
-            Some(Self(core::mem::replace(&mut state.phase, phase)))
-        })
+        with_state(None, |state| Some(Self(state.phase.replace(phase))))
     }
 }
 
 impl Drop for HookGuard {
     fn drop(&mut self) {
-        with_state((), |state| state.phase = self.0);
+        with_state((), |state| state.phase.set(self.0));
     }
 }
 
@@ -158,7 +151,9 @@ mod tests {
         crate::reset_profiler_for_testing();
         crate::enable_leak_detector();
         std::thread::spawn(|| {
-            let guard = HookGuard::enter(false).unwrap();
+            let live = core::ptr::without_provenance_mut(0x4080);
+            crate::on_alloc(live, RequestedBytes::new(64));
+            let guard = HookGuard::enter(false).expect("idle worker");
             UNAVAILABLE.set(true);
             guard.user_callback(|| panic!("unguarded callback"));
             drop(guard);
@@ -167,14 +162,17 @@ mod tests {
             let ptr = core::ptr::without_provenance_mut(0x4000);
             crate::on_alloc(ptr, RequestedBytes::new(64));
             assert!(!crate::has_free_work(ptr.addr()));
+            crate::on_free(live, FreedExtent::Block(BlockBytes::new(64)));
+            assert!(crate::has_free_work(live.addr()));
         })
         .join()
-        .unwrap();
+        .expect("worker must terminate normally");
         crate::reset_profiler_for_testing();
     }
 
     #[test]
     fn late_destructor_can_drain_a_sample() {
+        static AVAILABLE: AtomicBool = AtomicBool::new(false);
         static RAN: AtomicBool = AtomicBool::new(false);
         struct LateFree;
 
@@ -182,6 +180,7 @@ mod tests {
             fn drop(&mut self) {
                 let ptr = core::ptr::without_provenance_mut(0x4000);
                 crate::on_free(ptr, FreedExtent::Block(BlockBytes::new(64)));
+                AVAILABLE.store(with_state(false, |_| true), Ordering::Release);
                 RAN.store(true, Ordering::Release);
             }
         }
@@ -200,9 +199,10 @@ mod tests {
             assert!(crate::has_free_work(ptr.addr()));
         })
         .join()
-        .unwrap();
+        .expect("worker must terminate normally");
         assert!(RAN.load(Ordering::Acquire));
-        assert!(!crate::has_free_work(0x4000));
+        let available = AVAILABLE.load(Ordering::Acquire);
+        assert_ne!(crate::has_free_work(0x4000), available);
         crate::reset_profiler_for_testing();
     }
 }

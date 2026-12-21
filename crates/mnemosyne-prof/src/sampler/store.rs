@@ -176,7 +176,7 @@ mod tests {
         crate::reset_profiler_for_testing();
 
         let ptr = 0x1000usize as *mut u8;
-        let generation = Generation::current().unwrap();
+        let generation = Generation::current().expect("no concurrent reset");
         crate::sampler::sample_alloc_inner(generation, ptr, 64, true);
 
         let snapshot = active_sample_snapshot();
