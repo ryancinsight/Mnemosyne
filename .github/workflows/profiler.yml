@@ -1,0 +1,51 @@
+name: Profiler qualification
+on:
+  push:
+    branches: [fix/394-profiler-generation]
+  pull_request:
+    paths:
+      - 'crates/mnemosyne-prof/**'
+      - 'scripts/profiler_pairs.*'
+      - '.github/workflows/profiler.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  pairs:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4
+        with:
+          toolchain: 1.97.0
+          components: rustfmt, clippy
+      - name: Compare identical release workloads against the PR base
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || 'd757e7a85ce9612af9922e4278599b2abcf68f2f' }}
+        run: |
+          set -euo pipefail
+          git worktree add --detach "$RUNNER_TEMP/base" "$BASE"
+          rustc -Vv
+          for dir in "$RUNNER_TEMP/base" "$PWD"; do
+            git -C "$dir" rev-parse HEAD
+            dest="$dir/crates/mnemosyne-prof/examples"
+            mkdir -p "$dest"
+            cp scripts/profiler_pairs.rs "$dest/"
+            (cd "$dir" && cargo build --locked --release -p mnemosyne-prof --example profiler_pairs)
+          done
+          python3 scripts/profiler_pairs.py "$RUNNER_TEMP/base/target/release/examples/profiler_pairs" \
+            "$PWD/target/release/examples/profiler_pairs"
+      - name: Run profiler tests with portable TLS
+        if: always()
+        run: cargo test --locked -p mnemosyne-prof --features std_tls
+      - name: Check profiler formatting
+        if: always()
+        run: cargo fmt -p mnemosyne-prof -- --check
+      - name: Lint profiler
+        if: always()
+        run: cargo clippy --locked -p mnemosyne-prof --all-targets -- -D warnings
