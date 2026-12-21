@@ -1,4 +1,7 @@
 # Milestone ladder ([ADR 0014](../docs/adr/0014-release-scope-1-0.md))
+
+Version ladder and patch plan: [docs/roadmap-1.0.md](../docs/roadmap-1.0.md). M-core-allocation and M-policies-backends close with the 0.13.x line; M-1.0 opens at 0.14.0.
+
 <a id="M-core-allocation"></a> **M-core-allocation** (0.11.0) needs: (none) — core allocation and heap primitives.
 - exit: pass core allocator tests (`cargo test -p mnemosyne-memory-core --locked --all-features` passes).
 - exit: pass local allocator and arena tests (`cargo test -p mnemosyne-local --locked --all-features` and `cargo test -p mnemosyne-arena --locked --all-features` pass).
