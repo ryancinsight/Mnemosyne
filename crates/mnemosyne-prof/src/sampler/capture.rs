@@ -44,7 +44,7 @@ pub(super) fn next_sample_interval(mean: usize) -> usize {
         static RNG: core::cell::Cell<Option<mnemosyne_core::prng::Xorshift64>> =
             const { core::cell::Cell::new(None) };
     }
-    RNG.with(|rng_state| {
+    RNG.try_with(|rng_state| {
         let mut rng = rng_state.get().unwrap_or_else(|| {
             let counter = NEXT_RNG_SEED_COUNTER.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
             let tls_addr = u64::try_from(core::ptr::from_ref(rng_state).addr()).unwrap_or(0);
@@ -58,6 +58,7 @@ pub(super) fn next_sample_interval(mean: usize) -> usize {
         let u = if u < 1e-9 { 1e-9 } else { u };
         (-u.ln() * mean as f64) as usize
     })
+    .unwrap_or(mean)
 }
 
 #[cfg(test)]

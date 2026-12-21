@@ -1,3 +1,4 @@
+use core::cell::Cell;
 use core::sync::atomic::Ordering;
 
 use crate::control::SAMPLING_EPOCH;
@@ -9,6 +10,7 @@ enum HookPhase {
     UserCallback,
 }
 
+#[derive(Clone, Copy)]
 struct ThreadState {
     bytes_until_sample: usize,
     sampling_epoch: usize,
@@ -39,85 +41,40 @@ impl ThreadState {
     }
 }
 
+// Keep the const, non-Drop state inside its owning TLS access. A second
+// destructor-less OS slot cannot track the lifetime of boxed pthread TLS.
 #[cfg(nightly_tls_active)]
 #[thread_local]
-static mut THREAD_STATE: ThreadState = ThreadState::new();
+static THREAD_STATE: Cell<ThreadState> = Cell::new(ThreadState::new());
 
 #[cfg(not(nightly_tls_active))]
 std::thread_local! {
-    static THREAD_STATE: core::cell::UnsafeCell<ThreadState> = const {
-        core::cell::UnsafeCell::new(ThreadState::new())
+    static THREAD_STATE: Cell<ThreadState> = const { Cell::new(ThreadState::new()) };
+}
+
+/// As in mnemosyne-local's bootstrap guard, fail closed during teardown.
+/// The short field edits never allocate, invoke user code or reenter TLS.
+#[inline(always)]
+fn with_state<R>(unavailable: R, f: impl FnOnce(&mut ThreadState) -> R) -> R {
+    #[cfg(test)]
+    if tests::UNAVAILABLE.try_with(Cell::get).unwrap_or(true) {
+        return unavailable;
+    }
+    let update = |cell: &Cell<ThreadState>| {
+        let mut state = cell.get();
+        let result = f(&mut state);
+        cell.set(state);
+        result
     };
-}
-
-/// Process-wide profiler TLS slot index, published on first use.
-///
-/// The raw OS-TLS FFI (key allocation, slot get/set, and the Windows x86-64 TEB
-/// fast path) lives once in [`mnemosyne_core::os_tls`]; this crate owns only
-/// the key and the `cfg` gate — `std_tls`/`miri`/`nightly_tls` route the
-/// profiler state through `std::thread_local!` instead.
-#[cfg(all(not(nightly_tls_active), not(feature = "std_tls"), not(miri)))]
-static PROFILER_TLS_KEY: mnemosyne_core::os_tls::AtomicOsTlsKey =
-    mnemosyne_core::os_tls::AtomicOsTlsKey::new(mnemosyne_core::os_tls::NO_KEY);
-#[cfg(not(nightly_tls_active))]
-#[inline(always)]
-fn get_profiler_state() -> *mut ThreadState {
-    #[cfg(any(feature = "std_tls", miri))]
-    {
-        THREAD_STATE.with(|cell| cell.get())
-    }
-    #[cfg(all(not(feature = "std_tls"), not(miri)))]
-    {
-        #[cfg(all(windows, target_arch = "x86_64"))]
-        {
-            let Some(key) = mnemosyne_core::os_tls::get_or_init_key(&PROFILER_TLS_KEY) else {
-                return THREAD_STATE.with(|cell| cell.get());
-            };
-            // SAFETY: `key` is the profiler's own `TlsAlloc`-allocated slot index.
-            let ptr = unsafe { mnemosyne_core::os_tls::read_teb_slot(key) } as *mut ThreadState;
-            if !ptr.is_null() {
-                ptr
-            } else {
-                THREAD_STATE.with(|cell| {
-                    let p = cell.get();
-                    // SAFETY: `key` is the profiler's allocated slot; we publish
-                    // this thread's own `THREAD_STATE` cell pointer into it so
-                    // future reads on this thread reuse the same state.
-                    unsafe {
-                        mnemosyne_core::os_tls::write_teb_slot(key, p as *mut core::ffi::c_void);
-                    };
-                    p
-                })
-            }
-        }
-        #[cfg(not(all(windows, target_arch = "x86_64")))]
-        {
-            let Some(key) = mnemosyne_core::os_tls::get_or_init_key(&PROFILER_TLS_KEY) else {
-                return THREAD_STATE.with(|cell| cell.get());
-            };
-            let ptr = mnemosyne_core::os_tls::read_value(key) as *mut ThreadState;
-            if !ptr.is_null() {
-                ptr
-            } else {
-                THREAD_STATE.with(|cell| {
-                    let p = cell.get();
-                    mnemosyne_core::os_tls::write_value(key, p as *mut core::ffi::c_void);
-                    p
-                })
-            }
-        }
-    }
-}
-
-#[inline(always)]
-fn with_state<R>(f: impl FnOnce(&mut ThreadState) -> R) -> R {
     #[cfg(nightly_tls_active)]
-    let state = &raw mut THREAD_STATE;
+    {
+        let _ = unavailable;
+        update(&THREAD_STATE)
+    }
     #[cfg(not(nightly_tls_active))]
-    let state = get_profiler_state();
-    // SAFETY: The pointer is to this thread's state. Every caller's closure
-    // only reads or updates fields and cannot allocate or re-enter profiling.
-    f(unsafe { &mut *state })
+    {
+        THREAD_STATE.try_with(update).unwrap_or(unavailable)
+    }
 }
 
 #[inline(always)]
@@ -126,26 +83,26 @@ pub(crate) fn should_skip_alloc_fast_path(
     hook_absent: bool,
     leak_inactive: bool,
 ) -> bool {
-    with_state(|state| {
+    with_state(true, |state| {
         state.phase != HookPhase::Idle || (hook_absent && leak_inactive && state.debit(size))
     })
 }
 
 #[inline]
 pub(crate) fn debit_sampling_budget(size: usize) -> bool {
-    with_state(|state| state.debit(size))
+    with_state(true, |state| state.debit(size))
 }
 
 #[inline]
 pub(crate) fn set_sampling_budget(bytes: usize) {
-    with_state(|state| state.bytes_until_sample = bytes);
+    with_state((), |state| state.bytes_until_sample = bytes);
 }
 
 pub(crate) struct HookGuard(HookPhase);
 
 impl HookGuard {
     pub(crate) fn enter(allow_nested_free: bool) -> Option<Self> {
-        with_state(|state| {
+        with_state(None, |state| {
             let phase = state.phase;
             if phase == HookPhase::Idle || (allow_nested_free && phase == HookPhase::UserCallback) {
                 state.phase = HookPhase::Internal;
@@ -156,28 +113,96 @@ impl HookGuard {
         })
     }
 
-    pub(crate) fn internal() -> Self {
+    pub(crate) fn internal() -> Option<Self> {
         Self::replace(HookPhase::Internal)
     }
 
     pub(crate) fn user_callback(&self, f: impl FnOnce()) {
-        let _guard = Self::replace(HookPhase::UserCallback);
-        f();
+        if let Some(_guard) = Self::replace(HookPhase::UserCallback) {
+            f();
+        }
     }
 
     pub(crate) fn is_nested(&self) -> bool {
         self.0 == HookPhase::UserCallback
     }
 
-    fn replace(phase: HookPhase) -> Self {
-        Self(with_state(|state| {
-            core::mem::replace(&mut state.phase, phase)
-        }))
+    fn replace(phase: HookPhase) -> Option<Self> {
+        with_state(None, |state| {
+            Some(Self(core::mem::replace(&mut state.phase, phase)))
+        })
     }
 }
 
 impl Drop for HookGuard {
     fn drop(&mut self) {
-        with_state(|state| state.phase = self.0);
+        with_state((), |state| state.phase = self.0);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core::sync::atomic::AtomicBool;
+    use mnemosyne_core::{BlockBytes, FreedExtent, RequestedBytes};
+
+    std::thread_local! {
+        // Native const TLS normally outlives all destructors. Force the other
+        // allowed outcome (unavailable boxed TLS) on just this thread.
+        pub(super) static UNAVAILABLE: Cell<bool> = const { Cell::new(false) };
+    }
+
+    #[test]
+    fn unavailable_state_suppresses_callbacks_and_sampling() {
+        let _lock = crate::tests::lock_profiler_state();
+        crate::reset_profiler_for_testing();
+        crate::enable_leak_detector();
+        std::thread::spawn(|| {
+            let guard = HookGuard::enter(false).unwrap();
+            UNAVAILABLE.set(true);
+            guard.user_callback(|| panic!("unguarded callback"));
+            drop(guard);
+            assert!(HookGuard::enter(true).is_none());
+            assert!(debit_sampling_budget(1));
+            let ptr = core::ptr::without_provenance_mut(0x4000);
+            crate::on_alloc(ptr, RequestedBytes::new(64));
+            assert!(!crate::has_free_work(ptr.addr()));
+        })
+        .join()
+        .unwrap();
+        crate::reset_profiler_for_testing();
+    }
+
+    #[test]
+    fn late_destructor_can_drain_a_sample() {
+        static RAN: AtomicBool = AtomicBool::new(false);
+        struct LateFree;
+
+        impl Drop for LateFree {
+            fn drop(&mut self) {
+                let ptr = core::ptr::without_provenance_mut(0x4000);
+                crate::on_free(ptr, FreedExtent::Block(BlockBytes::new(64)));
+                RAN.store(true, Ordering::Release);
+            }
+        }
+
+        std::thread_local! {
+            static LATE: LateFree = const { LateFree };
+        }
+        let _lock = crate::tests::lock_profiler_state();
+        crate::reset_profiler_for_testing();
+        crate::enable_leak_detector();
+        std::thread::spawn(|| {
+            // Register first so LIFO teardown calls us after later TLS users.
+            LATE.with(|_| {});
+            let ptr = core::ptr::without_provenance_mut(0x4000);
+            crate::on_alloc(ptr, RequestedBytes::new(64));
+            assert!(crate::has_free_work(ptr.addr()));
+        })
+        .join()
+        .unwrap();
+        assert!(RAN.load(Ordering::Acquire));
+        assert!(!crate::has_free_work(0x4000));
+        crate::reset_profiler_for_testing();
     }
 }

@@ -5,12 +5,8 @@
 //! `pthread_setspecific` on Unix (stubbed on other targets), plus the Windows x86-64 Thread Environment
 //! Block (TEB) fast path that reads and writes a slot inline through `gs:`.
 //!
-//! Both TLS consumers in the workspace depend on this module rather than
-//! re-declaring the FFI: `mnemosyne-local`'s native providers and
-//! `mnemosyne-prof`'s profiler-state slot. The module carries no policy or
-//! feature gates of its own — a caller applies its own `cfg` to its call sites
-//! — so the two crates cannot drift into two implementations of the same
-//! `unsafe` surface.
+//! The native providers in `mnemosyne-local` select a platform path.
+//! The profiler uses scoped thread-local state and needs no OS slot.
 //!
 //! # Failure policy (single source of truth)
 //!

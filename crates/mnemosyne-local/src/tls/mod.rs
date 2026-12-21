@@ -12,8 +12,7 @@
 //!
 //! The raw platform-native TLS FFI (OS key init, get, set, and the Windows
 //! x86-64 TEB ASM helpers) is not declared here: it lives once in
-//! [`mnemosyne_core::os_tls`] so this crate and `mnemosyne-prof` share one
-//! `unsafe` implementation.
+//! [`mnemosyne_core::os_tls`].
 //!
 //! # Selection Strategy
 //!
