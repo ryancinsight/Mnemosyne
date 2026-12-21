@@ -105,6 +105,7 @@ pub unsafe extern "C" fn posix_memalign(
         return EINVAL;
     }
     let request = if size == 0 { alignment } else { size };
+    let _errno = crate::errno::ErrnoGuard::save();
     // SAFETY: alignment validated above; thread_alloc returns null on failure.
     let ptr = unsafe { thread_alloc::<StandardPolicy, MemoryBackendWrapper>(request, alignment) };
     if ptr.is_null() {
