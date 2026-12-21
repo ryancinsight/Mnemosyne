@@ -184,8 +184,8 @@ on `main` as `1.0.0-rc.1`/`rc.2` and never published under those numbers; the
   - **Drop legacy `mnemosyne-core-03` compat shim (M3d)**: removed
     `mnemosyne-backend`'s dual `mnemosyne-memory-core 0.3.1` `MemoryBackend`
     implementations, `src/compat.rs`, `tests/compat.rs`, and the obsolete
-    `backend-compat.yml` workflow (`mnemosyne-backend 0.6.3` is the final
-    `0.6.x` release retaining the core `0.3` compat shim).
+    `backend-compat.yml` workflow (`mnemosyne-backend 0.6.2`, the last published
+    `0.6.x` release, keeps the core `0.3` compat shim).
   - **Cache-line / sector-isolated layout (M2c)**: `Page` is now
     `#[repr(C, align(64))]` and `Segment` is `#[repr(C, align(128))]` with
     `SectorPad` isolating metadata regions (changes `#[repr(C)]` layout/ABI).
@@ -215,9 +215,7 @@ on `main` as `1.0.0-rc.1`/`rc.2` and never published under those numbers; the
   unreachable zero-seed `SystemTime` fallback and bare `as u64` cast), and
   synced 8 crate `README.md` dependency snippets to the `0.13.0` cohort.
 
-## Unreleased
-
-### Changed
+### Changed (planned as 0.12.x patches, never published; ships in 0.13.0)
 
 - [patch] `mnemosyne-memory` 0.12.1, `mnemosyne-memory-core` 0.4.1,
   `mnemosyne-prof` 0.3.1, `mnemosyne-backend` 0.6.3, `mnemosyne-arena` 0.9.1,
@@ -240,6 +238,8 @@ on `main` as `1.0.0-rc.1`/`rc.2` and never published under those numbers; the
   - **Architecture cleanup**: moved `pool.rs`, `cuda.rs`, and `page.rs`
     bodies into cohesive child modules (`MN-MODULE-ROOT-BODIES`), and consolidated
     huge-pool concurrency tests under `src/segment/tests_huge_pool/`.
+
+## Mnemosyne 0.12.0 cohort - 2026-12-17
 
 ### Breaking
 
