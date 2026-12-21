@@ -41,19 +41,6 @@ static ACTIVE_SAMPLES: [Shard; SHARDS] = [const {
     }
 }; SHARDS];
 
-fn get_map(
-    shard: usize,
-) -> std::sync::MutexGuard<'static, Option<HashMap<usize, Sample, FastBuildHasher>>> {
-    let mut lock = ACTIVE_SAMPLES[shard]
-        .mutex
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    if lock.is_none() {
-        *lock = Some(HashMap::with_hasher(FastBuildHasher));
-    }
-    lock
-}
-
 pub(super) fn reset_active_samples() {
     for shard in &ACTIVE_SAMPLES {
         let mut lock = shard
@@ -79,13 +66,16 @@ pub(super) fn reset_active_samples() {
 
 pub(super) fn insert_sample(generation: Generation, ptr: usize, sample: Sample) -> Option<Sample> {
     let shard = sample_shard(ptr);
-    let mut lock = get_map(shard);
+    let mut lock = ACTIVE_SAMPLES[shard]
+        .mutex
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     // On rejection reset owns the old stack reference. Releasing it in the
     // new generation could retire another allocation's recycled ID.
     if !generation.is_current() {
         return None;
     }
-    let map = (*lock).as_mut()?;
+    let map = lock.get_or_insert_with(|| HashMap::with_hasher(FastBuildHasher));
     let was_empty = map.is_empty();
     let replaced = map.insert(ptr, sample);
     if replaced.is_none() && was_empty {

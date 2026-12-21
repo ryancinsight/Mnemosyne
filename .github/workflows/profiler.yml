@@ -1,7 +1,11 @@
 name: Profiler qualification
 on:
   push:
-    branches: [fix/394-profiler-generation]
+    # Exercise changes to the qualification harness before opening a PR.
+    branches-ignore: [main]
+    paths:
+      - 'scripts/profiler_pairs.*'
+      - '.github/workflows/profiler.yml'
   pull_request:
     paths:
       - 'crates/mnemosyne-prof/**'
@@ -24,11 +28,15 @@ jobs:
         with:
           toolchain: 1.97.0
           components: rustfmt, clippy
+      - uses: taiki-e/install-action@a6b2e2dcd845ddd7f509ce4f3ed3d922b80cc5d9
+        with:
+          tool: nextest@0.9.140
       - name: Compare identical release workloads against the PR base
         env:
-          BASE: ${{ github.event.pull_request.base.sha || 'd757e7a85ce9612af9922e4278599b2abcf68f2f' }}
+          BASE: ${{ github.event.pull_request.base.sha }}
         run: |
           set -euo pipefail
+          BASE="${BASE:-$(git merge-base HEAD origin/main)}"
           git worktree add --detach "$RUNNER_TEMP/base" "$BASE"
           rustc -Vv
           for dir in "$RUNNER_TEMP/base" "$PWD"; do
@@ -50,7 +58,7 @@ jobs:
             "$PWD/target/release/examples/profiler_pairs"
       - name: Run profiler tests with portable TLS
         if: always()
-        run: cargo test --locked -p mnemosyne-prof --features std_tls
+        run: cargo nextest run --locked -p mnemosyne-prof --features std_tls
       - name: Check profiler formatting
         if: always()
         run: cargo fmt -p mnemosyne-prof -- --check
@@ -58,8 +66,21 @@ jobs:
         if: always()
         run: cargo clippy --locked -p mnemosyne-prof --all-targets -- -D warnings
 
-  nightly:
-    runs-on: ubuntu-latest
+  teardown:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            toolchain: nightly
+            feature: nightly_tls
+          - os: windows-latest
+            toolchain: 1.97.0
+            feature: std_tls
+          - os: macos-latest
+            toolchain: 1.97.0
+            feature: std_tls
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -67,5 +88,8 @@ jobs:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4
         with:
-          toolchain: nightly
-      - run: cargo +nightly test --locked -p mnemosyne-prof --lib --features nightly_tls
+          toolchain: ${{ matrix.toolchain }}
+      - uses: taiki-e/install-action@a6b2e2dcd845ddd7f509ce4f3ed3d922b80cc5d9
+        with:
+          tool: nextest@0.9.140
+      - run: cargo +${{ matrix.toolchain }} nextest run --locked -p mnemosyne-prof --lib --features ${{ matrix.feature }}

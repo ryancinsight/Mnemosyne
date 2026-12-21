@@ -80,11 +80,18 @@ fn stack_interner_shard(frames: &[FramePtr]) -> usize {
     (std::hash::Hasher::finish(&hasher) as usize) & (STACK_INTERNER_SHARDS - 1)
 }
 
-fn get_stack_interner(shard: usize) -> std::sync::MutexGuard<'static, Option<StackInternerShard>> {
+fn get_stack_interner(
+    generation: Generation,
+    shard: usize,
+) -> Option<std::sync::MutexGuard<'static, Option<StackInternerShard>>> {
     let mut lock = STACK_INTERNER[shard]
         .mutex
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
+    // Validate on both passes, including after the unlocked Arc allocation.
+    if !generation.is_current() {
+        return None;
+    }
     if lock.is_none() {
         *lock = Some(StackInternerShard {
             forward: HashMap::with_hasher(FastBuildHasher),
@@ -92,7 +99,7 @@ fn get_stack_interner(shard: usize) -> std::sync::MutexGuard<'static, Option<Sta
             free_ids: Vec::new(),
         });
     }
-    lock
+    Some(lock)
 }
 
 pub(super) fn resolve_stack(id: StackId) -> Option<Arc<[FramePtr]>> {
@@ -108,10 +115,7 @@ pub(super) fn resolve_stack(id: StackId) -> Option<Arc<[FramePtr]>> {
 pub(super) fn intern_stack(generation: Generation, frames: &[FramePtr]) -> Option<StackId> {
     let shard = stack_interner_shard(frames);
     {
-        let mut guard = get_stack_interner(shard);
-        if !generation.is_current() {
-            return None;
-        }
+        let mut guard = get_stack_interner(generation, shard)?;
         let interner = guard
             .as_mut()
             .expect("stack interner shard must be initialized");
@@ -121,10 +125,7 @@ pub(super) fn intern_stack(generation: Generation, frames: &[FramePtr]) -> Optio
     }
 
     let arc: Arc<[FramePtr]> = Arc::from(frames);
-    let mut guard = get_stack_interner(shard);
-    if !generation.is_current() {
-        return None;
-    }
+    let mut guard = get_stack_interner(generation, shard)?;
     let interner = guard
         .as_mut()
         .expect("stack interner shard must be initialized");

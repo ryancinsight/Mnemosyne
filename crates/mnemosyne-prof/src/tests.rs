@@ -175,3 +175,36 @@ fn reset_inside_alloc_callback_invalidates_the_outer_sample() {
     assert!(crate::has_free_work(ptr.addr()));
     crate::reset_profiler_for_testing();
 }
+
+#[test]
+fn free_callback_spanning_reset_cannot_remove_a_reused_address() {
+    use mnemosyne_core::{BlockBytes, FreedExtent, RequestedBytes};
+    use std::sync::{Barrier, LazyLock};
+
+    static PAUSE: LazyLock<Barrier> = LazyLock::new(|| Barrier::new(2));
+    unsafe extern "C" fn pause(_: *mut core::ffi::c_void, _: usize) {
+        PAUSE.wait();
+        PAUSE.wait();
+    }
+
+    let _lock = lock_profiler_state();
+    crate::reset_profiler_for_testing();
+    crate::enable_leak_detector();
+    crate::register_free_hook(Some(pause));
+    let ptr = core::ptr::without_provenance_mut(0x8000);
+    crate::on_alloc(ptr, RequestedBytes::new(64));
+    let worker = std::thread::spawn(|| {
+        let ptr = core::ptr::without_provenance_mut(0x8000);
+        crate::on_free(ptr, FreedExtent::Block(BlockBytes::new(64)));
+    });
+    PAUSE.wait();
+    crate::reset_profiler_for_testing();
+    crate::enable_leak_detector();
+    crate::on_alloc(ptr, RequestedBytes::new(128));
+    PAUSE.wait();
+    worker.join().expect("free callback must finish");
+    assert!(crate::has_free_work(ptr.addr()));
+    crate::on_free(ptr, FreedExtent::Block(BlockBytes::new(128)));
+    assert!(!crate::has_free_work(ptr.addr()));
+    crate::reset_profiler_for_testing();
+}
