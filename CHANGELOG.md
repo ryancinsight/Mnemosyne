@@ -1,6 +1,25 @@
 # Changelog
 
-## Mnemosyne 1.0.0-rc.2 cohort - Unreleased
+## Mnemosyne 0.13.0 cohort - Unreleased
+
+Everything below ships as the 0.13.0 cohort: `mnemosyne-memory` 0.13.0,
+`mnemosyne-memory-core` 0.5.0, `mnemosyne-backend` 0.7.0, `mnemosyne-prof`
+0.4.0, `mnemosyne-hardened` 0.4.0, `mnemosyne-arena` 0.10.0,
+`mnemosyne-decay` 0.6.0, `mnemosyne-local` 0.10.0, `mnemosyne-heap` 0.10.0 and
+`mnemosyne-c-shim` 0.4.0 (`mnemosyne-build-util` stays 0.2.1). It was prepared
+on `main` as `1.0.0-rc.1`/`rc.2` and never published under those numbers; the
+1.0 ladder is [docs/roadmap-1.0.md](docs/roadmap-1.0.md).
+
+### Release
+
+- [minor] Relabelled the unpublished `1.0.0-rc.1` manifests, internal
+  requirements, `fuzz/` and benchmark path dependencies, and crate `README.md`
+  snippets to the 0.13.0 cohort numbers above.
+- [patch] `themis-topology` and `melinoe` are registry dependencies again
+  (`0.11.6` and `0.10.2` floors; the git sources and their `deny.toml`
+  allowances are gone), `eunomia` floor raised to `0.13.8`, `mnemosyne-arena`
+  moved to `windows-sys` `0.101`, and all three lockfiles refreshed to the
+  newest compatible releases.
 
 ### Breaking
 
@@ -134,39 +153,28 @@
   measurement window, and fixed `global_alloc_tests::stats` (`test_purge`
   concurrent TLS-teardown race + `lock_test()` poison recovery).
 
-## Mnemosyne 1.0.0-rc.1 cohort - Unreleased
+### Changed (CI and cleanup)
 
-### Changed
-
-- [major] Promoted the 10-crate publishable cohort to prerelease `1.0.0-rc.1`
-  (`mnemosyne-memory`, `mnemosyne-memory-core`, `mnemosyne-backend`,
-  `mnemosyne-prof`, `mnemosyne-hardened`, `mnemosyne-arena`, `mnemosyne-decay`,
-  `mnemosyne-local`, `mnemosyne-heap`, `mnemosyne-c-shim`), keeping
-  `mnemosyne-build-util` at `0.2.1`, internal `mnemosyne-benchmarks` and
-  `fuzz/` path dependencies synchronized, and the 9 cohort crate `README.md`
-  snippets updated to `"1.0.0-rc.1"`.
 - **Wave M4a–M4b (`#362`–`#363`)**: added hosted CI linting/testing and README
   docs for the opt-in default-OFF `cuda` feature (`~270 KiB` `.bss`, 10 TLS
   slots/thread, 5 CUDA decay sweeps, and 80% `TieredHeap` stack footprint
   removed by default), extracted `scratch/aligned_buf/tests.rs` (`mod.rs` 63
   LOC / ~13 body lines), eliminated 22 bare pointer casts via `.cast()`, and
   dropped an `unsafe` block in `BrandedVec::from_boxed_slice`.
-- **RC qualification status (Linux/CI)**: zero files `> 500` LOC under
+- **Qualification status (Linux/CI)**: zero files `> 500` LOC under
   `crates/`, zero non-test `Ordering::SeqCst`, `scripts/safety_ratchet.py`
   `0/0`, `wasm32-unknown-unknown` compilation checks across 7 crates, and
   hosted Miri SB/TB, Loom, TSan, ASan, and native `aarch64` suites green.
 
-### External Blockers Before Final `1.0.0`
+### External blockers before 1.0.0
 
-- `themis` (`0.11.x`) and `melinoe` (`0.10.x`) crates.io publication
-  (`MNEM-PROVIDER-PUBLISH-1`).
+- `melinoe`, `themis-topology` and `aequitas` types in the public API (see
+  the roadmap's 0.14.0-d slice).
 - Native Windows and Apple hardware sign-off receipts.
 - Upstream `rust-lang/miri#2686` (`MN-LOCAL-MIRI-UB`, Stacked Borrows on the
   `GlobalAlloc` facade).
 
-## Mnemosyne 0.13.0 cohort - Unreleased
-
-### Breaking
+### Breaking (cohort)
 
 - [minor] `mnemosyne-memory` 0.13.0, `mnemosyne-memory-core` 0.5.0,
   `mnemosyne-backend` 0.7.0, `mnemosyne-prof` 0.4.0, `mnemosyne-hardened` 0.4.0,

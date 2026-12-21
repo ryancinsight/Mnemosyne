@@ -27,8 +27,4 @@ allow-wildcard-paths = true
 unknown-git = "deny"
 unknown-registry = "deny"
 allow-registry = ["https://github.com/rust-lang/crates.io-index"]
-allow-git = [
-    "https://github.com/ryancinsight/eunomia",
-    "https://github.com/ryancinsight/themis",
-    "https://github.com/ryancinsight/melinoe.git",
-]
+allow-git = []

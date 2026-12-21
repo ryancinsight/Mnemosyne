@@ -41,9 +41,9 @@ rust-version = "1.95"
 
 [workspace.dependencies]
 aequitas = { version = "0.12.0", default-features = false }
-themis = { package = "themis-topology", git = "https://github.com/ryancinsight/themis", version = "0.11.1", default-features = false, features = ["std"] }
-eunomia = { version = "0.13.0", default-features = false }
-melinoe = { git = "https://github.com/ryancinsight/melinoe.git", version = "0.10.0", default-features = false }
+themis = { package = "themis-topology", version = "0.11.6", default-features = false, features = ["std"] }
+eunomia = { version = "0.13.8", default-features = false }
+melinoe = { version = "0.10.2", default-features = false }
 
 # Dev/test keep line tables only: full DWARF dominates target/ size for an
 # allocator workspace while backtraces need only line info. Overflow checks are
