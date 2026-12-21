@@ -166,10 +166,9 @@ impl<'brand, 'heap, T, P: AllocPolicy, B: HasSegmentPool + LocalAllocatorSelecto
     #[inline(always)]
     fn push_unchecked(&mut self, val: T) {
         if core::mem::size_of::<T>() == 0 {
-            self.len = self
-                .len
-                .checked_add(1)
-                .expect("invariant: a ZST append cannot exhaust usize::MAX elements");
+            self.len = self.len.checked_add(1).unwrap_or_else(|| {
+                unreachable!("invariant: a ZST append cannot exhaust usize::MAX elements")
+            });
             // Ownership transfer without storage; see `push` for why `forget`
             // (not drop) is the correct realization here.
             core::mem::forget(val);

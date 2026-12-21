@@ -17,6 +17,10 @@
 //! even when each operation "succeeds" in isolation. These exercise the real
 //! backend (so they run under `cargo test`, not Miri) and complement the
 //! Miri-validated pure-logic unit tests.
+#![expect(
+    clippy::expect_used,
+    reason = "test helpers outside #[test] fns: a failed setup step fails the test"
+)]
 
 use mnemosyne_backend::MemoryBackendWrapper as Backend;
 use mnemosyne_core::StandardPolicy as Policy;

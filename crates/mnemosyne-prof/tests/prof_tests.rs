@@ -261,6 +261,10 @@ fn report_path(name: &str) -> std::path::PathBuf {
     std::env::temp_dir().join(format!("mnemosyne_{name}_{}.txt", std::process::id()))
 }
 
+#[expect(
+    clippy::expect_used,
+    reason = "test helper: a failed snapshot fails the test"
+)]
 fn read_leak_count(path: &std::path::Path) -> usize {
     mnemosyne_prof::dump_leaks(path.to_str().expect("UTF-8 temporary path"))
         .expect("write leak snapshot")

@@ -1,6 +1,29 @@
 # Changelog
 
-## Mnemosyne 0.13.1 - Unreleased
+## Mnemosyne 0.13.2 - Unreleased
+
+`mnemosyne-memory` 0.13.2, `mnemosyne-memory-core` 0.5.1,
+`mnemosyne-arena` 0.10.2, `mnemosyne-prof` 0.4.2, `mnemosyne-decay` 0.6.1,
+`mnemosyne-local` 0.10.1 and `mnemosyne-heap` 0.10.1; the facade raises its
+floors to them. Unwinding out of `GlobalAlloc` is undefined behaviour, so
+library code no longer panics on allocator paths:
+
+- [patch] core: `Segment::huge_mapping_suffix_from`'s three invariant checks
+  (reached from free and `usable_size`) abort through `abort_on_corruption`.
+- [patch] local: the remote-free reclaim slow path aborts on its invariant.
+- [patch] decay: a failed worker-thread spawn no longer panics from options
+  initialisation inside the first allocation. It clears `SPAWNED` and
+  publishes that generation's exit so shutdown waiters do not block, and the
+  next cadence change retries; explicit purges still reclaim.
+- [patch] prof: stack-interner invariants abort through one cold sink.
+- [patch] arena: the `no_std` corruption branches use the shared sink
+  instead of `panic!`; `AlignedVec`'s layout failure reports a capacity
+  overflow.
+- [patch] `clippy::expect_used` is denied in library code workspace-wide
+  (`allow-expect-in-tests` in `clippy.toml`); the remaining sites became
+  `unreachable!` for proved invariants or returned errors.
+
+## Mnemosyne 0.13.1 - 2026-12-22
 
 `mnemosyne-memory` 0.13.1, `mnemosyne-arena` 0.10.1 and `mnemosyne-prof`
 0.4.1; the facade raises its arena and profiler floors to the fixed releases.

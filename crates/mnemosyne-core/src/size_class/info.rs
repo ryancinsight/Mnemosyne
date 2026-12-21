@@ -70,7 +70,10 @@ impl SizeClassInfo {
 /// Returns an iterator-compatible array of [`SizeClassInfo`] for all classes.
 #[must_use]
 pub fn all_class_info() -> [SizeClassInfo; NUM_SIZE_CLASSES] {
-    core::array::from_fn(|class| SizeClassInfo::for_class(class).expect("class in range"))
+    core::array::from_fn(|class| {
+        SizeClassInfo::for_class(class)
+            .unwrap_or_else(|| unreachable!("class {class} is below NUM_SIZE_CLASSES"))
+    })
 }
 
 // Compile-time cross-check between `NUM_SIZE_CLASSES` and the piecewise

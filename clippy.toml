@@ -1,0 +1,2 @@
+# Tests may `expect`; library code may not (workspace `expect_used = "deny"`).
+allow-expect-in-tests = true

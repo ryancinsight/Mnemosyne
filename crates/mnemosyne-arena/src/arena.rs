@@ -284,14 +284,9 @@ fn resolve_huge_dealloc_segment(
         // `ptr`; this read recovers that candidate pointer for validation.
         let resolved = unsafe { mnemosyne_core::types::huge_back_pointer(ptr) };
         if resolved.is_null() || (resolved as usize) & (SEGMENT_ALIGN - 1) != 0 {
-            #[cfg(any(feature = "std", test))]
-            {
-                std::process::abort();
-            }
-            #[cfg(not(any(feature = "std", test)))]
-            {
-                panic!("Corrupt segment pointer detected in metadata slot");
-            }
+            mnemosyne_core::abort::abort_on_corruption(
+                "Corrupt segment pointer detected in metadata slot",
+            );
         }
         resolved
     } else {
@@ -308,14 +303,7 @@ fn resolve_huge_dealloc_segment(
         || aligned_addr < raw_ptr as usize
         || aligned_addr - (raw_ptr as usize) >= SEGMENT_ALIGN
     {
-        #[cfg(any(feature = "std", test))]
-        {
-            std::process::abort();
-        }
-        #[cfg(not(any(feature = "std", test)))]
-        {
-            panic!("Corrupt segment header invariants detected");
-        }
+        mnemosyne_core::abort::abort_on_corruption("Corrupt segment header invariants detected");
     }
 
     let huge_size = segment.huge_mapping_bytes.get();

@@ -1,3 +1,7 @@
+#![expect(
+    clippy::expect_used,
+    reason = "test helpers outside #[test] fns: a failed setup step fails the test"
+)]
 use core::alloc::Layout;
 use mnemosyne_backend::MemoryBackendWrapper;
 use mnemosyne_core::StandardPolicy;
