@@ -62,9 +62,10 @@ jobs:
       dispatch-package: ${{ inputs.package }}
       dispatch-version: ${{ inputs.version }}
 
-  # Release-safety default (ADR 0068): keep cohort-json empty at rest so
-  # incremental 0.x PRs merging to main never trigger unintended crates.io
-  # publications. Arm an explicit cohort in a reviewed release PR when ready.
+  # Release safety (Atlas ADR 0068): only the exact package/version pairs
+  # named in cohort-json can publish, and only while the sparse index lacks
+  # them, so merges that do not change this map publish nothing new. Each
+  # release PR replaces the map with its cohort (docs/roadmap-1.0.md).
   publish-pending:
     if: github.event_name == 'push' || github.event_name == 'schedule'
     uses: ryancinsight/atlas/.github/workflows/crates-publish-pending.yml@8a47e50309b770b7e7a89c81fafc1d13039df568
@@ -74,4 +75,5 @@ jobs:
     with:
       rust-toolchain: "1.97.0"
       semver-baseline-source: locked-registry
-      cohort-json: '{}'
+      tag-prefix: crate-
+      cohort-json: '{"mnemosyne-memory-core":"0.5.0","mnemosyne-backend":"0.7.0","mnemosyne-prof":"0.4.0","mnemosyne-hardened":"0.4.0","mnemosyne-arena":"0.10.0","mnemosyne-decay":"0.6.0","mnemosyne-local":"0.10.0","mnemosyne-heap":"0.10.0","mnemosyne-c-shim":"0.4.0","mnemosyne-memory":"0.13.0"}'

@@ -99,7 +99,7 @@ the cohort numbers in the table above and take a patch only when they change.
 
 | Version | Change | Exit |
 | --- | --- | --- |
-| 0.13.0 | Relabel the unreleased `1.0.0-rc.1`/`rc.2` cohort to the 0.13.0 cohort numbers; switch `themis`/`melinoe` to registry dependencies; raise floors to the newest releases (`eunomia` 0.13.8, `themis-topology` 0.11.6, `melinoe` 0.10.2, `windows-sys` 0.101) and refresh the lock; add licence files. Arm the cohort in the same release PR. tyche #236 and metis #736 require `1.0.0-rc.1` git versions; retarget them in the same window. | Ten crates published; fresh registry consumer builds; semver gate green. |
+| 0.13.0 | Relabel the unreleased `1.0.0-rc.1`/`rc.2` cohort to the 0.13.0 cohort numbers; switch `themis`/`melinoe` to registry dependencies; raise floors to the newest releases (`eunomia` 0.13.8, `themis-topology` 0.11.6, `melinoe` 0.10.2, `windows-sys` 0.101) and refresh the lock. Arm the cohort in the same release PR. tyche #236 and metis #736 require `1.0.0-rc.1` git versions; retarget them in the same window. | Ten crates published; fresh registry consumer builds; semver gate green. |
 | 0.13.1 | #393 `AlignedVec::reserve` ZST overflow and #394 profiler reset race (left to the in-flight series that filed them; taken here only if no PR appears). | Regression tests; Miri on the touched paths. |
 | 0.13.2 | No panic on allocation paths: route the listed `expect`s through `abort_on_corruption`, return errors where a caller can recover without changing a public signature (signature changes go to 0.14.0-f), deny `clippy::expect_used` in library code. | Clippy deny passes; fault-injection test for each former panic site. |
 | 0.13.3 | Backend Unix syscalls from `libc` (`MAP_ANON`, `MAP_PRIVATE`, `off_t`, `mmap`) instead of hand-written cfg tables, fixing Hurd, QNX, VxWorks and riscv32 glibc; ABI tests assert against `libc`. | Cross-target `cargo check` matrix; constant tests compare with `libc`. |
@@ -152,6 +152,8 @@ packages together).
   features) and should reach 1.0 before Mnemosyne 1.0, or 0.14.0-d moves them
   fully behind non-default features.
 - Native Windows and Apple runtime evidence needs owner hardware.
+- Licence text: no Atlas member ships `LICENSE-MIT`/`LICENSE-APACHE` in its
+  packages; settle it once for the stack in Atlas, then add the files here.
 - `rust-lang/miri#2686` (MN-LOCAL-MIRI-UB): record as a tooling limit with the
   Tree Borrows coverage, or wait for the fix.
 

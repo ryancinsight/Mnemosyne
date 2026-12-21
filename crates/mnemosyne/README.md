@@ -6,7 +6,7 @@ name is `mnemosyne`; the crates.io package is `mnemosyne-memory`.
 
 ```toml
 [dependencies]
-mnemosyne-memory = "1.0.0-rc.1"
+mnemosyne-memory = "0.13.0"
 ```
 
 ```rust

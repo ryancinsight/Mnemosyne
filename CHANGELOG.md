@@ -1,6 +1,25 @@
 # Changelog
 
-## Mnemosyne 1.0.0-rc.2 cohort - Unreleased
+## Mnemosyne 0.13.0 cohort - Unreleased
+
+Everything below ships as the 0.13.0 cohort: `mnemosyne-memory` 0.13.0,
+`mnemosyne-memory-core` 0.5.0, `mnemosyne-backend` 0.7.0, `mnemosyne-prof`
+0.4.0, `mnemosyne-hardened` 0.4.0, `mnemosyne-arena` 0.10.0,
+`mnemosyne-decay` 0.6.0, `mnemosyne-local` 0.10.0, `mnemosyne-heap` 0.10.0 and
+`mnemosyne-c-shim` 0.4.0 (`mnemosyne-build-util` stays 0.2.1). It was prepared
+on `main` as `1.0.0-rc.1`/`rc.2` and never published under those numbers; the
+1.0 ladder is [docs/roadmap-1.0.md](docs/roadmap-1.0.md).
+
+### Release
+
+- [minor] Relabelled the unpublished `1.0.0-rc.1` manifests, internal
+  requirements, `fuzz/` and benchmark path dependencies, and crate `README.md`
+  snippets to the 0.13.0 cohort numbers above.
+- [patch] `themis-topology` and `melinoe` are registry dependencies again
+  (`0.11.6` and `0.10.2` floors; the git sources and their `deny.toml`
+  allowances are gone), `eunomia` floor raised to `0.13.8`, `mnemosyne-arena`
+  moved to `windows-sys` `0.101`, and all three lockfiles refreshed to the
+  newest compatible releases.
 
 ### Breaking
 
@@ -134,39 +153,28 @@
   measurement window, and fixed `global_alloc_tests::stats` (`test_purge`
   concurrent TLS-teardown race + `lock_test()` poison recovery).
 
-## Mnemosyne 1.0.0-rc.1 cohort - Unreleased
+### Changed (CI and cleanup)
 
-### Changed
-
-- [major] Promoted the 10-crate publishable cohort to prerelease `1.0.0-rc.1`
-  (`mnemosyne-memory`, `mnemosyne-memory-core`, `mnemosyne-backend`,
-  `mnemosyne-prof`, `mnemosyne-hardened`, `mnemosyne-arena`, `mnemosyne-decay`,
-  `mnemosyne-local`, `mnemosyne-heap`, `mnemosyne-c-shim`), keeping
-  `mnemosyne-build-util` at `0.2.1`, internal `mnemosyne-benchmarks` and
-  `fuzz/` path dependencies synchronized, and the 9 cohort crate `README.md`
-  snippets updated to `"1.0.0-rc.1"`.
 - **Wave M4a–M4b (`#362`–`#363`)**: added hosted CI linting/testing and README
   docs for the opt-in default-OFF `cuda` feature (`~270 KiB` `.bss`, 10 TLS
   slots/thread, 5 CUDA decay sweeps, and 80% `TieredHeap` stack footprint
   removed by default), extracted `scratch/aligned_buf/tests.rs` (`mod.rs` 63
   LOC / ~13 body lines), eliminated 22 bare pointer casts via `.cast()`, and
   dropped an `unsafe` block in `BrandedVec::from_boxed_slice`.
-- **RC qualification status (Linux/CI)**: zero files `> 500` LOC under
+- **Qualification status (Linux/CI)**: zero files `> 500` LOC under
   `crates/`, zero non-test `Ordering::SeqCst`, `scripts/safety_ratchet.py`
   `0/0`, `wasm32-unknown-unknown` compilation checks across 7 crates, and
   hosted Miri SB/TB, Loom, TSan, ASan, and native `aarch64` suites green.
 
-### External Blockers Before Final `1.0.0`
+### External blockers before 1.0.0
 
-- `themis` (`0.11.x`) and `melinoe` (`0.10.x`) crates.io publication
-  (`MNEM-PROVIDER-PUBLISH-1`).
+- `melinoe`, `themis-topology` and `aequitas` types in the public API (see
+  the roadmap's 0.14.0-d slice).
 - Native Windows and Apple hardware sign-off receipts.
 - Upstream `rust-lang/miri#2686` (`MN-LOCAL-MIRI-UB`, Stacked Borrows on the
   `GlobalAlloc` facade).
 
-## Mnemosyne 0.13.0 cohort - Unreleased
-
-### Breaking
+### Breaking (cohort)
 
 - [minor] `mnemosyne-memory` 0.13.0, `mnemosyne-memory-core` 0.5.0,
   `mnemosyne-backend` 0.7.0, `mnemosyne-prof` 0.4.0, `mnemosyne-hardened` 0.4.0,
@@ -176,8 +184,8 @@
   - **Drop legacy `mnemosyne-core-03` compat shim (M3d)**: removed
     `mnemosyne-backend`'s dual `mnemosyne-memory-core 0.3.1` `MemoryBackend`
     implementations, `src/compat.rs`, `tests/compat.rs`, and the obsolete
-    `backend-compat.yml` workflow (`mnemosyne-backend 0.6.3` is the final
-    `0.6.x` release retaining the core `0.3` compat shim).
+    `backend-compat.yml` workflow (`mnemosyne-backend 0.6.2`, the last published
+    `0.6.x` release, keeps the core `0.3` compat shim).
   - **Cache-line / sector-isolated layout (M2c)**: `Page` is now
     `#[repr(C, align(64))]` and `Segment` is `#[repr(C, align(128))]` with
     `SectorPad` isolating metadata regions (changes `#[repr(C)]` layout/ABI).
@@ -207,9 +215,7 @@
   unreachable zero-seed `SystemTime` fallback and bare `as u64` cast), and
   synced 8 crate `README.md` dependency snippets to the `0.13.0` cohort.
 
-## Unreleased
-
-### Changed
+### Changed (planned as 0.12.x patches, never published; ships in 0.13.0)
 
 - [patch] `mnemosyne-memory` 0.12.1, `mnemosyne-memory-core` 0.4.1,
   `mnemosyne-prof` 0.3.1, `mnemosyne-backend` 0.6.3, `mnemosyne-arena` 0.9.1,
@@ -232,6 +238,8 @@
   - **Architecture cleanup**: moved `pool.rs`, `cuda.rs`, and `page.rs`
     bodies into cohesive child modules (`MN-MODULE-ROOT-BODIES`), and consolidated
     huge-pool concurrency tests under `src/segment/tests_huge_pool/`.
+
+## Mnemosyne 0.12.0 cohort - 2026-12-17
 
 ### Breaking
 
