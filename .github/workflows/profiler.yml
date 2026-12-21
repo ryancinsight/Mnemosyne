@@ -45,10 +45,13 @@ jobs:
             git -C "$dir" rev-parse HEAD
             dest="$dir/crates/mnemosyne-prof/examples"
             bin="$dir/crates/mnemosyne-prof/src/bin"
-            mkdir -p "$dest" "$bin"
+            facade="$dir/crates/mnemosyne/src/bin"
+            mkdir -p "$dest" "$bin" "$facade"
             # A normal binary avoids feature unification with dev dependencies.
             cp scripts/profiler_pairs.rs "$bin/profiler_direct.rs"
             (cd "$dir" && cargo build --locked --release -p mnemosyne-prof --bin profiler_direct)
+            cp scripts/profiler_pairs.allocator.rs "$facade/allocator_direct.rs"
+            (cd "$dir" && cargo build --locked --release -p mnemosyne-memory --no-default-features --bin allocator_direct)
             cp scripts/profiler_pairs.rs "$dest/"
             cp scripts/profiler_pairs.allocator.rs "$dest/allocator_pairs.rs"
             (cd "$dir" && cargo build --locked --release -p mnemosyne-prof --features std_tls --example profiler_pairs --example allocator_pairs)
@@ -59,7 +62,10 @@ jobs:
           echo "Facade feature set (std_tls)"
           python3 scripts/profiler_pairs.py "$RUNNER_TEMP/base/target/release/examples/profiler_pairs" \
             "$PWD/target/release/examples/profiler_pairs"
-          echo "Mnemosyne GlobalAlloc (64-byte blocks)"
+          echo "Mnemosyne GlobalAlloc (64-byte blocks, no default features)"
+          python3 scripts/profiler_pairs.py "$RUNNER_TEMP/base/target/release/allocator_direct" \
+            "$PWD/target/release/allocator_direct" --allocator
+          echo "Mnemosyne GlobalAlloc (64-byte blocks, default features)"
           python3 scripts/profiler_pairs.py "$RUNNER_TEMP/base/target/release/examples/allocator_pairs" \
             "$PWD/target/release/examples/allocator_pairs" --allocator
       - name: Run profiler tests with portable TLS
