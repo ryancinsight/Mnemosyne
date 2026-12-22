@@ -190,7 +190,7 @@ impl<T: ScratchElement> AlignedVec<T> {
     /// if it does not end with `suffix`.
     #[deprecated(
         since = "0.10.5",
-        note = "call the `[T]::strip_suffix` slice method (`v.as_slice().strip_suffix(..)`); this inherent duplicate is removed in Mnemosyne 0.19.0, after which `v.strip_suffix(..)` reaches the slice method through `Deref`; the slice method is generic over the prefix, so pass a slice (`&other[..]`), not `&AlignedVec` or `&Vec`"
+        note = "call the `[T]::strip_suffix` slice method (`v.as_slice().strip_suffix(..)`); this inherent duplicate is removed in Mnemosyne 0.19.0, after which `v.strip_suffix(..)` reaches the slice method through `Deref`; the slice method is generic over the suffix, so pass a slice (`&other[..]`), not `&AlignedVec` or `&Vec`"
     )]
     #[inline]
     #[must_use]
