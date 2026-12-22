@@ -149,7 +149,13 @@ pub(super) fn intern_stack(generation: Generation, frames: &[FramePtr]) -> Optio
     }
     let id = if let Some(local_id) = interner.free_ids.pop() {
         let id = StackId::new(shard, local_id);
-        interner.entries[local_id as usize] = Some(StackEntry {
+        // A freed id always names an existing slot; a missing one means the
+        // interner is corrupt, which aborts rather than panicking on the
+        // allocation path.
+        let Some(slot) = interner.entries.get_mut(local_id as usize) else {
+            interner_invariant("stack interner free id has no slot")
+        };
+        *slot = Some(StackEntry {
             frames: Arc::clone(&arc),
             refs: 1,
         });

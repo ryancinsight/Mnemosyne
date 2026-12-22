@@ -2,15 +2,20 @@
 
 ## Mnemosyne 0.13.5 - Unreleased
 
-`mnemosyne-memory` 0.13.5, `mnemosyne-memory-core` 0.5.3 and
-`mnemosyne-local` 0.10.2; the facade raises its core and local floors.
+`mnemosyne-memory` 0.13.5, `mnemosyne-memory-core` 0.5.3,
+`mnemosyne-local` 0.10.2 and `mnemosyne-prof` 0.4.3; the facade raises its
+core, local and profiler floors.
 
 - [patch] core and local: page lookups from a runtime index
   (`Page::page_in_segment`, the alloc-count updates, page initialisation,
   realloc and fresh-page selection) use pointer offsets under their existing
-  in-range contracts instead of checked `pages[i]` indexing. A full-LTO
-  release build no longer has a `panic_bounds_check` branch on the `alloc`
-  or `dealloc` path, where unwinding out of `GlobalAlloc` is undefined.
+  in-range contracts instead of checked `pages[i]` indexing, and the cold
+  bin-statistics fallbacks and the profiler's stack interner use guarded
+  lookups. A full-LTO release build of `alloc` and `dealloc`, with their
+  cold helpers, now has no panic branch in Mnemosyne's own code (unwinding
+  out of `GlobalAlloc` is undefined). The opt-in sampling profiler's stack
+  capture still takes the `backtrace` crate's global lock, whose own poison
+  `unwrap` and guard assertion remain.
 - [patch] local: the nine double-free and corruption checks on the free,
   per-CPU cache and realloc paths abort through the one cold
   `abort_on_corruption` sink instead of inline `std::process::abort()`

@@ -278,8 +278,9 @@ fn record_alloc_cold(class: usize, class_u16: u16, adjusted_bytes: u64) {
         // SAFETY: `ptr` is this thread's live `ThreadBinStats` and
         // `record_alloc` does not re-enter `THREAD_STATS`.
         unsafe { (*ptr).record_alloc(class_u16, adjusted_bytes) };
-    } else {
-        let entry = &ALLOC_COUNTERS[class];
+    } else if let Some(entry) = ALLOC_COUNTERS.get(class) {
+        // `get`, not `[class]`: the caller already bounds `class`, and a
+        // checked index would leave a panic branch on the allocation path.
         entry.alloc_count.fetch_add(1, Ordering::Relaxed);
         entry
             .requested_bytes
@@ -295,10 +296,9 @@ fn record_dealloc_cold(class: usize, class_u16: u16) {
         // SAFETY: `ptr` is this thread's live `ThreadBinStats` and
         // `record_dealloc` does not re-enter `THREAD_STATS`.
         unsafe { (*ptr).record_dealloc(class_u16) };
-    } else {
-        DEALLOC_COUNTERS[class]
-            .dealloc_count
-            .fetch_add(1, Ordering::Relaxed);
+    } else if let Some(entry) = DEALLOC_COUNTERS.get(class) {
+        // `get`, not `[class]`: see `record_alloc_cold`.
+        entry.dealloc_count.fetch_add(1, Ordering::Relaxed);
     }
 }
 
