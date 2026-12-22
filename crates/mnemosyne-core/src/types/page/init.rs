@@ -273,7 +273,7 @@ impl Page {
     ) {
         debug_assert!(page_index < crate::constants::PAGES_PER_SEGMENT);
         // SAFETY: caller guarantees a valid header and in-range index.
-        let page = unsafe { &raw mut (*segment).pages[page_index] };
+        let page = unsafe { Self::page_in_segment(segment, page_index) };
 
         // SAFETY: valid header and in-range index, forwarded unchanged.
         unsafe { Self::set_alloc_count_in_segment(segment, page_index, 0) };

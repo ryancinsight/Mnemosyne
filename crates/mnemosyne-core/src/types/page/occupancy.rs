@@ -85,7 +85,7 @@ impl Page {
         // SAFETY: valid header and in-range index per this function's contract,
         // so the projection stays inside the segment and inherits its
         // provenance.
-        let page = unsafe { &raw mut (*segment).pages[page_index] };
+        let page = unsafe { Self::page_in_segment(segment, page_index) };
         let old_count = unsafe { (*page).alloc_count };
         unsafe {
             Self::update_alloc_count_in_segment(segment, page, page_index, old_count, count_u32)
@@ -120,7 +120,7 @@ impl Page {
     pub unsafe fn increment_alloc_count_in_segment(segment: *mut Segment, page_index: usize) {
         debug_assert!(page_index < crate::constants::PAGES_PER_SEGMENT);
         // SAFETY: valid header and in-range index, as above.
-        let page = unsafe { &raw mut (*segment).pages[page_index] };
+        let page = unsafe { Self::page_in_segment(segment, page_index) };
         // SAFETY: `page` addresses initialized page metadata inside `segment`.
         let old = unsafe { (*page).alloc_count };
         let new_count = old.checked_add(1).unwrap_or_else(|| {
@@ -139,7 +139,7 @@ impl Page {
     pub unsafe fn decrement_alloc_count_in_segment(segment: *mut Segment, page_index: usize) {
         debug_assert!(page_index < crate::constants::PAGES_PER_SEGMENT);
         // SAFETY: valid header and in-range index, as above.
-        let page = unsafe { &raw mut (*segment).pages[page_index] };
+        let page = unsafe { Self::page_in_segment(segment, page_index) };
         // SAFETY: `page` addresses initialized page metadata inside `segment`.
         let old = unsafe { (*page).alloc_count };
         let new_count = old.checked_sub(1).unwrap_or_else(|| {

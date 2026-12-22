@@ -2,9 +2,15 @@
 
 ## Mnemosyne 0.13.5 - Unreleased
 
-`mnemosyne-memory` 0.13.5 and `mnemosyne-local` 0.10.2; the facade raises its
-local floor.
+`mnemosyne-memory` 0.13.5, `mnemosyne-memory-core` 0.5.3 and
+`mnemosyne-local` 0.10.2; the facade raises its core and local floors.
 
+- [patch] core and local: page lookups from a runtime index
+  (`Page::page_in_segment`, the alloc-count updates, page initialisation,
+  realloc and fresh-page selection) use pointer offsets under their existing
+  in-range contracts instead of checked `pages[i]` indexing. A full-LTO
+  release build no longer has a `panic_bounds_check` branch on the `alloc`
+  or `dealloc` path, where unwinding out of `GlobalAlloc` is undefined.
 - [patch] local: the nine double-free and corruption checks on the free,
   per-CPU cache and realloc paths abort through the one cold
   `abort_on_corruption` sink instead of inline `std::process::abort()`
@@ -15,8 +21,8 @@ local floor.
   writing.
 - [patch] `Mnemosyne`'s `GlobalAlloc` forwards to
   `MnemosyneAllocator<StandardPolicy>` instead of repeating its body; the
-  forwarding inlines away. A release LTO build is 128 bytes smaller and an
-  alloc/free loop is no slower.
+  forwarding inlines away. With the bounds-check change above, a release LTO
+  build is 740 bytes smaller and an alloc/free loop is no slower.
 
 ## Mnemosyne 0.13.4 - 2026-12-22
 
