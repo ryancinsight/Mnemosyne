@@ -307,11 +307,15 @@ jobs:
   # added here only once they actually pass; the excluded ones are tracked
   # rather than silently absent.
   miri:
-    name: Miri (aliasing and leak checking)
+    name: Miri (${{ matrix.shard }})
     needs: changes
     if: (github.event_name != 'pull_request' || github.event.pull_request.draft == false) && (github.event_name == 'schedule' || needs.changes.outputs.code == 'true')
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [arena-core, local, heap-prof, decay-backend, facade]
     steps:
       - name: Check out the tested revision
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -319,15 +323,11 @@ jobs:
           persist-credentials: false
 
       # PR runs scope Miri to the unsafe-bearing crates the PR actually
-      # touches instead of the full 14-step, ~45 min full sweep below after adding
-      # prof and facade Tree Borrows harnesses -- the full sweep still runs on every push to main
-      # and on the weekly schedule above, so an untouched crate is never
+      # touches instead of the full 14-step sweep below -- the full sweep
+      # still runs in parallel across all 5 matrix shards on every push to
+      # main and on the weekly schedule above, so an untouched crate is never
       # unverified for long. A PR touching none of these crates still runs
-      # Miri, on the representative fast subset (mnemosyne-local): the job's
-      # own history names it as the crate the aliasing defects actually lived
-      # in (MN-440/442/443/445), and its measured cost is small -- 36s
-      # Stacked Borrows + 172s Tree Borrows -- so "representative" here means
-      # both fast and evidentially relevant, not merely convenient.
+      # Miri, on the representative fast subset (mnemosyne-local).
       - name: Determine PR-scoped Miri crates
         id: scope
         if: github.event_name == 'pull_request'
@@ -348,21 +348,43 @@ jobs:
           if [ -z "$groups" ]; then
             groups="local"
           fi
+          run_shard="false"
+          case "${{ matrix.shard }}" in
+            arena-core)
+              echo " $groups " | grep -qE ' (arena|core) ' && run_shard="true"
+              ;;
+            local)
+              echo " $groups " | grep -q ' local ' && run_shard="true"
+              ;;
+            heap-prof)
+              echo " $groups " | grep -qE ' (heap|prof) ' && run_shard="true"
+              ;;
+            decay-backend)
+              echo " $groups " | grep -q ' decaybackend ' && run_shard="true"
+              ;;
+            facade)
+              echo " $groups " | grep -qE ' (facade|local|core|arena|prof|decaybackend) ' && run_shard="true"
+              ;;
+          esac
           echo "groups=$groups" >> "$GITHUB_OUTPUT"
-          echo "PR-scoped Miri crates: $groups"
+          echo "run_shard=$run_shard" >> "$GITHUB_OUTPUT"
+          echo "PR-scoped Miri crates: $groups (shard=${{ matrix.shard }}, run=$run_shard)"
 
       - name: Install the Miri nightly toolchain
+        if: github.event_name != 'pull_request' || steps.scope.outputs.run_shard == 'true'
         uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4
         with:
           toolchain: nightly
           components: miri
 
       - name: Cache Cargo artifacts
+        if: github.event_name != 'pull_request' || steps.scope.outputs.run_shard == 'true'
         uses: Swatinem/rust-cache@23869a5bd66c73db3c0ac40331f3206eb23791dc # v2.9.1
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Install cargo-nextest
+        if: github.event_name != 'pull_request' || steps.scope.outputs.run_shard == 'true'
         uses: taiki-e/install-action@a6b2e2dcd845ddd7f509ce4f3ed3d922b80cc5d9 # v2.84.0
         with:
           tool: nextest@0.9.140
@@ -382,7 +404,7 @@ jobs:
       # leak checking over the unit tests, whereas exhaustive interleaving
       # coverage is loom's job and is tracked as MN-433.
       - name: Miri — arena
-        if: github.event_name != 'pull_request' || contains(steps.scope.outputs.groups, 'arena')
+        if: matrix.shard == 'arena-core' && (github.event_name != 'pull_request' || contains(steps.scope.outputs.groups, 'arena'))
         env:
           MIRIFLAGS: -Zmiri-disable-isolation
         run: >-
@@ -398,7 +420,7 @@ jobs:
       # still rejected it, so a single-model gate would have certified a
       # still-broken fix.
       - name: Miri — core (Stacked Borrows)
-        if: github.event_name != 'pull_request' || contains(steps.scope.outputs.groups, 'core')
+        if: matrix.shard == 'arena-core' && (github.event_name != 'pull_request' || contains(steps.scope.outputs.groups, 'core'))
         env:
           MIRIFLAGS: -Zmiri-disable-isolation
         run: >-
@@ -406,7 +428,7 @@ jobs:
           --profile miri
 
       - name: Miri — core (Tree Borrows)
-        if: github.event_name != 'pull_request' || contains(steps.scope.outputs.groups, 'core')
+        if: matrix.shard == 'arena-core' && (github.event_name != 'pull_request' || contains(steps.scope.outputs.groups, 'core'))
         env:
           MIRIFLAGS: -Zmiri-disable-isolation -Zmiri-tree-borrows
         run: >-
@@ -452,7 +474,7 @@ jobs:
       # orphan segments with live blocks, so a real allocator leak remains a
       # failing Miri leak report.
       - name: Miri — local (Stacked Borrows)
-        if: github.event_name != 'pull_request' || contains(steps.scope.outputs.groups, 'local')
+        if: matrix.shard == 'local' && (github.event_name != 'pull_request' || contains(steps.scope.outputs.groups, 'local'))
         env:
           MIRIFLAGS: -Zmiri-disable-isolation
         run: >-
@@ -460,7 +482,7 @@ jobs:
           --profile miri
 
       - name: Miri — local (Tree Borrows)
-        if: github.event_name != 'pull_request' || contains(steps.scope.outputs.groups, 'local')
+        if: matrix.shard == 'local' && (github.event_name != 'pull_request' || contains(steps.scope.outputs.groups, 'local'))
         env:
           MIRIFLAGS: -Zmiri-disable-isolation -Zmiri-tree-borrows
         run: >-
@@ -468,7 +490,7 @@ jobs:
           --profile miri
 
       - name: Miri — heap (Stacked Borrows)
-        if: github.event_name != 'pull_request' || contains(steps.scope.outputs.groups, 'heap')
+        if: matrix.shard == 'heap-prof' && (github.event_name != 'pull_request' || contains(steps.scope.outputs.groups, 'heap'))
         env:
           MIRIFLAGS: -Zmiri-disable-isolation
         run: >-
@@ -476,7 +498,7 @@ jobs:
           --profile miri
 
       - name: Miri — heap (Tree Borrows)
-        if: github.event_name != 'pull_request' || contains(steps.scope.outputs.groups, 'heap')
+        if: matrix.shard == 'heap-prof' && (github.event_name != 'pull_request' || contains(steps.scope.outputs.groups, 'heap'))
         env:
           MIRIFLAGS: -Zmiri-disable-isolation -Zmiri-tree-borrows
         run: >-
@@ -484,7 +506,7 @@ jobs:
           --profile miri
 
       - name: Miri — prof (Stacked Borrows)
-        if: github.event_name != 'pull_request' || contains(steps.scope.outputs.groups, 'prof')
+        if: matrix.shard == 'heap-prof' && (github.event_name != 'pull_request' || contains(steps.scope.outputs.groups, 'prof'))
         env:
           MIRIFLAGS: -Zmiri-disable-isolation
         run: >-
@@ -492,7 +514,7 @@ jobs:
           --profile miri
 
       - name: Miri — prof (Tree Borrows)
-        if: github.event_name != 'pull_request' || contains(steps.scope.outputs.groups, 'prof')
+        if: matrix.shard == 'heap-prof' && (github.event_name != 'pull_request' || contains(steps.scope.outputs.groups, 'prof'))
         env:
           MIRIFLAGS: -Zmiri-disable-isolation -Zmiri-tree-borrows
         run: >-
@@ -516,7 +538,7 @@ jobs:
       # x86_64-unknown-linux-gnu under `--cfg miri`, which reproduces that
       # build without needing a Linux host.
       - name: Miri — decay and backend (Stacked Borrows)
-        if: github.event_name != 'pull_request' || contains(steps.scope.outputs.groups, 'decaybackend')
+        if: matrix.shard == 'decay-backend' && (github.event_name != 'pull_request' || contains(steps.scope.outputs.groups, 'decaybackend'))
         env:
           MIRIFLAGS: -Zmiri-disable-isolation
         run: >-
@@ -524,7 +546,7 @@ jobs:
           --locked --profile miri
 
       - name: Miri — decay and backend (Tree Borrows)
-        if: github.event_name != 'pull_request' || contains(steps.scope.outputs.groups, 'decaybackend')
+        if: matrix.shard == 'decay-backend' && (github.event_name != 'pull_request' || contains(steps.scope.outputs.groups, 'decaybackend'))
         env:
           MIRIFLAGS: -Zmiri-disable-isolation -Zmiri-tree-borrows
         run: >-
@@ -541,7 +563,7 @@ jobs:
       # run reports a violation inside the standard library's own `System`
       # allocator, unrelated to the wrapper.
       - name: Miri — counting allocator (Stacked Borrows)
-        if: github.event_name != 'pull_request' || contains(steps.scope.outputs.groups, 'facade')
+        if: matrix.shard == 'facade' && (github.event_name != 'pull_request' || contains(steps.scope.outputs.groups, 'facade'))
         env:
           MIRIFLAGS: -Zmiri-disable-isolation
         run: >-
@@ -549,7 +571,7 @@ jobs:
           --profile miri -E 'binary(counting_allocator)'
 
       - name: Miri — counting allocator (Tree Borrows)
-        if: github.event_name != 'pull_request' || contains(steps.scope.outputs.groups, 'facade')
+        if: matrix.shard == 'facade' && (github.event_name != 'pull_request' || contains(steps.scope.outputs.groups, 'facade'))
         env:
           MIRIFLAGS: -Zmiri-disable-isolation -Zmiri-tree-borrows
         run: >-
@@ -571,13 +593,14 @@ jobs:
       # is not called by this binary and has its own Miri steps above).
       - name: Miri — facade allocator harness (Tree Borrows)
         if: >-
-          github.event_name != 'pull_request'
+          matrix.shard == 'facade' &&
+          (github.event_name != 'pull_request'
           || contains(steps.scope.outputs.groups, 'facade')
           || contains(steps.scope.outputs.groups, 'local')
           || contains(steps.scope.outputs.groups, 'core')
           || contains(steps.scope.outputs.groups, 'arena')
           || contains(steps.scope.outputs.groups, 'prof')
-          || contains(steps.scope.outputs.groups, 'decaybackend')
+          || contains(steps.scope.outputs.groups, 'decaybackend'))
         env:
           MIRIFLAGS: -Zmiri-disable-isolation -Zmiri-tree-borrows
         run: >-
