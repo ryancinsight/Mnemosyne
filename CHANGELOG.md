@@ -18,7 +18,7 @@
   now reports `None` for a page size that is not a power of two. The arena
   no longer depends on `windows-sys`.
 
-## Mnemosyne 0.13.3 - Unreleased
+## Mnemosyne 0.13.3 - 2026-12-22
 
 `mnemosyne-memory` 0.13.3 and `mnemosyne-backend` 0.7.1; the facade raises
 its backend floor to the fixed release.
