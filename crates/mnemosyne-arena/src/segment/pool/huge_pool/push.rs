@@ -2,7 +2,7 @@
 //! free huge mapping to its NUMA-node size bucket when the advisory budgets
 //! permit.
 
-use super::super::numa_bucket::bucket_index as numa_bucket;
+use super::super::numa_bucket::{bucket_index as numa_bucket, bucket_slot};
 use super::GlobalHugePool;
 use super::bucket::{huge_bucket_band, huge_bucket_index};
 use mnemosyne_core::types::Segment;
@@ -27,7 +27,7 @@ impl GlobalHugePool {
 
         let node = numa_bucket(numa_node);
         let bucket_idx = huge_bucket_index(size);
-        let pool_node = &self.nodes[node];
+        let pool_node = &self.nodes[bucket_slot(node)];
         let bucket = &pool_node.buckets[bucket_idx];
         let band = huge_bucket_band(size, bucket_idx);
 

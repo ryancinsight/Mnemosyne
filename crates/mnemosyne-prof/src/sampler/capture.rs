@@ -8,7 +8,9 @@ pub(super) const MAX_STACK_FRAMES: usize = 32;
 
 pub(super) fn capture_stack(generation: Generation) -> Option<StackId> {
     let (frames, len) = capture_stack_frames();
-    intern_stack(generation, &frames[..len])
+    // `len <= MAX_STACK_FRAMES` by construction; `get` keeps a slice-index
+    // panic off the allocation path.
+    intern_stack(generation, frames.get(..len).unwrap_or(&frames))
 }
 
 fn capture_stack_frames() -> ([FramePtr; MAX_STACK_FRAMES], usize) {
@@ -18,10 +20,10 @@ fn capture_stack_frames() -> ([FramePtr; MAX_STACK_FRAMES], usize) {
     backtrace::trace(|frame| {
         let ip = FramePtr::new(frame.ip());
         if !ip.is_null() {
-            if len == MAX_STACK_FRAMES {
+            let Some(slot) = frames.get_mut(len) else {
                 return false;
-            }
-            frames[len] = ip;
+            };
+            *slot = ip;
             len += 1;
         }
         len < MAX_STACK_FRAMES

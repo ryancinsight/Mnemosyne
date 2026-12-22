@@ -2,7 +2,7 @@
 //! NUMA-node bucket and releases the retained mappings to the OS through the
 //! allocating backend.
 
-use super::super::numa_bucket::NUMA_BUCKETS;
+use super::super::numa_bucket::{NUMA_BUCKETS, bucket_slot};
 use super::GlobalHugePool;
 use super::bucket::HUGE_SIZE_BUCKETS;
 
@@ -21,7 +21,7 @@ impl GlobalHugePool {
     pub(crate) unsafe fn purge_counted<B: mnemosyne_core::MemoryBackend>(&self) -> usize {
         let mut released_bytes = 0usize;
         for node in 0..NUMA_BUCKETS {
-            let pool_node = &self.nodes[node];
+            let pool_node = &self.nodes[bucket_slot(node)];
             for bucket_idx in 0..HUGE_SIZE_BUCKETS {
                 let bucket = &pool_node.buckets[bucket_idx];
                 let mut bucket_released_count = 0usize;
@@ -82,7 +82,7 @@ impl GlobalHugePool {
     #[cfg(test)]
     pub(crate) fn check_and_repush_bucket(&self, node: usize, bucket_idx: usize, max_bytes: usize) {
         use super::super::node_huge_bucket::HugeBucketBand;
-        let bucket = &self.nodes[node].buckets[bucket_idx];
+        let bucket = &self.nodes[bucket_slot(node)].buckets[bucket_idx];
         for (band, (mut head, _count, bytes)) in
             HugeBucketBand::ALL.into_iter().zip(bucket.take_all())
         {
@@ -113,7 +113,7 @@ impl GlobalHugePool {
         max_bytes: usize,
     ) {
         use super::super::node_huge_bucket::HugeBucketBand;
-        let bucket = &self.nodes[node].buckets[bucket_idx];
+        let bucket = &self.nodes[bucket_slot(node)].buckets[bucket_idx];
         for band in HugeBucketBand::ALL {
             let bytes = bucket.retained_bytes(band);
             assert!(

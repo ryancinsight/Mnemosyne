@@ -4,7 +4,7 @@
 //! in a single splice.
 
 use super::super::node_huge_bucket::{HugeBucketBand, NodeHugeBucket};
-use super::super::numa_bucket::{bucket_index as numa_bucket, steal_from};
+use super::super::numa_bucket::{bucket_index as numa_bucket, bucket_slot, steal_from};
 use super::GlobalHugePool;
 use super::bucket::{HUGE_POP_FIT_CAP, HUGE_SIZE_BUCKETS, huge_bucket_band, huge_bucket_index};
 use mnemosyne_core::types::Segment;
@@ -50,7 +50,7 @@ impl GlobalHugePool {
         node: usize,
         start_bucket: usize,
     ) -> Option<*mut Segment> {
-        let pool_node = &self.nodes[node];
+        let pool_node = &self.nodes[bucket_slot(node)];
         if pool_node
             .total_count
             .value

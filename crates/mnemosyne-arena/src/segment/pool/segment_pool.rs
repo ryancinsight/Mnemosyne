@@ -4,7 +4,9 @@
 use crate::numa::current_numa_node;
 use crate::segment::pool::SegmentPoolStats;
 use crate::segment::pool::list::NodeSegmentPool;
-use crate::segment::pool::numa_bucket::{NUMA_BUCKETS, bucket_index as numa_bucket, steal_from};
+use crate::segment::pool::numa_bucket::{
+    NUMA_BUCKETS, bucket_index as numa_bucket, bucket_slot, steal_from,
+};
 use mnemosyne_core::types::Segment;
 
 /// A NUMA-aware reclamation-safe global pool of free segments partitioned by socket node.
@@ -35,7 +37,7 @@ impl GlobalSegmentPool {
         let node = numa_bucket(unsafe { (*segment).numa_node });
         // SAFETY: `segment` is valid, initialized, and exclusively owned per
         // this function's contract, which is exactly the node pool's contract.
-        unsafe { self.nodes[node].push_unbounded(segment) };
+        unsafe { self.nodes[bucket_slot(node)].push_unbounded(segment) };
     }
 
     /// Pushes a segment back to its originating NUMA node pool if retention limit permits.
@@ -51,7 +53,7 @@ impl GlobalSegmentPool {
         let node = numa_bucket(unsafe { (*segment).numa_node });
         // SAFETY: `segment` is valid, initialized, and exclusively owned per
         // this function's contract, which is exactly the node pool's contract.
-        unsafe { self.nodes[node].try_push_retained(segment) }
+        unsafe { self.nodes[bucket_slot(node)].try_push_retained(segment) }
     }
 
     /// Pushes a pre-linked chain back in one lock acquisition, without applying
@@ -72,7 +74,7 @@ impl GlobalSegmentPool {
         let node = numa_bucket(unsafe { (*head).numa_node });
         // SAFETY: forwarded contract — an exclusively-owned chain whose
         // ownership transfers to the node pool.
-        unsafe { self.nodes[node].push_chain_unbounded(head, tail, len) };
+        unsafe { self.nodes[bucket_slot(node)].push_chain_unbounded(head, tail, len) };
     }
 
     /// [`Self::push_chain_unbounded`] for a caller that must not wait on the
@@ -92,7 +94,7 @@ impl GlobalSegmentPool {
         // SAFETY: as `push_chain_unbounded` — `head` is a live owned `Segment`.
         let node = numa_bucket(unsafe { (*head).numa_node });
         // SAFETY: forwarded contract — as `push_chain_unbounded`.
-        unsafe { self.nodes[node].try_push_chain_unbounded(head, tail, len) }
+        unsafe { self.nodes[bucket_slot(node)].try_push_chain_unbounded(head, tail, len) }
     }
 
     /// [`Self::try_push_retained`] for a caller that must not wait on the
@@ -109,7 +111,7 @@ impl GlobalSegmentPool {
         let node = numa_bucket(unsafe { (*segment).numa_node });
         // SAFETY: `segment` is valid, initialized, and exclusively owned per
         // this function's contract, which is exactly the node pool's contract.
-        unsafe { self.nodes[node].try_push_retained_without_waiting(segment) }
+        unsafe { self.nodes[bucket_slot(node)].try_push_retained_without_waiting(segment) }
     }
 
     /// Pops a segment from the calling thread's NUMA node pool, stealing from other nodes if empty.
@@ -117,7 +119,7 @@ impl GlobalSegmentPool {
     pub fn pop(&self) -> Option<*mut Segment> {
         let mut node = numa_bucket(current_numa_node());
         // 1. Try local node first
-        if let Some(segment) = self.nodes[node].pop() {
+        if let Some(segment) = self.nodes[bucket_slot(node)].pop() {
             return Some(segment);
         }
         // Local node cache miss: refresh our TLS cached NUMA node ID in case we migrated,
@@ -150,19 +152,19 @@ impl GlobalSegmentPool {
         #[cfg(feature = "std")]
         if refreshed && new_node != node {
             node = new_node;
-            if let Some(segment) = self.nodes[node].pop() {
+            if let Some(segment) = self.nodes[bucket_slot(node)].pop() {
                 return Some(segment);
             }
         }
         #[cfg(not(feature = "std"))]
         if new_node != node {
             node = new_node;
-            if let Some(segment) = self.nodes[node].pop() {
+            if let Some(segment) = self.nodes[bucket_slot(node)].pop() {
                 return Some(segment);
             }
         }
         // 2. Steal from other nodes.
-        steal_from(node, |other| self.nodes[other].pop())
+        steal_from(node, |other| self.nodes[bucket_slot(other)].pop())
     }
 
     /// The per-NUMA-node sub-pools, for sweeps that detach each node's chain
@@ -201,7 +203,7 @@ impl GlobalSegmentPool {
     #[inline]
     pub(crate) fn record_purge(&self, count: usize) {
         let node = numa_bucket(current_numa_node());
-        self.nodes[node].record_purge(count);
+        self.nodes[bucket_slot(node)].record_purge(count);
     }
 
     /// Cumulative segments whose physical backing a confirmed `page_reset` released while they stayed cached, summed over nodes.
@@ -219,7 +221,7 @@ impl GlobalSegmentPool {
     #[inline]
     pub(crate) fn record_reset(&self, count: usize) {
         let node = numa_bucket(current_numa_node());
-        self.nodes[node].record_reset(count);
+        self.nodes[bucket_slot(node)].record_reset(count);
     }
 
     /// Cumulative purge-and-retry attempts after a first OS allocation
@@ -245,7 +247,7 @@ impl GlobalSegmentPool {
     #[inline]
     pub(crate) fn record_oom_retry(&self, succeeded: bool) {
         let node = numa_bucket(current_numa_node());
-        self.nodes[node].record_oom_retry(succeeded);
+        self.nodes[bucket_slot(node)].record_oom_retry(succeeded);
     }
 
     /// Returns a point-in-time snapshot of the pool's key counters.

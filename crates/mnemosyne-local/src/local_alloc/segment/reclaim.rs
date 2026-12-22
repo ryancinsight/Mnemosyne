@@ -210,8 +210,15 @@ impl<B: HasSegmentPool> ThreadAllocator<B> {
 
                     if (*pg).alloc_count == 0 && ((*pg).list_state == 1 || (*pg).list_state == 2) {
                         let class = (*pg).size_class.index();
-                        let is_only_active =
-                            crate::free_helpers::is_sole_active_page(self.active_pages[class], pg);
+                        // `get`: a page's size class always indexes
+                        // `active_pages`, and a checked index would leave a
+                        // panic branch on the free path.
+                        let Some(&active) = self.active_pages.get(class) else {
+                            mnemosyne_core::abort::abort_on_corruption(
+                                "reclaim: page size class out of range",
+                            )
+                        };
+                        let is_only_active = crate::free_helpers::is_sole_active_page(active, pg);
                         if !is_only_active {
                             let pg_ptr = NonNull::new_unchecked(pg);
                             if (*pg).list_state == 1 {
