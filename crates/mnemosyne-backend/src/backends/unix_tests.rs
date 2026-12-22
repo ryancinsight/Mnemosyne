@@ -198,4 +198,10 @@ fn linux_map_anon_matches_kernel_abi() {
     assert_eq!(MAP_ANON, 0x20);
     assert_eq!(MAP_PRIVATE, 0x02);
     assert_eq!((PROT_NONE, PROT_READ, PROT_WRITE), (0, 1, 2));
+    assert_eq!(
+        (libc::MADV_DONTNEED, libc::MADV_FREE, libc::MADV_HUGEPAGE),
+        (4, 8, 14)
+    );
+    #[cfg(any(target_pointer_width = "64", target_env = "musl"))]
+    assert_eq!(core::mem::size_of::<libc::off_t>(), 8);
 }
