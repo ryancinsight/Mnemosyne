@@ -12,7 +12,8 @@ deprecated item keeps its value and behaviour. A `#[deprecated]` on a
 wrapper (function, constant or type alias) in its place.
 
 - [patch] backend: the five `Cuda*Backend` unit structs derive `Debug`,
-XX
+  `Default`, `Clone`, `PartialEq`, `Eq` and `Hash` (not `Copy`, which
+  changes closure capture), so the facade's
   deprecated same-name constants below still work in patterns.
 - [patch] arena: `checked_align_up` (at the crate root and under
   `segment`) is deprecated in favour of
