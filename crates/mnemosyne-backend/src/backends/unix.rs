@@ -20,7 +20,7 @@ use libc::{mmap, mprotect, munmap};
 ))]
 use libc::madvise;
 #[cfg(all(target_os = "linux", not(miri)))]
-use libc::{__errno_location, EINVAL, MADV_DONTNEED, MADV_HUGEPAGE};
+use libc::{EINVAL, MADV_DONTNEED, MADV_HUGEPAGE};
 
 /// `MADV_FREE` (Linux 4.5+, macOS and FreeBSD): the kernel may reclaim the
 /// pages lazily and a later read may see the old contents or zeros. On
@@ -72,8 +72,7 @@ unsafe fn try_linux_madv_free(ptr: *mut u8, size: usize) -> bool {
         crate::recorders::record_purge_only(size);
         return true;
     }
-    // SAFETY: `__errno_location` returns the calling thread's errno slot.
-    let err = unsafe { *__errno_location() };
+    let err = mnemosyne_core::os::errno();
     if is_permanent_madv_free_rejection(err) {
         MADV_FREE_SUPPORTED.store(0, Ordering::Relaxed);
     }

@@ -26,35 +26,13 @@ pub const MAX_NUMA_NODES: usize = 1024;
 pub const MPOL_MF_STRICT: u32 = 1;
 
 /// Returns the OS virtual memory page size in bytes, if reported by the host.
-#[cfg(unix)]
+///
+/// Forwards to [`mnemosyne_core::os::os_page_size`], which queries the host
+/// once and caches the answer.
+#[inline]
 #[must_use]
 pub fn os_page_size() -> Option<usize> {
-    // SAFETY: `_SC_PAGESIZE` is a valid `sysconf` selector with no pointer args.
-    let page = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
-    usize::try_from(page).ok().filter(|&n| n > 0)
-}
-
-/// Returns the OS virtual memory page size in bytes, if reported by the host.
-#[cfg(windows)]
-#[must_use]
-pub fn os_page_size() -> Option<usize> {
-    use core::mem::MaybeUninit;
-    use windows_sys::Win32::System::SystemInformation::{GetSystemInfo, SYSTEM_INFO};
-
-    let mut info = MaybeUninit::<SYSTEM_INFO>::uninit();
-    // SAFETY: `GetSystemInfo` initializes the entire valid, writable `SYSTEM_INFO`.
-    let info = unsafe {
-        GetSystemInfo(info.as_mut_ptr());
-        info.assume_init()
-    };
-    usize::try_from(info.dwPageSize).ok().filter(|&n| n > 0)
-}
-
-/// Returns the OS virtual memory page size in bytes, if reported by the host.
-#[cfg(not(any(unix, windows)))]
-#[must_use]
-pub fn os_page_size() -> Option<usize> {
-    None
+    mnemosyne_core::os::os_page_size()
 }
 
 /// `MPOL_BIND` memory-policy mode constant on Linux.
@@ -112,10 +90,7 @@ unsafe fn invoke_mbind(
         )
     };
     if result < 0 {
-        // SAFETY: `__errno_location` returns a valid thread-local pointer
-        // for the calling thread on Linux.
-        let errno = unsafe { *libc::__errno_location() };
-        return Err(errno);
+        return Err(mnemosyne_core::os::errno());
     }
     Ok(())
 }
@@ -294,8 +269,7 @@ pub unsafe fn query_page_policy(ptr: *const u8) -> Result<core::ffi::c_ulong, i3
         )
     };
     if res < 0 {
-        // SAFETY: `__errno_location` returns the calling thread's errno slot.
-        return Err(unsafe { *libc::__errno_location() });
+        return Err(mnemosyne_core::os::errno());
     }
     core::ffi::c_ulong::try_from(mode).map_err(|_| libc::EINVAL)
 }
