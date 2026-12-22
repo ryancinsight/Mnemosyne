@@ -7,6 +7,7 @@ use mnemosyne_core::SampleWeight;
 use super::frame_ptr::FramePtr;
 use super::hasher::FastBuildHasher;
 use super::stack_interner::{StackId, resolve_stack};
+use crate::control::Generation;
 
 /// Representation of a sampled memory allocation.
 #[derive(Clone, Copy)]
@@ -40,26 +41,14 @@ static ACTIVE_SAMPLES: [Shard; SHARDS] = [const {
     }
 }; SHARDS];
 
-fn get_map(
-    shard: usize,
-) -> std::sync::MutexGuard<'static, Option<HashMap<usize, Sample, FastBuildHasher>>> {
-    let mut lock = ACTIVE_SAMPLES[shard]
-        .mutex
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    if lock.is_none() {
-        *lock = Some(HashMap::with_hasher(FastBuildHasher));
-    }
-    lock
-}
-
 pub(super) fn reset_active_samples() {
     for shard in &ACTIVE_SAMPLES {
         let mut lock = shard
             .mutex
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let was_non_empty = lock.take().is_some_and(|map| !map.is_empty());
+        let retired = lock.take();
+        let was_non_empty = retired.as_ref().is_some_and(|map| !map.is_empty());
         shard.active.store(false, Ordering::Release);
         if was_non_empty {
             let prev = crate::control::FREE_WORK_STATE
@@ -70,13 +59,23 @@ pub(super) fn reset_active_samples() {
                 "FREE_WORK_STATE non-empty shard count underflowed"
             );
         }
+        drop(lock);
+        drop(retired);
     }
 }
 
-pub(super) fn insert_sample(ptr: usize, sample: Sample) -> Option<Sample> {
+pub(super) fn insert_sample(generation: Generation, ptr: usize, sample: Sample) -> Option<Sample> {
     let shard = sample_shard(ptr);
-    let mut lock = get_map(shard);
-    let map = (*lock).as_mut()?;
+    let mut lock = ACTIVE_SAMPLES[shard]
+        .mutex
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    // On rejection reset owns the old stack reference. Releasing it in the
+    // new generation could retire another allocation's recycled ID.
+    if !generation.is_current() {
+        return None;
+    }
+    let map = lock.get_or_insert_with(|| HashMap::with_hasher(FastBuildHasher));
     let was_empty = map.is_empty();
     let replaced = map.insert(ptr, sample);
     if replaced.is_none() && was_empty {
@@ -92,12 +91,15 @@ pub(super) fn insert_sample(ptr: usize, sample: Sample) -> Option<Sample> {
     replaced
 }
 
-pub(super) fn remove_sample(ptr: usize) -> Option<Sample> {
+pub(super) fn remove_sample(generation: Generation, ptr: usize) -> Option<Sample> {
     let shard = sample_shard(ptr);
     let mut lock = ACTIVE_SAMPLES[shard]
         .mutex
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if !generation.is_current() {
+        return None;
+    }
     let map = lock.as_mut()?;
     let removed = map.remove(&ptr);
     let became_empty = removed.is_some() && map.is_empty();
@@ -115,12 +117,20 @@ pub(super) fn remove_sample(ptr: usize) -> Option<Sample> {
 }
 
 pub(super) fn active_sample_snapshot() -> Vec<ActiveSample> {
+    let Some(generation) = Generation::current() else {
+        return Vec::new();
+    };
     let mut samples = Vec::new();
     for shard in &ACTIVE_SAMPLES {
         let lock = shard
             .mutex
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        // Reset drains every sample shard before recycling any interner ID.
+        // Holding this lock through resolution pins the sample's reference.
+        if !generation.is_current() {
+            return Vec::new();
+        }
         if let Some(ref map) = *lock {
             samples.extend(map.iter().filter_map(|(&ptr, sample)| {
                 resolve_stack(sample.stack).map(|stack| ActiveSample {
@@ -156,7 +166,8 @@ mod tests {
         crate::reset_profiler_for_testing();
 
         let ptr = 0x1000usize as *mut u8;
-        crate::sampler::sample_alloc_inner(ptr, 64, true);
+        let generation = Generation::current().expect("no concurrent reset");
+        crate::sampler::sample_alloc_inner(generation, ptr, 64, true);
 
         let snapshot = active_sample_snapshot();
         assert_eq!(snapshot.len(), 1);
@@ -168,7 +179,7 @@ mod tests {
             "snapshot must retain resolved stack frames"
         );
 
-        crate::sampler::sample_free_inner(ptr);
+        crate::sampler::sample_free_inner(generation, ptr);
         assert!(
             active_sample_snapshot().is_empty(),
             "live shard map must be empty after freeing the sampled pointer"

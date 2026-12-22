@@ -1,13 +1,14 @@
 use super::StackId;
 use super::frame_ptr::FramePtr;
 use super::stack_interner::intern_stack;
+use crate::control::Generation;
 
 /// Maximum captured stack depth (instruction pointers per sample).
 pub(super) const MAX_STACK_FRAMES: usize = 32;
 
-pub(super) fn capture_stack() -> StackId {
+pub(super) fn capture_stack(generation: Generation) -> Option<StackId> {
     let (frames, len) = capture_stack_frames();
-    intern_stack(&frames[..len])
+    intern_stack(generation, &frames[..len])
 }
 
 fn capture_stack_frames() -> ([FramePtr; MAX_STACK_FRAMES], usize) {
@@ -43,7 +44,7 @@ pub(super) fn next_sample_interval(mean: usize) -> usize {
         static RNG: core::cell::Cell<Option<mnemosyne_core::prng::Xorshift64>> =
             const { core::cell::Cell::new(None) };
     }
-    RNG.with(|rng_state| {
+    RNG.try_with(|rng_state| {
         let mut rng = rng_state.get().unwrap_or_else(|| {
             let counter = NEXT_RNG_SEED_COUNTER.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
             let tls_addr = u64::try_from(core::ptr::from_ref(rng_state).addr()).unwrap_or(0);
@@ -57,6 +58,7 @@ pub(super) fn next_sample_interval(mean: usize) -> usize {
         let u = if u < 1e-9 { 1e-9 } else { u };
         (-u.ln() * mean as f64) as usize
     })
+    .unwrap_or(mean)
 }
 
 #[cfg(test)]

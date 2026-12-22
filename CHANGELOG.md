@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased after 0.13.0
+
+- [patch] `mnemosyne-prof` rejects in-flight captures, frees and replacement
+  retirements across reset before they can touch recycled stack IDs. Scoped
+  TLS access prevents a late thread destructor from following a cached
+  pointer into destroyed profiler state (#394).
+
 ## Mnemosyne 0.13.0 cohort - Unreleased
 
 Everything below ships as the 0.13.0 cohort: `mnemosyne-memory` 0.13.0,

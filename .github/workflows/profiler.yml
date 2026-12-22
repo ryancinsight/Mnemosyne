@@ -1,0 +1,112 @@
+name: Profiler qualification
+on:
+  push:
+    # Exercise changes to the qualification harness before opening a PR.
+    branches-ignore: [main]
+    paths:
+      - 'scripts/profiler_pairs.*'
+      - '.github/workflows/profiler.yml'
+  pull_request:
+    paths:
+      - 'crates/mnemosyne-prof/**'
+      - 'crates/mnemosyne-local/src/alloc.rs'
+      - 'crates/mnemosyne-heap/src/raw_heap/state.rs'
+      - 'scripts/profiler_pairs.*'
+      - '.github/workflows/profiler.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  pairs:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4
+        with:
+          toolchain: 1.97.0
+          components: rustfmt, clippy
+      - uses: taiki-e/install-action@a6b2e2dcd845ddd7f509ce4f3ed3d922b80cc5d9
+        with:
+          tool: nextest@0.9.140
+      - name: Compare identical release workloads against the PR base
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          BASE="${BASE:-$(git merge-base HEAD origin/main)}"
+          git worktree add --detach "$RUNNER_TEMP/base" "$BASE"
+          rustc -Vv
+          lscpu | grep -E "Model name|Vendor ID"
+          python3 scripts/safety_ratchet.py check
+          for dir in "$RUNNER_TEMP/base" "$PWD"; do
+            git -C "$dir" rev-parse HEAD
+            dest="$dir/crates/mnemosyne-prof/examples"
+            bin="$dir/crates/mnemosyne-prof/src/bin"
+            facade="$dir/crates/mnemosyne/src/bin"
+            mkdir -p "$dest" "$bin" "$facade"
+            # A normal binary avoids feature unification with dev dependencies.
+            cp scripts/profiler_pairs.rs "$bin/profiler_direct.rs"
+            (cd "$dir" && cargo build --locked --release -p mnemosyne-prof --bin profiler_direct)
+            cp scripts/profiler_pairs.allocator.rs "$facade/allocator_direct.rs"
+            (cd "$dir" && cargo build --locked --release -p mnemosyne-memory --no-default-features --bin allocator_direct)
+            cp scripts/profiler_pairs.rs "$dest/"
+            cp scripts/profiler_pairs.allocator.rs "$dest/allocator_pairs.rs"
+            (cd "$dir" && cargo build --locked --release -p mnemosyne-prof --features std_tls --example profiler_pairs --example allocator_pairs)
+          done
+          echo "Direct dependency (no std_tls)"
+          python3 scripts/profiler_pairs.py "$RUNNER_TEMP/base/target/release/profiler_direct" \
+            "$PWD/target/release/profiler_direct"
+          echo "Facade feature set (std_tls)"
+          python3 scripts/profiler_pairs.py "$RUNNER_TEMP/base/target/release/examples/profiler_pairs" \
+            "$PWD/target/release/examples/profiler_pairs"
+          echo "Mnemosyne GlobalAlloc (64-byte blocks, no default features)"
+          python3 scripts/profiler_pairs.py "$RUNNER_TEMP/base/target/release/allocator_direct" \
+            "$PWD/target/release/allocator_direct" --allocator
+          echo "Mnemosyne GlobalAlloc (64-byte blocks, default features)"
+          python3 scripts/profiler_pairs.py "$RUNNER_TEMP/base/target/release/examples/allocator_pairs" \
+            "$PWD/target/release/examples/allocator_pairs" --allocator
+      - name: Run profiler tests with portable TLS
+        if: always()
+        run: cargo nextest run --locked -p mnemosyne-prof --features std_tls
+      - name: Verify allocator dispatch and teardown
+        if: always()
+        run: cargo nextest run --locked -p mnemosyne-local -p mnemosyne-heap -p mnemosyne-memory
+      - name: Check profiler formatting
+        if: always()
+        run: cargo fmt --all -- --check
+      - name: Lint profiler
+        if: always()
+        run: cargo clippy --locked -p mnemosyne-prof -p mnemosyne-local -p mnemosyne-heap --all-targets -- -D warnings
+
+  teardown:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            toolchain: nightly
+            feature: nightly_tls
+          - os: windows-latest
+            toolchain: 1.97.0
+            feature: std_tls
+          - os: macos-latest
+            toolchain: 1.97.0
+            feature: std_tls
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4
+        with:
+          toolchain: ${{ matrix.toolchain }}
+      - uses: taiki-e/install-action@a6b2e2dcd845ddd7f509ce4f3ed3d922b80cc5d9
+        with:
+          tool: nextest@0.9.140
+      - run: cargo +${{ matrix.toolchain }} nextest run --locked -p mnemosyne-prof --lib --features ${{ matrix.feature }}

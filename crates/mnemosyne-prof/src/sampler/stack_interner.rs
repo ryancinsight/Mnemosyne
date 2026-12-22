@@ -3,6 +3,7 @@ use std::sync::{Arc, Mutex};
 
 use super::frame_ptr::FramePtr;
 use super::hasher::FastBuildHasher;
+use crate::control::Generation;
 
 /// Interned identity of a captured stack trace.
 ///
@@ -79,11 +80,18 @@ fn stack_interner_shard(frames: &[FramePtr]) -> usize {
     (std::hash::Hasher::finish(&hasher) as usize) & (STACK_INTERNER_SHARDS - 1)
 }
 
-fn get_stack_interner(shard: usize) -> std::sync::MutexGuard<'static, Option<StackInternerShard>> {
+fn get_stack_interner(
+    generation: Generation,
+    shard: usize,
+) -> Option<std::sync::MutexGuard<'static, Option<StackInternerShard>>> {
     let mut lock = STACK_INTERNER[shard]
         .mutex
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
+    // Validate on both passes, including after the unlocked Arc allocation.
+    if !generation.is_current() {
+        return None;
+    }
     if lock.is_none() {
         *lock = Some(StackInternerShard {
             forward: HashMap::with_hasher(FastBuildHasher),
@@ -91,7 +99,7 @@ fn get_stack_interner(shard: usize) -> std::sync::MutexGuard<'static, Option<Sta
             free_ids: Vec::new(),
         });
     }
-    lock
+    Some(lock)
 }
 
 pub(super) fn resolve_stack(id: StackId) -> Option<Arc<[FramePtr]>> {
@@ -104,25 +112,25 @@ pub(super) fn resolve_stack(id: StackId) -> Option<Arc<[FramePtr]>> {
 
 /// Interns `frames`, returning its stable [`StackId`]. Allocates only on a
 /// first-seen call site; repeat sites are a hash lookup with no allocation.
-pub(super) fn intern_stack(frames: &[FramePtr]) -> StackId {
+pub(super) fn intern_stack(generation: Generation, frames: &[FramePtr]) -> Option<StackId> {
     let shard = stack_interner_shard(frames);
     {
-        let mut guard = get_stack_interner(shard);
+        let mut guard = get_stack_interner(generation, shard)?;
         let interner = guard
             .as_mut()
             .expect("stack interner shard must be initialized");
         if let Some(&id) = interner.forward.get(frames) {
-            return interner.retain(id);
+            return Some(interner.retain(id));
         }
     }
 
     let arc: Arc<[FramePtr]> = Arc::from(frames);
-    let mut guard = get_stack_interner(shard);
+    let mut guard = get_stack_interner(generation, shard)?;
     let interner = guard
         .as_mut()
         .expect("stack interner shard must be initialized");
     if let Some(&id) = interner.forward.get(arc.as_ref()) {
-        return interner.retain(id);
+        return Some(interner.retain(id));
     }
     let id = if let Some(local_id) = interner.free_ids.pop() {
         let id = StackId::new(shard, local_id);
@@ -146,14 +154,17 @@ pub(super) fn intern_stack(frames: &[FramePtr]) -> StackId {
         id
     };
     interner.forward.insert(arc, id);
-    id
+    Some(id)
 }
 
-pub(super) fn release_stack(id: StackId) {
+pub(super) fn release_stack(generation: Generation, id: StackId) {
     let mut guard = STACK_INTERNER[id.shard()]
         .mutex
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if !generation.is_current() {
+        return;
+    }
     let retired = guard.as_mut().and_then(|interner| interner.release(id));
     drop(guard);
     // The entry and map key can hold the final two strong references. Their
@@ -168,7 +179,9 @@ pub(super) fn reset_stack_interner_state() {
             .mutex
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        *lock = None;
+        let retired = lock.take();
+        drop(lock);
+        drop(retired);
     }
 }
 
@@ -220,6 +233,15 @@ impl StackInternerShard {
 mod tests {
     use super::*;
 
+    fn intern_stack(frames: &[FramePtr]) -> StackId {
+        let generation = Generation::current().expect("no concurrent reset");
+        super::intern_stack(generation, frames).expect("current stack")
+    }
+
+    fn release_stack(id: StackId) {
+        super::release_stack(Generation::current().expect("no concurrent reset"), id);
+    }
+
     fn frames_for_shards<const N: usize>() -> [(usize, [FramePtr; 2]); N] {
         let mut frames = [(usize::MAX, [FramePtr::NULL; 2]); N];
         let mut found = 0usize;
@@ -253,6 +275,64 @@ mod tests {
             }
         }
         panic!("invariant: deterministic stack hash did not find a distinct same-shard stack");
+    }
+
+    #[test]
+    fn reset_between_capture_and_publication_or_retirement() {
+        use super::super::store::{active_sample_snapshot, insert_sample, remove_sample};
+        use crate::Sample;
+        use core::sync::atomic::Ordering;
+        use mnemosyne_core::SampleWeight;
+
+        const PTR: usize = 0x4080;
+        let _lock = crate::tests::lock_profiler_state();
+        crate::reset_profiler_for_testing();
+        let old = Generation::current().expect("no concurrent reset");
+        let [(shard, before)] = frames_for_shards::<1>();
+        let after = distinct_frames_for_shard(shard, &before);
+        let sample = |stack| Sample {
+            size: SampleWeight::new(64),
+            stack,
+        };
+
+        // Suspend one capture, a removed sample and a displaced sample
+        // between their real shard operations. All own the same old ID.
+        let pending = sample(intern_stack(&before));
+        insert_sample(old, PTR, sample(intern_stack(&before)));
+        let displaced = insert_sample(old, PTR, sample(intern_stack(&before)))
+            .expect("replacement must return its predecessor");
+        let freed = remove_sample(old, PTR).expect("live sample");
+
+        // Join fixes the interleaving without scheduler assumptions or sleeps.
+        let new_id = std::thread::spawn(move || {
+            crate::reset_profiler_for_testing();
+            let current = Generation::current().expect("no concurrent reset");
+            let id = intern_stack(&after);
+            insert_sample(current, PTR, sample(id));
+            id
+        })
+        .join()
+        .expect("reset worker");
+        assert_eq!(pending.stack, new_id);
+        assert_ne!(before, after);
+        assert!(super::intern_stack(old, &after).is_none());
+        assert!(insert_sample(old, PTR, pending).is_none());
+        assert!(insert_sample(old, PTR + 64, pending).is_none());
+        assert!(remove_sample(old, PTR).is_none());
+        super::release_stack(old, displaced.stack);
+        super::release_stack(old, freed.stack);
+
+        let live = active_sample_snapshot();
+        assert_eq!(live.len(), 1);
+        assert_eq!(live[0].ptr, PTR);
+        assert_eq!(live[0].stack.as_ref(), &after);
+        assert!(!crate::has_free_work(PTR + 64));
+        let current = Generation::current().expect("no concurrent reset");
+        let last = remove_sample(current, PTR).expect("new sample");
+        super::release_stack(current, last.stack);
+        assert!(resolve_stack(new_id).is_none());
+        assert_eq!(crate::control::FREE_WORK_STATE.0.load(Ordering::Acquire), 0);
+        crate::reset_profiler_for_testing();
     }
 
     #[test]

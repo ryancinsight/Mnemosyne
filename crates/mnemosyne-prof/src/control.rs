@@ -3,7 +3,7 @@
 //! flag coherent.
 
 use core::ffi::c_void;
-use core::sync::atomic::{AtomicBool, AtomicPtr, AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicPtr, AtomicU8, AtomicU64, AtomicUsize, Ordering};
 
 use mnemosyne_core::SampleInterval;
 
@@ -14,9 +14,16 @@ pub(crate) static FREE_HOOK: AtomicPtr<c_void> = AtomicPtr::new(core::ptr::null_
 
 pub(crate) static PROFILING_ACTIVE: AtomicBool = AtomicBool::new(false);
 pub(crate) static LEAK_DETECTOR_ACTIVE: AtomicBool = AtomicBool::new(false);
-pub(crate) static PROFILING_OR_HOOKS_ACTIVE: AtomicBool = AtomicBool::new(false);
+// Publish one dispatch decision under UPDATE_LOCK. A free hook by itself
+// counts for is_active(), but need not touch TLS on any allocation.
+const INACTIVE: u8 = 0;
+const FREE_ONLY: u8 = 1;
+pub(crate) const BUDGETED: u8 = 2;
+const EVERY_ALLOC: u8 = 3;
+pub(crate) static ALLOC_MODE: AtomicU8 = AtomicU8::new(INACTIVE);
+
 /// Cache-line-isolated atomic word so shard 0↔1 transitions and hook updates
-/// never invalidate the read-mostly control-plane flags (`PROFILING_OR_HOOKS_ACTIVE`,
+/// never invalidate the read-mostly control-plane flags (`ALLOC_MODE`,
 /// `SAMPLING_EPOCH`, `FREE_HOOK`, `ALLOC_HOOK`).
 #[repr(align(64))]
 pub(crate) struct CacheAlignedUsize(pub(crate) AtomicUsize);
@@ -32,14 +39,39 @@ pub(crate) static FREE_WORK_STATE: CacheAlignedUsize = CacheAlignedUsize(AtomicU
 pub(crate) static SAMPLE_INTERVAL: AtomicUsize = AtomicUsize::new(512 * 1024); // Default 512 KB
 pub(crate) static SAMPLING_EPOCH: AtomicUsize = AtomicUsize::new(0);
 
+// Unlike SAMPLING_EPOCH, this only changes when stack identities are invalidated.
+// Serialize complete resets without nesting UPDATE_LOCK and allocator shard locks.
+static RESET_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+static RESET_GENERATION: AtomicU64 = AtomicU64::new(0);
+
+/// A cold operation's authority to mutate the sample and interner shards.
+/// Odd values close admission until all old IDs have been retired.
+#[derive(Clone, Copy)]
+pub(crate) struct Generation(u64);
+
+impl Generation {
+    #[inline]
+    pub(crate) fn current() -> Option<Self> {
+        let value = RESET_GENERATION.load(Ordering::Acquire);
+        (value & 1 == 0).then_some(Self(value))
+    }
+
+    /// Check under each mutating shard lock. Either reset still has to clear
+    /// this shard, or its unlock synchronizes the invalidation with this read.
+    #[inline]
+    pub(crate) fn is_current(self) -> bool {
+        RESET_GENERATION.load(Ordering::Relaxed) == self.0
+    }
+}
+
 /// Serializes control-plane updates (hook registration, sampler and
 /// leak-detector enable/disable) with the recompute of
-/// `PROFILING_OR_HOOKS_ACTIVE`.
+/// `ALLOC_MODE`.
 ///
 /// Without it the recompute has a lost-update race: registrar A stores its
 /// flag and computes the aggregate; registrar B stores its flag, computes,
 /// and stores its aggregate; then A stores an aggregate that was computed
-/// *before* B's flag store — stranding `PROFILING_OR_HOOKS_ACTIVE` stale
+/// *before* B's flag store — stranding `ALLOC_MODE` stale
 /// (hooks that silently never fire, or a permanent fast-path tax). Holding
 /// the lock across (flag store + recompute + aggregate store) orders the
 /// critical sections, so whichever registrar recomputes last observes every
@@ -54,11 +86,18 @@ fn store_flags_then_update_active(store: impl FnOnce()) {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     store();
-    let active = PROFILING_ACTIVE.load(Ordering::Acquire)
-        || LEAK_DETECTOR_ACTIVE.load(Ordering::Acquire)
+    let mode = if LEAK_DETECTOR_ACTIVE.load(Ordering::Acquire)
         || !ALLOC_HOOK.load(Ordering::Acquire).is_null()
-        || !FREE_HOOK.load(Ordering::Acquire).is_null();
-    PROFILING_OR_HOOKS_ACTIVE.store(active, Ordering::Release);
+    {
+        EVERY_ALLOC
+    } else if PROFILING_ACTIVE.load(Ordering::Acquire) {
+        BUDGETED
+    } else if FREE_HOOK.load(Ordering::Acquire).is_null() {
+        INACTIVE
+    } else {
+        FREE_ONLY
+    };
+    ALLOC_MODE.store(mode, Ordering::Release);
 }
 
 /// Registers a custom user allocation tracing hook.
@@ -108,8 +147,17 @@ pub fn is_profiling_enabled() -> bool {
 }
 
 /// Resets the profiler state, trace hooks, and sampled data. Intended for testing.
+///
+/// In-flight sample operations cannot publish or retire IDs across reset.
+/// Callbacks already running are not joined. A concurrent enable after the
+/// flags are cleared takes effect for sampling once both tables are reset.
 pub fn reset_profiler_for_testing() {
+    let _guard = crate::tls::HookGuard::internal();
+    let _reset = RESET_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     store_flags_then_update_active(|| {
+        RESET_GENERATION.fetch_add(1, Ordering::Release);
         PROFILING_ACTIVE.store(false, Ordering::Release);
         LEAK_DETECTOR_ACTIVE.store(false, Ordering::Release);
         ALLOC_HOOK.store(core::ptr::null_mut(), Ordering::Release);
@@ -120,10 +168,8 @@ pub fn reset_profiler_for_testing() {
         SAMPLE_INTERVAL.store(SampleInterval::DEFAULT.get(), Ordering::Relaxed);
         SAMPLING_EPOCH.fetch_add(1, Ordering::Release);
     });
-    // Sampler-internal locks are taken outside `UPDATE_LOCK` to keep the
-    // control-plane lock leaf-level (no nested acquisition order to maintain).
-    let _guard = crate::tls::HookGuard::internal();
     sampler::reset_sampler_state();
+    RESET_GENERATION.fetch_add(1, Ordering::Release);
 }
 
 /// Enables the built-in memory leak detector, tracking every allocation with its backtrace.
@@ -145,5 +191,5 @@ pub fn is_leak_detector_enabled() -> bool {
 /// is currently active (the aggregate flag the allocator fast path checks).
 #[inline(always)]
 pub fn is_active() -> bool {
-    PROFILING_OR_HOOKS_ACTIVE.load(Ordering::Relaxed)
+    ALLOC_MODE.load(Ordering::Relaxed) != INACTIVE
 }

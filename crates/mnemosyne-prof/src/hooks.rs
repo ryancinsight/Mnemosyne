@@ -4,8 +4,8 @@
 use core::sync::atomic::Ordering;
 
 use crate::control::{
-    ALLOC_HOOK, FREE_HOOK, FREE_HOOK_BIT, FREE_WORK_STATE, LEAK_DETECTOR_ACTIVE, PROFILING_ACTIVE,
-    PROFILING_OR_HOOKS_ACTIVE,
+    ALLOC_HOOK, ALLOC_MODE, BUDGETED, FREE_HOOK, FREE_HOOK_BIT, FREE_WORK_STATE, Generation,
+    LEAK_DETECTOR_ACTIVE, PROFILING_ACTIVE,
 };
 use crate::sampler;
 use crate::tls::{HookGuard, should_skip_alloc_fast_path};
@@ -17,14 +17,13 @@ use mnemosyne_core::{FreedExtent, RequestedBytes};
 /// Poisson heap sampler is active.
 #[inline(always)]
 pub fn on_alloc(ptr: *mut u8, requested: RequestedBytes) {
-    if !PROFILING_OR_HOOKS_ACTIVE.load(Ordering::Relaxed) {
+    let mode = ALLOC_MODE.load(Ordering::Relaxed);
+    if mode < BUDGETED || ptr.is_null() {
         return;
     }
 
-    let hook_ptr = ALLOC_HOOK.load(Ordering::Relaxed);
-    let leak_inactive = !LEAK_DETECTOR_ACTIVE.load(Ordering::Relaxed);
     let size = requested.get();
-    if should_skip_alloc_fast_path(size, hook_ptr.is_null(), leak_inactive) {
+    if should_skip_alloc_fast_path(size, mode == BUDGETED) {
         return;
     }
 
@@ -33,11 +32,11 @@ pub fn on_alloc(ptr: *mut u8, requested: RequestedBytes) {
 
 #[inline(never)]
 fn on_alloc_cold(ptr: *mut u8, size: usize) {
-    if ptr.is_null() {
+    let Some(generation) = Generation::current() else {
         return;
-    }
+    };
 
-    let hook_ptr = ALLOC_HOOK.load(Ordering::Relaxed);
+    let hook_ptr = ALLOC_HOOK.load(Ordering::Acquire);
     let active = PROFILING_ACTIVE.load(Ordering::Relaxed);
     let leak_active = LEAK_DETECTOR_ACTIVE.load(Ordering::Relaxed);
     if hook_ptr.is_null() && !active && !leak_active {
@@ -62,7 +61,7 @@ fn on_alloc_cold(ptr: *mut u8, size: usize) {
     }
 
     if active || leak_active {
-        sampler::sample_alloc_inner(ptr, size, leak_active);
+        sampler::sample_alloc_inner(generation, ptr, size, leak_active);
     }
 }
 
@@ -105,6 +104,9 @@ fn on_free_cold(ptr: *mut u8, size: usize) {
     if ptr.is_null() {
         return;
     }
+    let Some(generation) = Generation::current() else {
+        return;
+    };
 
     // Pairs with `FREE_WORK_STATE.0.fetch_or(FREE_HOOK_BIT, Release)` in
     // `register_free_hook` so observing `FREE_HOOK_BIT` implies observing the
@@ -142,6 +144,6 @@ fn on_free_cold(ptr: *mut u8, size: usize) {
     }
 
     if samples_resident {
-        sampler::sample_free_inner(ptr);
+        sampler::sample_free_inner(generation, ptr);
     }
 }
