@@ -207,7 +207,7 @@ fn mixed_encryption_modes_round_trip_without_corruption() {
 /// segment mode matches, per ADR 0001.
 unsafe fn claim_and_stamp<P>(size: usize, align: usize, mark: u8) -> *mut u8
 where
-    P: mnemosyne_local::tls_slot::PolicySlotSelection<Backend> + mnemosyne_core::AllocPolicy,
+    P: mnemosyne_local::selector_traits::PolicySlotSelection<Backend> + mnemosyne_core::AllocPolicy,
 {
     unsafe {
         let block = thread_alloc::<P, Backend>(size, align);

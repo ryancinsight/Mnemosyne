@@ -23,10 +23,17 @@ pub use scratch::{
 pub use segment::{
     AcquiredSegment, ArenaMemoryStats, GlobalHugePool, GlobalSegmentPool, HasSegmentPool,
     HugePoolStats, MAX_RETAINED_SEGMENTS, SEGMENT_MAPPING_SIZE, SegmentPoolStats, acquire_segment,
-    allocate_segment, arena_memory_stats, checked_align_up, deallocate_segment,
-    deallocate_segment_counted, purge_segment_pool, purge_segment_pool_counted,
-    purge_segment_pool_with_warm, reset_segment_pool, try_deallocate_segment,
+    allocate_segment, arena_memory_stats, deallocate_segment, deallocate_segment_counted,
+    purge_segment_pool, purge_segment_pool_counted, purge_segment_pool_with_warm,
+    reset_segment_pool, try_deallocate_segment,
 };
+// The item is deprecated, so every path to it warns its callers; re-exporting
+// it is what keeps the old path alive until Mnemosyne 0.19.0.
+#[expect(
+    deprecated,
+    reason = "keeps the deprecated path until Mnemosyne 0.19.0 removes it"
+)]
+pub use segment::checked_align_up;
 
 /// Constructs an [`AlignedVec`] from a literal list of elements.
 ///

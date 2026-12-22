@@ -157,7 +157,7 @@ pub(crate) unsafe fn huge_allocation_size_with_donor(donor: *mut u8, ptr: *mut u
 /// unsafe { thread_free::<StandardPolicy, Backend>(p) };
 /// ```
 pub fn thread_allocator_stats<
-    P: AllocPolicy + crate::tls_slot::PolicySlotSelection<B>,
+    P: AllocPolicy + crate::selector_traits::PolicySlotSelection<B>,
     B: HasSegmentPool + LocalAllocatorSelector<B>,
 >() -> ThreadAllocatorStats {
     B::with_allocator_for_policy::<P, _>(|alloc| alloc.stats()).unwrap_or_else(|| {

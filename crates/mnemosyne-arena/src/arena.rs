@@ -1,7 +1,8 @@
 //! Global arena operations coordinating large and huge allocations.
 
 use crate::segment::alloc::decommit_mapping_slack;
-use crate::segment::{HasSegmentPool, checked_align_up, deallocate_segment};
+use crate::segment::{HasSegmentPool, deallocate_segment};
+use mnemosyne_core::align::checked_align_up;
 use mnemosyne_core::constants::{ALLOC_PAGE_BYTES, MAX_ALLOC_SIZE, SEGMENT_ALIGN};
 use mnemosyne_core::quantity::{HugeMappingBytes, RequestedBytes};
 use mnemosyne_core::types::Segment;

@@ -10,7 +10,7 @@ struct ProfilerIntegrationGuard;
 
 impl ProfilerIntegrationGuard {
     fn new() -> Self {
-        mnemosyne_prof::reset_profiler_for_testing();
+        mnemosyne_prof::test_hooks::reset_profiler_for_testing();
         Self
     }
 }
@@ -18,7 +18,7 @@ impl ProfilerIntegrationGuard {
 impl Drop for ProfilerIntegrationGuard {
     fn drop(&mut self) {
         disable_leak_detector();
-        mnemosyne_prof::reset_profiler_for_testing();
+        mnemosyne_prof::test_hooks::reset_profiler_for_testing();
     }
 }
 
@@ -87,5 +87,5 @@ fn test_leak_detector_integration() {
     })
     .join()
     .expect("leak detector integration thread panicked");
-    mnemosyne_prof::reset_profiler_for_testing();
+    mnemosyne_prof::test_hooks::reset_profiler_for_testing();
 }

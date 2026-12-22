@@ -263,7 +263,7 @@ fn segment_of(p: *mut u8) -> usize {
 /// Runs allocator entry points; the caller must not hold live blocks whose
 /// policy differs from `P`.
 unsafe fn drive_page_recycling<
-    P: AllocPolicy + mnemosyne_local::tls_slot::PolicySlotSelection<Backend>,
+    P: AllocPolicy + mnemosyne_local::selector_traits::PolicySlotSelection<Backend>,
 >() {
     /// Largest small class: `ALLOC_PAGE_BYTES / 16384` = 4 blocks per page.
     const BIG: usize = 16384;

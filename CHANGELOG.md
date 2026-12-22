@@ -1,5 +1,56 @@
 # Changelog
 
+## Mnemosyne 0.13.6 - Unreleased
+
+`mnemosyne-memory` 0.13.6, `mnemosyne-arena` 0.10.5, `mnemosyne-local`
+0.10.3, `mnemosyne-prof` 0.4.4 and `mnemosyne-c-shim` 0.4.2; the facade
+raises its arena, local and profiler floors, and local and the C shim raise
+their profiler floor. Deprecations only: nothing is removed, and every
+deprecated item keeps its value and behaviour. A `#[deprecated]` on a
+`pub use` warns no one, so each deprecated re-export is now a deprecated
+wrapper (function, constant or type alias) in its place.
+
+- [patch] arena: `checked_align_up` (at the crate root and under
+  `segment`) is deprecated in favour of
+  `mnemosyne_core::align::checked_align_up`, which the arena now calls
+  itself; removed in 0.19.0.
+- [patch] arena: the `AlignedVec` methods that only repeat a `[T]` method
+  reachable through `Deref` are deprecated: `binary_search`,
+  `binary_search_by`, `binary_search_by_key`, `contains`, `is_sorted`,
+  `starts_with`, `ends_with`, `strip_prefix`, `strip_suffix`, `swap`,
+  `rotate_left`, `rotate_right`, `first`, `first_mut`, `last`, `last_mut`,
+  `chunks_mut`, `chunks_exact`, `chunks_exact_mut`, `split_at`,
+  `split_at_mut`, `sort_unstable_by`, `sort_unstable_by_key`, `fill` and
+  `copy_from_slice` (same name and signature, so `v.method(..)` keeps
+  compiling against the slice method once 0.19.0 removes them), and the
+  renamed `sort_unstable_inplace`, `reverse_inplace`, `windows_iter` and
+  `chunks_iter` (the note names `sort_unstable`, `reverse`, `windows` and
+  `chunks`). `position`, the pointer accessors and every `AlignedBuf` method
+  stay: none repeats a slice method exactly.
+- [patch] prof: new `test-hooks` feature with
+  `test_hooks::reset_profiler_for_testing`; the root
+  `reset_profiler_for_testing` is deprecated and leaves the default build in
+  0.16.0.
+- [patch] local: new `test-hooks` feature (enabling the profiler's) with
+  `test_hooks::reset_options_for_testing`; `internal::reset_options_for_testing`
+  is deprecated and leaves the default build in 0.16.0. The hidden crate-root
+  copies of `do_local_free_internal`, `do_local_free_internal_policy`,
+  `free_large_or_huge_raw`, `small_realloc_fits_existing_class`,
+  `initialize_allocated_bytes` and `poison_freed_bytes` are deprecated in
+  favour of their `internal::` paths. The `tls_slot` re-exports of
+  `PolicySlotSelection` and `LocalAllocatorSelector` are documented as
+  deprecated (`selector_traits::` or the crate root); stable Rust cannot
+  attach `#[deprecated]` to a re-exported trait.
+- [patch] C shim: the Rust item `mnemosyne_reset_profiler_for_testing` is
+  deprecated; the exported C symbol and its header declaration are unchanged
+  in this release.
+- [patch] facade: without the `cuda` feature, the `Cuda*Backend` names and
+  `is_cuda_available` are deprecated (they cannot back an allocator without
+  it; enable `cuda` or use `mnemosyne_backend::...`), and `LEMIRE_DIV_SHIFT`
+  is deprecated as a size-class internal (`mnemosyne_core::size_class`).
+- [patch] workspace tests, benchmarks and the facade's own paths use the
+  replacements, and enable `test-hooks` where they reset global state.
+
 ## Mnemosyne 0.13.5 - 2026-12-22
 
 `mnemosyne-memory` 0.13.5, `mnemosyne-memory-core` 0.5.3,

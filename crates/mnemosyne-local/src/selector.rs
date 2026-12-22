@@ -164,7 +164,7 @@ macro_rules! impl_local_allocator_selector {
 
             macro_rules! __impl_policy_slot_selection {
                 ($policy:ty, $selected_tls:ty) => {
-                    impl $crate::tls_slot::PolicySlotSelection<$backend> for $policy {
+                    impl $crate::selector_traits::PolicySlotSelection<$backend> for $policy {
                         #[inline(always)]
                         fn with_allocator<R>(
                             f: impl FnOnce(&mut $crate::ThreadAllocator<$backend>) -> R,

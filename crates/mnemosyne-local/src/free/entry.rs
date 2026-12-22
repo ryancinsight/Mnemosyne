@@ -39,7 +39,7 @@ use mnemosyne_core::policy::AllocPolicy;
 /// ```
 #[inline(always)]
 pub unsafe fn thread_free<
-    P: AllocPolicy + crate::tls_slot::PolicySlotSelection<B>,
+    P: AllocPolicy + crate::selector_traits::PolicySlotSelection<B>,
     B: HasSegmentPool + LocalAllocatorSelector<B>,
 >(
     ptr: *mut u8,
@@ -80,7 +80,7 @@ pub unsafe fn thread_free<
 /// ```
 #[inline(always)]
 pub unsafe fn thread_free_layout<
-    P: AllocPolicy + crate::tls_slot::PolicySlotSelection<B>,
+    P: AllocPolicy + crate::selector_traits::PolicySlotSelection<B>,
     B: HasSegmentPool + LocalAllocatorSelector<B>,
 >(
     ptr: *mut u8,

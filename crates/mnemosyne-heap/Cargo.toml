@@ -39,6 +39,8 @@ mnemosyne-prof = { path = "../mnemosyne-prof", version = "0.4.0" }
 themis = { workspace = true }
 
 [dev-dependencies]
+# The integration tests reset global options through the gated hook.
+mnemosyne-local = { path = "../mnemosyne-local", features = ["test-hooks"] }
 mnemosyne = { package = "mnemosyne-memory", path = "../mnemosyne" }
 
 [lints]

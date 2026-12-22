@@ -72,7 +72,7 @@ pub(crate) unsafe fn commit_in_place_free<P: mnemosyne_core::policy::AllocPolicy
             );
         }
         if P::ENABLE_POISONING {
-            crate::poison_freed_bytes::<P>(block.cast(), (*page).block_size.as_usize());
+            crate::validation::poison_freed_bytes::<P>(block.cast(), (*page).block_size.as_usize());
         }
         if encrypted {
             Block::write_free_canary(block, cookie);

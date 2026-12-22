@@ -240,7 +240,7 @@ fn in_place_small_free_and_realloc_under_standard_and_hardened() {
     // both `realloc.rs` and `classified.rs` hit `commit_in_place_free`.
     fn exercise<
         P: mnemosyne_core::policy::AllocPolicy
-            + crate::tls_slot::PolicySlotSelection<MemoryBackendWrapper>,
+            + crate::selector_traits::PolicySlotSelection<MemoryBackendWrapper>,
     >() {
         let anchor = unsafe { thread_alloc::<P, MemoryBackendWrapper>(32, 8) };
         let target = unsafe { thread_alloc::<P, MemoryBackendWrapper>(32, 8) };

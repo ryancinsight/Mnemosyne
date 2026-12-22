@@ -308,7 +308,7 @@ mod tests {
 
         const PTR: usize = 0x4080;
         let _lock = crate::tests::lock_profiler_state();
-        crate::reset_profiler_for_testing();
+        crate::control::reset_profiler_state();
         let old = Generation::current().expect("no concurrent reset");
         let [(shard, before)] = frames_for_shards::<1>();
         let after = distinct_frames_for_shard(shard, &before);
@@ -327,7 +327,7 @@ mod tests {
 
         // Join fixes the interleaving without scheduler assumptions or sleeps.
         let new_id = std::thread::spawn(move || {
-            crate::reset_profiler_for_testing();
+            crate::control::reset_profiler_state();
             let current = Generation::current().expect("no concurrent reset");
             let id = intern_stack(&after);
             insert_sample(current, PTR, sample(id));
@@ -354,7 +354,7 @@ mod tests {
         super::release_stack(current, last.stack);
         assert!(resolve_stack(new_id).is_none());
         assert_eq!(crate::control::FREE_WORK_STATE.0.load(Ordering::Acquire), 0);
-        crate::reset_profiler_for_testing();
+        crate::control::reset_profiler_state();
     }
 
     #[test]
@@ -392,7 +392,7 @@ mod tests {
     #[test]
     fn stack_interner_encodes_shard_and_local_id() {
         let _guard = crate::tests::lock_profiler_state();
-        crate::reset_profiler_for_testing();
+        crate::control::reset_profiler_state();
 
         let [(first_shard, first_stack), (second_shard, second_stack)] = frames_for_shards::<2>();
         let first = intern_stack(&first_stack);
@@ -409,13 +409,13 @@ mod tests {
 
         release_stack(first);
         release_stack(second);
-        crate::reset_profiler_for_testing();
+        crate::control::reset_profiler_state();
     }
 
     #[test]
     fn stack_interner_reuses_ids_and_releases_last_reference() {
         let _guard = crate::tests::lock_profiler_state();
-        crate::reset_profiler_for_testing();
+        crate::control::reset_profiler_state();
 
         let sample_frames = [
             FramePtr::from_test_addr(1),
@@ -476,13 +476,13 @@ mod tests {
             "released same-shard stack ids should be recycled instead of growing the table"
         );
 
-        crate::reset_profiler_for_testing();
+        crate::control::reset_profiler_state();
     }
 
     #[test]
     fn stack_interner_interns_distinct_shards_concurrently() {
         let _guard = crate::tests::lock_profiler_state();
-        crate::reset_profiler_for_testing();
+        crate::control::reset_profiler_state();
 
         let frames = frames_for_shards::<STACK_INTERNER_SHARDS>();
         let barrier = Arc::new(std::sync::Barrier::new(STACK_INTERNER_SHARDS));
@@ -517,6 +517,6 @@ mod tests {
             release_stack(id);
         }
 
-        crate::reset_profiler_for_testing();
+        crate::control::reset_profiler_state();
     }
 }

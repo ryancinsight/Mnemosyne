@@ -17,7 +17,7 @@ impl ProfilerMode for Disabled {
     const NAME: &'static str = "Disabled";
 
     fn prepare() {
-        mnemosyne_prof::reset_profiler_for_testing();
+        mnemosyne_prof::test_hooks::reset_profiler_for_testing();
     }
 }
 
@@ -27,7 +27,7 @@ impl ProfilerMode for LeakDetector {
     const NAME: &'static str = "LeakDetector";
 
     fn prepare() {
-        mnemosyne_prof::reset_profiler_for_testing();
+        mnemosyne_prof::test_hooks::reset_profiler_for_testing();
         mnemosyne_prof::enable_leak_detector();
     }
 }
@@ -40,7 +40,7 @@ fn bench_mode<M: ProfilerMode>(
     M::prepare();
     bench_sole_column(group, M::NAME, |b| b.iter(|| workers.run()));
     drop(workers);
-    mnemosyne_prof::reset_profiler_for_testing();
+    mnemosyne_prof::test_hooks::reset_profiler_for_testing();
 }
 
 /// Measures the same persistent four-thread allocation workload with and

@@ -113,6 +113,10 @@ fn aligned_vec_concat_with_empty() {
 }
 
 #[test]
+#[expect(
+    deprecated,
+    reason = "covers the inherent slice duplicates until Mnemosyne 0.19.0 removes them"
+)]
 fn aligned_vec_binary_search_finds_element() {
     let v = AlignedVec::<i32>::from_slice(&[1, 3, 5, 7, 9]);
     assert_eq!(v.binary_search(&5), Ok(2));
@@ -120,6 +124,10 @@ fn aligned_vec_binary_search_finds_element() {
 }
 
 #[test]
+#[expect(
+    deprecated,
+    reason = "covers the inherent slice duplicates until Mnemosyne 0.19.0 removes them"
+)]
 fn aligned_vec_contains_and_position() {
     let v = AlignedVec::<u32>::from_slice(&[10, 20, 30, 20]);
     assert!(v.contains(&20));
@@ -129,6 +137,10 @@ fn aligned_vec_contains_and_position() {
 }
 
 #[test]
+#[expect(
+    deprecated,
+    reason = "covers the inherent slice duplicates until Mnemosyne 0.19.0 removes them"
+)]
 fn aligned_vec_sort_unstable_inplace() {
     let mut v = AlignedVec::<i32>::from_slice(&[3, 1, 4, 1, 5, 9, 2, 6]);
     v.sort_unstable_inplace();
@@ -151,6 +163,10 @@ fn aligned_vec_zero_fill_empty_is_noop() {
 }
 
 #[test]
+#[expect(
+    deprecated,
+    reason = "covers the inherent slice duplicates until Mnemosyne 0.19.0 removes them"
+)]
 fn aligned_vec_copy_from_slice() {
     let mut v = AlignedVec::<i32>::zeroed(4);
     v.copy_from_slice(&[10, 20, 30, 40]);
@@ -216,6 +232,10 @@ fn aligned_vec_write_sink_fmt() {
 }
 
 #[test]
+#[expect(
+    deprecated,
+    reason = "covers the inherent slice duplicates until Mnemosyne 0.19.0 removes them"
+)]
 fn aligned_vec_starts_with_ends_with() {
     let v = AlignedVec::<u8>::from_slice(b"hello world");
     assert!(v.starts_with(b"hello"));
@@ -225,6 +245,10 @@ fn aligned_vec_starts_with_ends_with() {
 }
 
 #[test]
+#[expect(
+    deprecated,
+    reason = "covers the inherent slice duplicates until Mnemosyne 0.19.0 removes them"
+)]
 fn aligned_vec_strip_prefix_suffix() {
     let v = AlignedVec::<u8>::from_slice(b"foobar");
     assert_eq!(v.strip_prefix(b"foo"), Some(b"bar".as_ref()));
@@ -234,6 +258,10 @@ fn aligned_vec_strip_prefix_suffix() {
 // ---- Phase 23: sort_unstable_by + alloc_distribution + is_sorted -----------
 
 #[test]
+#[expect(
+    deprecated,
+    reason = "covers the inherent slice duplicates until Mnemosyne 0.19.0 removes them"
+)]
 fn aligned_vec_sort_unstable_by_reverse() {
     let mut v = AlignedVec::<i32>::from_slice(&[3, 1, 4, 1, 5]);
     v.sort_unstable_by(|a, b| b.cmp(a));
@@ -242,6 +270,10 @@ fn aligned_vec_sort_unstable_by_reverse() {
 }
 
 #[test]
+#[expect(
+    deprecated,
+    reason = "covers the inherent slice duplicates until Mnemosyne 0.19.0 removes them"
+)]
 fn aligned_vec_sort_unstable_by_key() {
     let mut v = AlignedVec::<i32>::from_slice(&[-3, 1, -4, 1, 5]);
     v.sort_unstable_by_key(|x| x.unsigned_abs());
@@ -249,6 +281,10 @@ fn aligned_vec_sort_unstable_by_key() {
 }
 
 #[test]
+#[expect(
+    deprecated,
+    reason = "covers the inherent slice duplicates until Mnemosyne 0.19.0 removes them"
+)]
 fn aligned_vec_is_sorted() {
     let asc = AlignedVec::<i32>::from_slice(&[1, 2, 3, 4]);
     assert!(asc.is_sorted());

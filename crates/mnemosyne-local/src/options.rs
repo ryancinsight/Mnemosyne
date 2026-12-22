@@ -145,19 +145,14 @@ fn init_options_from_env() {
     }
 }
 
-/// Resets the options flag and every tuning value to its default.
+/// Resets the options flag and every tuning value to its default, and the
+/// profiler with them.
 ///
-/// Exists only for tests, and is `pub` only because it has to be: the tests
-/// that need it are integration tests in `mnemosyne-decay` and
-/// `mnemosyne-heap`, which are separate crates, so neither `#[cfg(test)]` nor
-/// `pub(crate)` reaches them. It is `#[doc(hidden)]` and lives under
-/// [`crate::internal`] rather than beside the allocator entry points, so it is
-/// not part of this crate's API in anything but the literal semver sense.
-///
-/// Reaching for this outside a test means resetting global tuning under a
-/// running allocator, including re-arming environment parsing.
-#[doc(hidden)]
-pub fn reset_options_for_testing() {
+/// The one body behind the test hook: [`crate::test_hooks`] with the
+/// `test-hooks` feature, and the deprecated `internal` path until Mnemosyne
+/// 0.16.0. Reaching for it outside a test means resetting global tuning under
+/// a running allocator, including re-arming environment parsing.
+pub(crate) fn reset_options_state() {
     OPTIONS_INIT.store(false, core::sync::atomic::Ordering::Release);
     mnemosyne_core::options::MAX_RETAINED_SEGMENTS.store(
         mnemosyne_core::constants::MAX_RETAINED_SEGMENTS_LIMIT,
@@ -166,6 +161,22 @@ pub fn reset_options_for_testing() {
     mnemosyne_core::options::ENABLE_HUGEPAGE_HINT
         .store(true, core::sync::atomic::Ordering::Release);
     mnemosyne_core::options::store_purge_cadence(core::time::Duration::ZERO);
+    reset_profiler();
+}
+
+#[cfg(feature = "test-hooks")]
+#[inline]
+fn reset_profiler() {
+    mnemosyne_prof::test_hooks::reset_profiler_for_testing();
+}
+
+#[cfg(not(feature = "test-hooks"))]
+#[inline]
+#[expect(
+    deprecated,
+    reason = "the ungated options reset needs the ungated profiler reset until Mnemosyne 0.16.0 removes both"
+)]
+fn reset_profiler() {
     mnemosyne_prof::reset_profiler_for_testing();
 }
 

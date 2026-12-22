@@ -2,12 +2,20 @@
 //!
 //! This layer owns `LocalAllocatorSlot<B>` — the per-thread cache plus its
 //! re-entrancy guard. The DIP boundary traits (`PolicySlotSelection<B>` and
-//! `LocalAllocatorSelector<B>`) live in [`crate::selector_traits`]; they are
-//! re-exported here for backwards-compatibility with callers that use the
-//! `crate::tls_slot::*` path.
+//! `LocalAllocatorSelector<B>`) live in [`crate::selector_traits`] and are
+//! also exported at the crate root.
 
-// Re-export selector traits so `crate::tls_slot::PolicySlotSelection` and
-// `crate::tls_slot::LocalAllocatorSelector` remain valid paths.
+/// Deprecated path: use [`crate::selector_traits::PolicySlotSelection`] (also
+/// `mnemosyne_local::PolicySlotSelection`) and
+/// [`crate::selector_traits::LocalAllocatorSelector`] (also
+/// `mnemosyne_local::LocalAllocatorSelector`).
+///
+/// These `tls_slot` re-exports were kept for backwards compatibility and are
+/// removed in Mnemosyne 0.19.0. Rust has no stable way to attach
+/// `#[deprecated]` to a re-exported trait (an attribute on `pub use` warns no
+/// one, and a wrapper trait would be a different trait that existing `impl`s
+/// stop satisfying), so this notice is the warning: the rest of the workspace
+/// already uses the canonical paths.
 pub use crate::selector_traits::{LocalAllocatorSelector, PolicySlotSelection};
 
 use crate::ThreadAllocator;

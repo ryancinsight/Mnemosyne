@@ -1,7 +1,7 @@
 [package]
 name = "mnemosyne-local"
 license = "MIT OR Apache-2.0"
-version = "0.10.2"
+version = "0.10.3"
 edition = "2024"
 rust-version.workspace = true
 repository.workspace = true
@@ -37,6 +37,11 @@ segment-header-guards = ["mnemosyne-arena/segment-header-guards"]
 dealloc-probe = []
 ## Opt-in LocalAllocatorSelector impls and TLS slots for CUDA backends.
 cuda = ["mnemosyne-arena/cuda", "mnemosyne-decay/cuda"]
+# Exposes `test_hooks::reset_options_for_testing` (and the profiler's reset)
+# for tests and benchmarks. Mnemosyne 0.16.0 removes the ungated
+# `internal::reset_options_for_testing`, so only builds that enable this
+# feature carry an options reset.
+test-hooks = ["mnemosyne-prof/test-hooks"]
 
 [build-dependencies]
 mnemosyne-build-util = { path = "../mnemosyne-build-util", version = "0.2.1" }
@@ -46,7 +51,7 @@ mnemosyne-core = { package = "mnemosyne-memory-core", path = "../mnemosyne-core"
 mnemosyne-backend = { path = "../mnemosyne-backend", version = "0.7.0" }
 mnemosyne-arena = { path = "../mnemosyne-arena", version = "0.10.0" }
 mnemosyne-decay = { path = "../mnemosyne-decay", version = "0.6.0" }
-mnemosyne-prof = { path = "../mnemosyne-prof", version = "0.4.0" }
+mnemosyne-prof = { path = "../mnemosyne-prof", version = "0.4.4" }
 themis = { workspace = true }
 melinoe = { workspace = true, features = ["std"] }
 

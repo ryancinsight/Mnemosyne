@@ -5,6 +5,14 @@
 //! equivalent `[T]` slice method. Separating them from the length-changing
 //! operations in [`super::length`] keeps each module focused on a single
 //! responsibility.
+//!
+//! Every method here that only repeats a `[T]` method, already reachable
+//! through `Deref<Target = [T]>`, is deprecated since 0.10.5 and removed in
+//! Mnemosyne 0.19.0. Those with the slice method's own name and signature keep
+//! compiling unchanged afterwards (`v.contains(x)` then calls `[T]::contains`);
+//! the renamed ones (`sort_unstable_inplace`, `reverse_inplace`,
+//! `windows_iter`, `chunks_iter`) name their slice method in the deprecation
+//! note. `position` is not a slice method and stays.
 
 use super::AlignedVec;
 use super::ScratchElement;
@@ -16,6 +24,10 @@ impl<T: ScratchElement> AlignedVec<T> {
     ///
     /// Delegates to `[T]::binary_search`; `AlignedVec::Deref` already gives
     /// access but this method improves discoverability.
+    #[deprecated(
+        since = "0.10.5",
+        note = "call the `[T]::binary_search` slice method (`v.as_slice().binary_search(..)`); this inherent duplicate is removed in Mnemosyne 0.19.0, after which `v.binary_search(..)` reaches the slice method through `Deref`"
+    )]
     #[inline]
     pub fn binary_search(&self, value: &T) -> Result<usize, usize>
     where
@@ -25,6 +37,10 @@ impl<T: ScratchElement> AlignedVec<T> {
     }
 
     /// Binary search with a comparator. Delegates to `[T]::binary_search_by`.
+    #[deprecated(
+        since = "0.10.5",
+        note = "call the `[T]::binary_search_by` slice method (`v.as_slice().binary_search_by(..)`); this inherent duplicate is removed in Mnemosyne 0.19.0, after which `v.binary_search_by(..)` reaches the slice method through `Deref`"
+    )]
     #[inline]
     pub fn binary_search_by<F: FnMut(&T) -> core::cmp::Ordering>(
         &self,
@@ -34,6 +50,10 @@ impl<T: ScratchElement> AlignedVec<T> {
     }
 
     /// Binary search by key. Delegates to `[T]::binary_search_by_key`.
+    #[deprecated(
+        since = "0.10.5",
+        note = "call the `[T]::binary_search_by_key` slice method (`v.as_slice().binary_search_by_key(..)`); this inherent duplicate is removed in Mnemosyne 0.19.0, after which `v.binary_search_by_key(..)` reaches the slice method through `Deref`"
+    )]
     #[inline]
     pub fn binary_search_by_key<K: Ord, F: FnMut(&T) -> K>(
         &self,
@@ -46,6 +66,10 @@ impl<T: ScratchElement> AlignedVec<T> {
     /// Returns `true` if the slice contains `value`.
     ///
     /// Delegates to `[T]::contains`. For sorted data, prefer `binary_search`.
+    #[deprecated(
+        since = "0.10.5",
+        note = "call the `[T]::contains` slice method (`v.as_slice().contains(..)`); this inherent duplicate is removed in Mnemosyne 0.19.0, after which `v.contains(..)` reaches the slice method through `Deref`"
+    )]
     #[inline]
     #[must_use]
     pub fn contains(&self, value: &T) -> bool
@@ -71,6 +95,10 @@ impl<T: ScratchElement> AlignedVec<T> {
     ///
     /// Delegates to `[T]::sort_unstable`. Provided for discoverability
     /// alongside the other in-place methods.
+    #[deprecated(
+        since = "0.10.5",
+        note = "use the `[T]::sort_unstable` slice method through `Deref` (`v.sort_unstable(..)`); this duplicate is removed in Mnemosyne 0.19.0"
+    )]
     #[inline]
     pub fn sort_unstable_inplace(&mut self)
     where
@@ -80,18 +108,30 @@ impl<T: ScratchElement> AlignedVec<T> {
     }
 
     /// Sorts with a custom comparator. Delegates to `[T]::sort_unstable_by`.
+    #[deprecated(
+        since = "0.10.5",
+        note = "call the `[T]::sort_unstable_by` slice method (`v.as_mut_slice().sort_unstable_by(..)`); this inherent duplicate is removed in Mnemosyne 0.19.0, after which `v.sort_unstable_by(..)` reaches the slice method through `Deref`"
+    )]
     #[inline]
     pub fn sort_unstable_by<F: FnMut(&T, &T) -> core::cmp::Ordering>(&mut self, compare: F) {
         self.as_mut_slice().sort_unstable_by(compare);
     }
 
     /// Sorts by a key function. Delegates to `[T]::sort_unstable_by_key`.
+    #[deprecated(
+        since = "0.10.5",
+        note = "call the `[T]::sort_unstable_by_key` slice method (`v.as_mut_slice().sort_unstable_by_key(..)`); this inherent duplicate is removed in Mnemosyne 0.19.0, after which `v.sort_unstable_by_key(..)` reaches the slice method through `Deref`"
+    )]
     #[inline]
     pub fn sort_unstable_by_key<K: Ord, F: FnMut(&T) -> K>(&mut self, f: F) {
         self.as_mut_slice().sort_unstable_by_key(f);
     }
 
     /// Returns `true` if the slice is sorted in ascending order.
+    #[deprecated(
+        since = "0.10.5",
+        note = "call the `[T]::is_sorted` slice method (`v.as_slice().is_sorted(..)`); this inherent duplicate is removed in Mnemosyne 0.19.0, after which `v.is_sorted(..)` reaches the slice method through `Deref`"
+    )]
     #[inline]
     #[must_use]
     pub fn is_sorted(&self) -> bool
@@ -104,6 +144,10 @@ impl<T: ScratchElement> AlignedVec<T> {
     // ── Slice pattern queries ─────────────────────────────────────────────────
 
     /// Returns `true` if the buffer starts with `prefix`.
+    #[deprecated(
+        since = "0.10.5",
+        note = "call the `[T]::starts_with` slice method (`v.as_slice().starts_with(..)`); this inherent duplicate is removed in Mnemosyne 0.19.0, after which `v.starts_with(..)` reaches the slice method through `Deref`"
+    )]
     #[inline]
     #[must_use]
     pub fn starts_with(&self, prefix: &[T]) -> bool
@@ -114,6 +158,10 @@ impl<T: ScratchElement> AlignedVec<T> {
     }
 
     /// Returns `true` if the buffer ends with `suffix`.
+    #[deprecated(
+        since = "0.10.5",
+        note = "call the `[T]::ends_with` slice method (`v.as_slice().ends_with(..)`); this inherent duplicate is removed in Mnemosyne 0.19.0, after which `v.ends_with(..)` reaches the slice method through `Deref`"
+    )]
     #[inline]
     #[must_use]
     pub fn ends_with(&self, suffix: &[T]) -> bool
@@ -125,6 +173,10 @@ impl<T: ScratchElement> AlignedVec<T> {
 
     /// Returns the buffer's content without the leading `prefix`, or `None`
     /// if it does not start with `prefix`.
+    #[deprecated(
+        since = "0.10.5",
+        note = "call the `[T]::strip_prefix` slice method (`v.as_slice().strip_prefix(..)`); this inherent duplicate is removed in Mnemosyne 0.19.0, after which `v.strip_prefix(..)` reaches the slice method through `Deref`"
+    )]
     #[inline]
     #[must_use]
     pub fn strip_prefix(&self, prefix: &[T]) -> Option<&[T]>
@@ -136,6 +188,10 @@ impl<T: ScratchElement> AlignedVec<T> {
 
     /// Returns the buffer's content without the trailing `suffix`, or `None`
     /// if it does not end with `suffix`.
+    #[deprecated(
+        since = "0.10.5",
+        note = "call the `[T]::strip_suffix` slice method (`v.as_slice().strip_suffix(..)`); this inherent duplicate is removed in Mnemosyne 0.19.0, after which `v.strip_suffix(..)` reaches the slice method through `Deref`"
+    )]
     #[inline]
     #[must_use]
     pub fn strip_suffix(&self, suffix: &[T]) -> Option<&[T]>
@@ -154,6 +210,10 @@ impl<T: ScratchElement> AlignedVec<T> {
     /// # Panics
     ///
     /// Panics if either index is out of bounds.
+    #[deprecated(
+        since = "0.10.5",
+        note = "call the `[T]::swap` slice method (`v.as_mut_slice().swap(..)`); this inherent duplicate is removed in Mnemosyne 0.19.0, after which `v.swap(..)` reaches the slice method through `Deref`"
+    )]
     #[inline]
     pub fn swap(&mut self, i: usize, j: usize) {
         self.as_mut_slice().swap(i, j);
@@ -162,6 +222,10 @@ impl<T: ScratchElement> AlignedVec<T> {
     /// Reverses the order of all initialized elements in-place. O(n).
     ///
     /// Delegates to `[T]::reverse`.
+    #[deprecated(
+        since = "0.10.5",
+        note = "use the `[T]::reverse` slice method through `Deref` (`v.reverse(..)`); this duplicate is removed in Mnemosyne 0.19.0"
+    )]
     #[inline]
     pub fn reverse_inplace(&mut self) {
         self.as_mut_slice().reverse();
@@ -175,6 +239,10 @@ impl<T: ScratchElement> AlignedVec<T> {
     /// # Panics
     ///
     /// Panics if `mid > len()`.
+    #[deprecated(
+        since = "0.10.5",
+        note = "call the `[T]::rotate_left` slice method (`v.as_mut_slice().rotate_left(..)`); this inherent duplicate is removed in Mnemosyne 0.19.0, after which `v.rotate_left(..)` reaches the slice method through `Deref`"
+    )]
     #[inline]
     pub fn rotate_left(&mut self, mid: usize) {
         self.as_mut_slice().rotate_left(mid);
@@ -187,6 +255,10 @@ impl<T: ScratchElement> AlignedVec<T> {
     /// # Panics
     ///
     /// Panics if `k > len()`.
+    #[deprecated(
+        since = "0.10.5",
+        note = "call the `[T]::rotate_right` slice method (`v.as_mut_slice().rotate_right(..)`); this inherent duplicate is removed in Mnemosyne 0.19.0, after which `v.rotate_right(..)` reaches the slice method through `Deref`"
+    )]
     #[inline]
     pub fn rotate_right(&mut self, k: usize) {
         self.as_mut_slice().rotate_right(k);
@@ -195,6 +267,10 @@ impl<T: ScratchElement> AlignedVec<T> {
     // ── Element access ────────────────────────────────────────────────────────
 
     /// Returns a reference to the first element, or `None` if empty.
+    #[deprecated(
+        since = "0.10.5",
+        note = "call the `[T]::first` slice method (`v.as_slice().first(..)`); this inherent duplicate is removed in Mnemosyne 0.19.0, after which `v.first(..)` reaches the slice method through `Deref`"
+    )]
     #[inline]
     #[must_use]
     pub fn first(&self) -> Option<&T> {
@@ -202,12 +278,20 @@ impl<T: ScratchElement> AlignedVec<T> {
     }
 
     /// Returns a mutable reference to the first element, or `None` if empty.
+    #[deprecated(
+        since = "0.10.5",
+        note = "call the `[T]::first_mut` slice method (`v.as_mut_slice().first_mut(..)`); this inherent duplicate is removed in Mnemosyne 0.19.0, after which `v.first_mut(..)` reaches the slice method through `Deref`"
+    )]
     #[inline]
     pub fn first_mut(&mut self) -> Option<&mut T> {
         self.as_mut_slice().first_mut()
     }
 
     /// Returns a reference to the last element, or `None` if empty.
+    #[deprecated(
+        since = "0.10.5",
+        note = "call the `[T]::last` slice method (`v.as_slice().last(..)`); this inherent duplicate is removed in Mnemosyne 0.19.0, after which `v.last(..)` reaches the slice method through `Deref`"
+    )]
     #[inline]
     #[must_use]
     pub fn last(&self) -> Option<&T> {
@@ -215,6 +299,10 @@ impl<T: ScratchElement> AlignedVec<T> {
     }
 
     /// Returns a mutable reference to the last element, or `None` if empty.
+    #[deprecated(
+        since = "0.10.5",
+        note = "call the `[T]::last_mut` slice method (`v.as_mut_slice().last_mut(..)`); this inherent duplicate is removed in Mnemosyne 0.19.0, after which `v.last_mut(..)` reaches the slice method through `Deref`"
+    )]
     #[inline]
     pub fn last_mut(&mut self) -> Option<&mut T> {
         self.as_mut_slice().last_mut()
@@ -230,6 +318,10 @@ impl<T: ScratchElement> AlignedVec<T> {
     /// # Panics
     ///
     /// Panics if `size == 0`.
+    #[deprecated(
+        since = "0.10.5",
+        note = "use the `[T]::windows` slice method through `Deref` (`v.windows(..)`); this duplicate is removed in Mnemosyne 0.19.0"
+    )]
     #[inline]
     pub fn windows_iter(&self, size: usize) -> core::slice::Windows<'_, T> {
         self.as_slice().windows(size)
@@ -243,6 +335,10 @@ impl<T: ScratchElement> AlignedVec<T> {
     /// # Panics
     ///
     /// Panics if `chunk_size == 0`.
+    #[deprecated(
+        since = "0.10.5",
+        note = "use the `[T]::chunks` slice method through `Deref` (`v.chunks(..)`); this duplicate is removed in Mnemosyne 0.19.0"
+    )]
     #[inline]
     pub fn chunks_iter(&self, chunk_size: usize) -> core::slice::Chunks<'_, T> {
         self.as_slice().chunks(chunk_size)
@@ -255,6 +351,10 @@ impl<T: ScratchElement> AlignedVec<T> {
     /// # Panics
     ///
     /// Panics if `chunk_size == 0`.
+    #[deprecated(
+        since = "0.10.5",
+        note = "call the `[T]::chunks_mut` slice method (`v.as_mut_slice().chunks_mut(..)`); this inherent duplicate is removed in Mnemosyne 0.19.0, after which `v.chunks_mut(..)` reaches the slice method through `Deref`"
+    )]
     #[inline]
     pub fn chunks_mut(&mut self, chunk_size: usize) -> core::slice::ChunksMut<'_, T> {
         self.as_mut_slice().chunks_mut(chunk_size)
@@ -268,6 +368,10 @@ impl<T: ScratchElement> AlignedVec<T> {
     /// # Panics
     ///
     /// Panics if `chunk_size == 0`.
+    #[deprecated(
+        since = "0.10.5",
+        note = "call the `[T]::chunks_exact` slice method (`v.as_slice().chunks_exact(..)`); this inherent duplicate is removed in Mnemosyne 0.19.0, after which `v.chunks_exact(..)` reaches the slice method through `Deref`"
+    )]
     #[inline]
     pub fn chunks_exact(&self, chunk_size: usize) -> core::slice::ChunksExact<'_, T> {
         self.as_slice().chunks_exact(chunk_size)
@@ -278,6 +382,10 @@ impl<T: ScratchElement> AlignedVec<T> {
     /// # Panics
     ///
     /// Panics if `chunk_size == 0`.
+    #[deprecated(
+        since = "0.10.5",
+        note = "call the `[T]::chunks_exact_mut` slice method (`v.as_mut_slice().chunks_exact_mut(..)`); this inherent duplicate is removed in Mnemosyne 0.19.0, after which `v.chunks_exact_mut(..)` reaches the slice method through `Deref`"
+    )]
     #[inline]
     pub fn chunks_exact_mut(&mut self, chunk_size: usize) -> core::slice::ChunksExactMut<'_, T> {
         self.as_mut_slice().chunks_exact_mut(chunk_size)
@@ -292,6 +400,10 @@ impl<T: ScratchElement> AlignedVec<T> {
     /// # Panics
     ///
     /// Panics if `mid > len()`.
+    #[deprecated(
+        since = "0.10.5",
+        note = "call the `[T]::split_at` slice method (`v.as_slice().split_at(..)`); this inherent duplicate is removed in Mnemosyne 0.19.0, after which `v.split_at(..)` reaches the slice method through `Deref`"
+    )]
     #[inline]
     #[must_use]
     pub fn split_at(&self, mid: usize) -> (&[T], &[T]) {
@@ -299,6 +411,10 @@ impl<T: ScratchElement> AlignedVec<T> {
     }
 
     /// Mutable counterpart of [`split_at`][Self::split_at].
+    #[deprecated(
+        since = "0.10.5",
+        note = "call the `[T]::split_at_mut` slice method (`v.as_mut_slice().split_at_mut(..)`); this inherent duplicate is removed in Mnemosyne 0.19.0, after which `v.split_at_mut(..)` reaches the slice method through `Deref`"
+    )]
     #[inline]
     pub fn split_at_mut(&mut self, mid: usize) -> (&mut [T], &mut [T]) {
         self.as_mut_slice().split_at_mut(mid)

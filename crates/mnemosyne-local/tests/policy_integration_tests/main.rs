@@ -19,12 +19,12 @@ use mnemosyne_local::{thread_alloc, thread_free};
 
 macro_rules! impl_unencrypted_policy_slot {
     ($policy:ty) => {
-        impl mnemosyne_local::tls_slot::PolicySlotSelection<Backend> for $policy {
+        impl mnemosyne_local::selector_traits::PolicySlotSelection<Backend> for $policy {
             #[inline(always)]
             fn with_allocator<R>(
                 f: impl FnOnce(&mut mnemosyne_local::ThreadAllocator<Backend>) -> R,
             ) -> Option<R> {
-                <StandardPolicy as mnemosyne_local::tls_slot::PolicySlotSelection<Backend>>::with_allocator(f)
+                <StandardPolicy as mnemosyne_local::selector_traits::PolicySlotSelection<Backend>>::with_allocator(f)
             }
 
             #[inline(always)]
@@ -32,18 +32,18 @@ macro_rules! impl_unencrypted_policy_slot {
                 f: impl FnOnce(&mut mnemosyne_local::ThreadAllocator<Backend>) -> R,
             ) -> Option<R> {
                 unsafe {
-                    <StandardPolicy as mnemosyne_local::tls_slot::PolicySlotSelection<Backend>>::with_allocator_unguarded(f)
+                    <StandardPolicy as mnemosyne_local::selector_traits::PolicySlotSelection<Backend>>::with_allocator_unguarded(f)
                 }
             }
 
             #[inline(always)]
             fn get_allocator_ptr() -> *mut core::ffi::c_void {
-                <StandardPolicy as mnemosyne_local::tls_slot::PolicySlotSelection<Backend>>::get_allocator_ptr()
+                <StandardPolicy as mnemosyne_local::selector_traits::PolicySlotSelection<Backend>>::get_allocator_ptr()
             }
 
             #[inline(always)]
             fn get_allocator_ptr_raw() -> *mut core::ffi::c_void {
-                <StandardPolicy as mnemosyne_local::tls_slot::PolicySlotSelection<Backend>>::get_allocator_ptr_raw()
+                <StandardPolicy as mnemosyne_local::selector_traits::PolicySlotSelection<Backend>>::get_allocator_ptr_raw()
             }
         }
     };

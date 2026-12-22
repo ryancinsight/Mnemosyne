@@ -127,12 +127,12 @@ mod tests {
     fn stale_debit_cannot_seed_the_next_session() {
         let _lock = crate::tests::lock_profiler_state();
         let old = Generation::current().expect("no concurrent reset");
-        crate::reset_profiler_for_testing();
+        crate::control::reset_profiler_state();
         crate::enable_profiling(mnemosyne_core::SampleInterval::new(1024));
         assert!(should_sample(old, 1, |_| unreachable!()).is_none());
         let new = Generation::current().expect("no concurrent reset");
         assert_eq!(should_sample(new, 1, |_| 512), Some(1024));
-        crate::reset_profiler_for_testing();
+        crate::control::reset_profiler_state();
     }
 
     #[test]

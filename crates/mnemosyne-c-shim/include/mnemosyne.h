@@ -68,6 +68,8 @@ void mnemosyne_enable_profiling(size_t sample_interval);
 void mnemosyne_disable_profiling(void);
 int mnemosyne_is_profiling_enabled(void);
 int mnemosyne_dump_profile(const char *path);
+/* Deprecated test hook: Mnemosyne 0.16.0 stops exporting it from the default
+ * build. */
 void mnemosyne_reset_profiler_for_testing(void);
 
 void mnemosyne_enable_leak_detector(void);

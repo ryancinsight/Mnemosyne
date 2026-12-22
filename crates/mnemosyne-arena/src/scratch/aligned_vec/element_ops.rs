@@ -279,6 +279,10 @@ impl<T: ScratchElement> AlignedVec<T> {
     // ── Construction helpers ─────────────────────────────────────────────────
 
     /// Overwrites all `len()` initialized elements with `value`.
+    #[deprecated(
+        since = "0.10.5",
+        note = "call the `[T]::fill` slice method (`v.as_mut_slice().fill(..)`); this inherent duplicate is removed in Mnemosyne 0.19.0, after which `v.fill(..)` reaches the slice method through `Deref`"
+    )]
     #[inline]
     pub fn fill(&mut self, value: T) {
         // SAFETY: `[0, self.len)` is initialized; T: Copy overwrites safely.
@@ -312,6 +316,10 @@ impl<T: ScratchElement> AlignedVec<T> {
     ///
     /// Panics if `src.len() != self.len()`.  Equivalent to
     /// `self.as_mut_slice().copy_from_slice(src)` but named for discoverability.
+    #[deprecated(
+        since = "0.10.5",
+        note = "call the `[T]::copy_from_slice` slice method (`v.as_mut_slice().copy_from_slice(..)`); this inherent duplicate is removed in Mnemosyne 0.19.0, after which `v.copy_from_slice(..)` reaches the slice method through `Deref`"
+    )]
     #[inline]
     pub fn copy_from_slice(&mut self, src: &[T]) {
         self.as_mut_slice().copy_from_slice(src);

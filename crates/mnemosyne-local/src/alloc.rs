@@ -1,6 +1,7 @@
 use crate::per_cpu;
 use crate::validation::init_bytes;
-use crate::{LocalAllocatorSelector, ThreadAllocator, initialize_allocated_bytes};
+use crate::validation::initialize_allocated_bytes;
+use crate::{LocalAllocatorSelector, ThreadAllocator};
 use mnemosyne_arena::{HasSegmentPool, allocate_large_or_huge};
 use mnemosyne_core::policy::AllocPolicy;
 use mnemosyne_core::validation::{is_valid_alloc_request, is_valid_layout_alloc_request};
@@ -49,7 +50,7 @@ use mnemosyne_core::validation::{is_valid_alloc_request, is_valid_layout_alloc_r
 /// ```
 #[inline(always)]
 pub unsafe fn thread_alloc<
-    P: AllocPolicy + crate::tls_slot::PolicySlotSelection<B>,
+    P: AllocPolicy + crate::selector_traits::PolicySlotSelection<B>,
     B: HasSegmentPool + LocalAllocatorSelector<B>,
 >(
     size: usize,
@@ -106,7 +107,7 @@ pub unsafe fn thread_alloc<
 /// ```
 #[inline(always)]
 pub unsafe fn thread_alloc_layout<
-    P: AllocPolicy + crate::tls_slot::PolicySlotSelection<B>,
+    P: AllocPolicy + crate::selector_traits::PolicySlotSelection<B>,
     B: HasSegmentPool + LocalAllocatorSelector<B>,
 >(
     size: usize,
@@ -161,7 +162,7 @@ pub fn small_path_class(size: usize, align: usize) -> Option<usize> {
 
 #[inline(always)]
 unsafe fn thread_alloc_checked<
-    P: AllocPolicy + crate::tls_slot::PolicySlotSelection<B>,
+    P: AllocPolicy + crate::selector_traits::PolicySlotSelection<B>,
     B: HasSegmentPool + LocalAllocatorSelector<B>,
 >(
     size: usize,
@@ -247,7 +248,7 @@ unsafe fn thread_alloc_checked<
 #[cold]
 #[inline(never)]
 unsafe fn thread_alloc_cold<
-    P: AllocPolicy + crate::tls_slot::PolicySlotSelection<B>,
+    P: AllocPolicy + crate::selector_traits::PolicySlotSelection<B>,
     B: HasSegmentPool + LocalAllocatorSelector<B>,
 >(
     class: usize,

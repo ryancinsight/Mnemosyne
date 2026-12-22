@@ -64,18 +64,37 @@ pub use tls_slot::LocalAllocatorSlot;
 pub use tls_slot::{ThreadExitReclaim, arm_thread_exit};
 pub use usable_size::{thread_allocator_stats, usable_size};
 
-// Re-export internal details used by the macros/internal paths
+// Root duplicates of the `internal` seam, kept as deprecated forwarders until
+// Mnemosyne 0.19.0. A `#[deprecated]` on a `pub use` warns no one, so each is
+// a wrapper with the original signature.
+mod deprecated_root;
+#[expect(
+    deprecated,
+    reason = "keeps the deprecated root paths until Mnemosyne 0.19.0 removes them"
+)]
 #[doc(hidden)]
-pub use free::{do_local_free_internal, do_local_free_internal_policy};
-#[doc(hidden)]
-pub use free_helpers::free_large_or_huge_raw;
-#[doc(hidden)]
-pub use realloc::small_realloc_fits_existing_class;
-#[doc(hidden)]
-pub use validation::{initialize_allocated_bytes, poison_freed_bytes};
+pub use deprecated_root::{
+    do_local_free_internal, do_local_free_internal_policy, free_large_or_huge_raw,
+    initialize_allocated_bytes, poison_freed_bytes, small_realloc_fits_existing_class,
+};
 
 #[doc(hidden)]
 pub mod internal;
+
+/// Hooks for tests and benchmarks that reset this crate's global state.
+///
+/// Present only with the `test-hooks` feature (which also enables
+/// `mnemosyne-prof/test-hooks`), so a default build carries no reset that
+/// re-arms environment parsing under a running allocator.
+#[cfg(feature = "test-hooks")]
+pub mod test_hooks {
+    /// Resets the options flag and every tuning value to its default, and the
+    /// profiler with them.
+    #[inline]
+    pub fn reset_options_for_testing() {
+        crate::options::reset_options_state();
+    }
+}
 
 mod selector;
 pub mod selector_traits;

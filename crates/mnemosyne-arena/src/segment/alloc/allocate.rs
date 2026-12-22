@@ -4,7 +4,6 @@
 //! Returning one is the other direction and lives in [`super::release`],
 //! which reaches `try_return_to_pool` here through the parent.
 
-use super::super::alignment::checked_align_up;
 use super::super::pool::HasSegmentPool;
 #[cfg(feature = "segment-header-guards")]
 use super::SEGMENT_HEADER_GUARD_SIZE;
@@ -12,6 +11,7 @@ use super::SEGMENT_MAPPING_SIZE;
 #[cfg(feature = "segment-tail-guards")]
 use super::SEGMENT_TAIL_GUARD_SIZE;
 use crate::numa::current_numa_node;
+use mnemosyne_core::align::checked_align_up;
 use mnemosyne_core::constants::{SEGMENT_ALIGN, SEGMENT_SIZE};
 use mnemosyne_core::types::Segment;
 use themis::NumaNodeId;

@@ -151,7 +151,7 @@ mod tests {
     #[test]
     fn unavailable_state_suppresses_callbacks_and_sampling() {
         let _lock = crate::tests::lock_profiler_state();
-        crate::reset_profiler_for_testing();
+        crate::control::reset_profiler_state();
         crate::enable_leak_detector();
         std::thread::spawn(|| {
             let live = core::ptr::without_provenance_mut(0x4080);
@@ -170,7 +170,7 @@ mod tests {
         })
         .join()
         .expect("worker must terminate normally");
-        crate::reset_profiler_for_testing();
+        crate::control::reset_profiler_state();
     }
 
     #[test]
@@ -192,7 +192,7 @@ mod tests {
             static LATE: LateFree = const { LateFree };
         }
         let _lock = crate::tests::lock_profiler_state();
-        crate::reset_profiler_for_testing();
+        crate::control::reset_profiler_state();
         crate::enable_leak_detector();
         std::thread::spawn(|| {
             // Register first so LIFO teardown calls us after later TLS users.
@@ -206,6 +206,6 @@ mod tests {
         assert!(RAN.load(Ordering::Acquire));
         let available = AVAILABLE.load(Ordering::Acquire);
         assert_ne!(crate::has_free_work(0x4000), available);
-        crate::reset_profiler_for_testing();
+        crate::control::reset_profiler_state();
     }
 }

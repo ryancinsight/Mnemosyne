@@ -12,7 +12,7 @@ use crate::LocalAllocatorSelector;
 /// (ADR 0001), so naming the wrong policy reports a different allocator's
 /// counters rather than failing (ADR 0008).
 pub fn memory_stats_generic<
-    P: crate::AllocPolicy + mnemosyne_local::tls_slot::PolicySlotSelection<B>,
+    P: crate::AllocPolicy + mnemosyne_local::selector_traits::PolicySlotSelection<B>,
     B: mnemosyne_arena::HasSegmentPool + LocalAllocatorSelector<B>,
 >() -> MemoryStats {
     let backend = mnemosyne_backend::backend_memory_stats();
@@ -96,7 +96,7 @@ pub fn memory_stats_json() -> alloc::string::String {
 /// counters use the selected backend. OS counters and allocation bins are
 /// process-wide, and concurrent updates may be observed between reads.
 pub fn memory_stats_json_generic<
-    P: crate::AllocPolicy + mnemosyne_local::tls_slot::PolicySlotSelection<B>,
+    P: crate::AllocPolicy + mnemosyne_local::selector_traits::PolicySlotSelection<B>,
     B: mnemosyne_arena::HasSegmentPool + LocalAllocatorSelector<B>,
 >() -> alloc::string::String {
     let stats = memory_stats_generic::<P, B>();

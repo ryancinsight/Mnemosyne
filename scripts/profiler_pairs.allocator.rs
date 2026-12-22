@@ -27,6 +27,10 @@ fn measure(name: &str) {
     println!("{name} {elapsed} {N}");
 }
 
+#[allow(
+    deprecated,
+    reason = "the profiler workflow builds this file against the PR base too, which has no `test_hooks`; `allow` holds on both"
+)]
 fn main() {
     measure("allocator_disabled");
     prof::enable_profiling(SampleInterval::new(1 << 48));
