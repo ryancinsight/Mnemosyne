@@ -382,8 +382,9 @@ dependencies = [
 
 [[package]]
 name = "mnemosyne-backend"
-version = "0.7.0"
+version = "0.7.1"
 dependencies = [
+ "libc",
  "mnemosyne-memory-core",
 ]
 
@@ -470,7 +471,7 @@ dependencies = [
 
 [[package]]
 name = "mnemosyne-memory"
-version = "0.13.2"
+version = "0.13.3"
 dependencies = [
  "eunomia",
  "mnemosyne-arena",

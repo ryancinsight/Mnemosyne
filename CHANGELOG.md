@@ -1,6 +1,18 @@
 # Changelog
 
-## Mnemosyne 0.13.2 - Unreleased
+## Mnemosyne 0.13.3 - Unreleased
+
+`mnemosyne-memory` 0.13.3 and `mnemosyne-backend` 0.7.1; the facade raises
+its backend floor to the fixed release.
+
+- [patch] backend: the Unix backend takes `mmap`, `munmap`, `madvise`,
+  `mprotect`, the `PROT_*`/`MAP_*`/`MADV_*` constants, `EINVAL`, the errno
+  location and the `off_t` width from `libc` instead of a hand-written cfg
+  table. Targets the table got wrong or missed (Hurd, QNX, VxWorks, riscv32
+  glibc's 64-bit `off_t`) now map with their own ABI values. A Linux test
+  cross-checks `libc`'s values against the kernel uapi.
+
+## Mnemosyne 0.13.2 - 2026-12-22
 
 `mnemosyne-memory` 0.13.2, `mnemosyne-memory-core` 0.5.1,
 `mnemosyne-arena` 0.10.2, `mnemosyne-prof` 0.4.2, `mnemosyne-decay` 0.6.1,

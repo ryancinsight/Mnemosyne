@@ -179,7 +179,9 @@ fn linux_madv_free_initial_probe_records_purged_bytes_and_only_einval_disables()
 }
 
 #[test]
-fn linux_map_anon_and_mmap_offset_match_target_abi() {
+fn linux_map_anon_matches_kernel_abi() {
+    // Cross-check the `libc` value the backend maps with against the
+    // kernel's uapi: 0x800 on MIPS, 0x20 everywhere else on Linux.
     #[cfg(any(
         target_arch = "mips",
         target_arch = "mips64",
@@ -194,10 +196,6 @@ fn linux_map_anon_and_mmap_offset_match_target_abi() {
         target_arch = "mips64r6"
     )))]
     assert_eq!(MAP_ANON, 0x20);
-    #[cfg(any(
-        target_pointer_width = "64",
-        target_env = "musl",
-        all(target_arch = "x86_64", target_pointer_width = "32"),
-    ))]
-    assert_eq!(core::mem::size_of::<MmapOffset>(), 8);
+    assert_eq!(MAP_PRIVATE, 0x02);
+    assert_eq!((PROT_NONE, PROT_READ, PROT_WRITE), (0, 1, 2));
 }
