@@ -11,18 +11,27 @@ use core::sync::atomic::{AtomicUsize, Ordering};
 #[inline]
 #[must_use]
 pub fn errno_location() -> *mut c_int {
-    #[cfg(any(target_os = "linux", target_os = "hurd"))]
-    {
-        // SAFETY: `__errno_location` returns the calling thread's valid,
-        // writable `errno` slot on glibc/musl Linux and Hurd.
-        unsafe { libc::__errno_location() }
-    }
-    #[cfg(any(target_os = "android", target_os = "openbsd", target_os = "netbsd"))]
-    {
-        // SAFETY: `__errno` returns the calling thread's valid, writable `errno`
-        // slot on Android, OpenBSD and NetBSD.
-        unsafe { libc::__errno() }
-    }
+    // Each arm names the accessor the target's C library exports, as `libc`
+    // declares it.
+    #[cfg(any(
+        target_os = "linux",
+        target_os = "hurd",
+        target_os = "dragonfly",
+        target_os = "emscripten",
+        target_os = "fuchsia",
+        target_os = "redox",
+    ))]
+    // SAFETY: `__errno_location` returns the calling thread's valid, writable
+    // `errno` slot.
+    let slot = unsafe { libc::__errno_location() };
+    #[cfg(any(
+        target_os = "android",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "cygwin",
+    ))]
+    // SAFETY: `__errno` returns the calling thread's valid, writable `errno` slot.
+    let slot = unsafe { libc::__errno() };
     #[cfg(any(
         target_os = "macos",
         target_os = "ios",
@@ -30,40 +39,53 @@ pub fn errno_location() -> *mut c_int {
         target_os = "watchos",
         target_os = "visionos",
         target_os = "freebsd",
-        target_os = "dragonfly",
     ))]
-    {
-        // SAFETY: `__error` returns the calling thread's valid, writable `errno`
-        // slot on Apple and FreeBSD-derived targets.
-        unsafe { libc::__error() }
-    }
+    // SAFETY: `__error` returns the calling thread's valid, writable `errno` slot.
+    let slot = unsafe { libc::__error() };
+    #[cfg(any(target_os = "solaris", target_os = "illumos"))]
+    // SAFETY: `___errno` returns the calling thread's valid, writable `errno` slot.
+    let slot = unsafe { libc::___errno() };
+    #[cfg(target_os = "haiku")]
+    // SAFETY: `_errnop` returns the calling thread's valid, writable `errno` slot.
+    let slot = unsafe { libc::_errnop() };
+    #[cfg(target_os = "nto")]
+    // SAFETY: `__get_errno_ptr` returns the calling thread's valid, writable
+    // `errno` slot.
+    let slot = unsafe { libc::__get_errno_ptr() };
     #[cfg(windows)]
-    {
+    let slot = {
         unsafe extern "C" {
             fn _errno() -> *mut c_int;
         }
         // SAFETY: the CRT's `_errno()` returns the calling thread's valid,
         // writable `errno` slot.
         unsafe { _errno() }
-    }
+    };
     #[cfg(not(any(
         target_os = "linux",
         target_os = "hurd",
+        target_os = "dragonfly",
+        target_os = "emscripten",
+        target_os = "fuchsia",
+        target_os = "redox",
         target_os = "android",
         target_os = "openbsd",
         target_os = "netbsd",
+        target_os = "cygwin",
         target_os = "macos",
         target_os = "ios",
         target_os = "tvos",
         target_os = "watchos",
         target_os = "visionos",
         target_os = "freebsd",
-        target_os = "dragonfly",
+        target_os = "solaris",
+        target_os = "illumos",
+        target_os = "haiku",
+        target_os = "nto",
         windows,
     )))]
-    {
-        core::ptr::null_mut()
-    }
+    let slot = core::ptr::null_mut();
+    slot
 }
 
 /// The calling thread's `errno`, or `0` on targets without one.

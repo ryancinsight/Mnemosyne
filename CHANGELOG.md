@@ -7,9 +7,11 @@
 0.4.1; the facade raises its core, backend and arena floors.
 
 - [patch] core: new `os` module with the calling thread's `errno`
-  (`errno_location`, `errno`, `set_errno`, `ErrnoGuard`) for every target the
-  C shim supported, and `os_page_size`, which queries the host once and
-  caches the answer.
+  (`errno_location`, `errno`, `set_errno`, `ErrnoGuard`) and `os_page_size`,
+  which queries the host once and caches the answer. `errno` now also
+  reaches DragonFly (whose `__errno_location` the C shim called by the wrong
+  name), Solaris, illumos, Haiku, QNX, Cygwin, Emscripten, Fuchsia and Redox.
+  On Windows, core now depends on `windows-sys` 0.101 for `GetSystemInfo`.
 - [patch] backend, arena and C shim use it in place of their own copies.
   The shim's `valloc`/`pvalloc` no longer call `sysconf` on every request.
   `arena::numa::os_page_size` keeps its signature and forwards to core; it
