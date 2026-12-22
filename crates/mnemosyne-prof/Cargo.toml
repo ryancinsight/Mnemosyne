@@ -1,7 +1,7 @@
 [package]
 name = "mnemosyne-prof"
 license = "MIT OR Apache-2.0"
-version = "0.4.3"
+version = "0.4.4"
 edition = "2024"
 rust-version.workspace = true
 repository.workspace = true
@@ -24,10 +24,16 @@ mnemosyne-build-util = { path = "../mnemosyne-build-util", version = "0.2.1" }
 [features]
 nightly_tls = []
 std_tls = []
+# Exposes `test_hooks::reset_profiler_for_testing` for tests and benchmarks.
+# Mnemosyne 0.16.0 removes the ungated root path, so only builds that enable
+# this feature carry a profiler reset.
+test-hooks = []
 
 [dev-dependencies]
+# The integration tests reset the profiler through the gated hook.
+mnemosyne-prof = { path = ".", features = ["test-hooks"] }
 mnemosyne = { package = "mnemosyne-memory", path = "../mnemosyne" }
-mnemosyne-local = { path = "../mnemosyne-local" }
+mnemosyne-local = { path = "../mnemosyne-local", features = ["test-hooks"] }
 mnemosyne-heap = { path = "../mnemosyne-heap" }
 mnemosyne-backend = { version = "0.7.0", path = "../mnemosyne-backend" }
 

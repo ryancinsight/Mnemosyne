@@ -1,7 +1,7 @@
 [package]
 name = "mnemosyne-c-shim"
 license = "MIT OR Apache-2.0"
-version = "0.4.1"
+version = "0.4.2"
 edition = "2024"
 rust-version.workspace = true
 repository.workspace = true
@@ -22,7 +22,7 @@ libc = { version = "0.2", default-features = false }
 mnemosyne-local = { path = "../mnemosyne-local", version = "0.10.0" }
 mnemosyne-core = { package = "mnemosyne-memory-core", path = "../mnemosyne-core", version = "0.5.2" }
 mnemosyne-backend = { path = "../mnemosyne-backend", version = "0.7.0" }
-mnemosyne-prof = { path = "../mnemosyne-prof", version = "0.4.0" }
+mnemosyne-prof = { path = "../mnemosyne-prof", version = "0.4.4" }
 
 [features]
 nightly_tls = ["mnemosyne-prof/nightly_tls"]

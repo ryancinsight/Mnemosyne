@@ -284,8 +284,8 @@ fn reclaim_backend_tls_slots<
     B: mnemosyne_arena::HasSegmentPool + crate::LocalAllocatorSelector<B>,
 >()
 where
-    mnemosyne_core::policy::StandardPolicy: crate::tls_slot::PolicySlotSelection<B>,
-    mnemosyne_core::policy::HardenedPolicy: crate::tls_slot::PolicySlotSelection<B>,
+    mnemosyne_core::policy::StandardPolicy: crate::selector_traits::PolicySlotSelection<B>,
+    mnemosyne_core::policy::HardenedPolicy: crate::selector_traits::PolicySlotSelection<B>,
 {
     if !B::get_allocator_ptr_raw_for_policy::<mnemosyne_core::policy::StandardPolicy>().is_null() {
         let _ = B::with_allocator_for_policy::<mnemosyne_core::policy::StandardPolicy, _>(

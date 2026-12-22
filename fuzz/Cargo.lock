@@ -160,7 +160,7 @@ dependencies = [
 
 [[package]]
 name = "mnemosyne-arena"
-version = "0.10.4"
+version = "0.10.5"
 dependencies = [
  "libc",
  "mnemosyne-backend",
@@ -170,7 +170,7 @@ dependencies = [
 
 [[package]]
 name = "mnemosyne-backend"
-version = "0.7.2"
+version = "0.7.3"
 dependencies = [
  "libc",
  "mnemosyne-memory-core",
@@ -182,7 +182,7 @@ version = "0.2.1"
 
 [[package]]
 name = "mnemosyne-c-shim"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "libc",
  "mnemosyne-backend",
@@ -212,7 +212,7 @@ dependencies = [
 
 [[package]]
 name = "mnemosyne-local"
-version = "0.10.2"
+version = "0.10.3"
 dependencies = [
  "melinoe",
  "mnemosyne-arena",
@@ -236,7 +236,7 @@ dependencies = [
 
 [[package]]
 name = "mnemosyne-prof"
-version = "0.4.3"
+version = "0.4.4"
 dependencies = [
  "backtrace",
  "mnemosyne-build-util",

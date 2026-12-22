@@ -17,6 +17,14 @@ fn pairs(n: usize) {
     }
 }
 
+#[expect(
+    clippy::allow_attributes,
+    reason = "`expect(deprecated)` would fail on the PR base, where nothing here is deprecated"
+)]
+#[allow(
+    deprecated,
+    reason = "the profiler workflow builds this file against the PR base too, which has no `test_hooks`; `allow` holds on both"
+)]
 fn measure(name: &str, n: usize) {
     pairs(n / 10);
     let start = Instant::now();

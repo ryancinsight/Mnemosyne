@@ -79,7 +79,7 @@ struct LeakDetectorGuard;
 
 impl LeakDetectorGuard {
     fn enabled() -> Self {
-        mnemosyne_prof::reset_profiler_for_testing();
+        mnemosyne_prof::test_hooks::reset_profiler_for_testing();
         mnemosyne_prof::enable_leak_detector();
         Self
     }
@@ -87,7 +87,7 @@ impl LeakDetectorGuard {
 
 impl Drop for LeakDetectorGuard {
     fn drop(&mut self) {
-        mnemosyne_prof::reset_profiler_for_testing();
+        mnemosyne_prof::test_hooks::reset_profiler_for_testing();
     }
 }
 

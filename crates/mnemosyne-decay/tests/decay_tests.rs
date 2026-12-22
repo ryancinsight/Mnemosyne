@@ -3,7 +3,7 @@ use mnemosyne_arena::HasSegmentPool;
 use mnemosyne_backend::MemoryBackendWrapper as Backend;
 use mnemosyne_core::StandardPolicy as Policy;
 use mnemosyne_core::options::{load_purge_cadence, store_purge_cadence};
-use mnemosyne_local::internal::reset_options_for_testing;
+use mnemosyne_local::test_hooks::reset_options_for_testing;
 use mnemosyne_local::{thread_alloc, thread_allocator_stats, thread_free};
 use std::thread;
 use std::time::Duration;

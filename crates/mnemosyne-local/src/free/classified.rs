@@ -2,8 +2,9 @@
 
 use super::cold::thread_free_cold;
 use super::internal::do_local_free_internal_policy;
+use crate::LocalAllocatorSelector;
 use crate::free_helpers::{commit_in_place_free, resolve_owner_slot};
-use crate::{LocalAllocatorSelector, poison_freed_bytes};
+use crate::validation::poison_freed_bytes;
 use core::ptr::NonNull;
 use mnemosyne_arena::HasSegmentPool;
 use mnemosyne_core::constants::ALLOC_PAGE_BYTES;
@@ -11,7 +12,7 @@ use mnemosyne_core::policy::AllocPolicy;
 use mnemosyne_core::types::{Block, Page, Segment, locate_page, locate_segment};
 #[inline(always)]
 pub(super) unsafe fn thread_free_classified<
-    P: AllocPolicy + crate::tls_slot::PolicySlotSelection<B>,
+    P: AllocPolicy + crate::selector_traits::PolicySlotSelection<B>,
     B: HasSegmentPool + LocalAllocatorSelector<B>,
     const LAYOUT_PROVES_SMALL: bool,
 >(

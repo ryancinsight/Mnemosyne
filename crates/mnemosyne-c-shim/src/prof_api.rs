@@ -68,8 +68,20 @@ pub unsafe extern "C" fn mnemosyne_dump_profile(path: *const c_char) -> i32 {
 }
 
 /// Resets the profiler state, trace hooks, and sampled data. Intended for testing.
+///
+/// The exported C symbol is unchanged in this release; Mnemosyne 0.16.0 stops
+/// exporting it from the default build (see `mnemosyne-prof`'s `test-hooks`
+/// feature).
+#[deprecated(
+    since = "0.4.2",
+    note = "test hook: Rust callers enable `mnemosyne-prof/test-hooks` and call `mnemosyne_prof::test_hooks::reset_profiler_for_testing`; Mnemosyne 0.16.0 drops this export from the default build"
+)]
 #[unsafe(no_mangle)]
 pub extern "C" fn mnemosyne_reset_profiler_for_testing() {
+    #[expect(
+        deprecated,
+        reason = "the C export keeps the ungated reset until Mnemosyne 0.16.0 removes both"
+    )]
     mnemosyne_prof::reset_profiler_for_testing();
 }
 

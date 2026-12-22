@@ -1,11 +1,8 @@
 use crate::alloc::small_path_class;
 use crate::free_helpers::resolve_owner_slot;
 use crate::usable_size;
-use crate::validation::{init_bytes, poison_bytes};
-use crate::{
-    LocalAllocatorSelector, ThreadAllocator, initialize_allocated_bytes, thread_alloc_layout,
-    thread_free,
-};
+use crate::validation::{init_bytes, initialize_allocated_bytes, poison_bytes};
+use crate::{LocalAllocatorSelector, ThreadAllocator, thread_alloc_layout, thread_free};
 use core::alloc::Layout;
 use core::ptr::NonNull;
 use mnemosyne_arena::HasSegmentPool;
@@ -162,7 +159,7 @@ unsafe fn realloc_can_reuse(ptr: *mut u8, layout: Layout, new_size: usize) -> bo
 /// ```
 #[inline]
 pub unsafe fn thread_realloc<
-    P: AllocPolicy + crate::tls_slot::PolicySlotSelection<B>,
+    P: AllocPolicy + crate::selector_traits::PolicySlotSelection<B>,
     B: HasSegmentPool + LocalAllocatorSelector<B>,
 >(
     ptr: *mut u8,
@@ -352,18 +349,18 @@ pub unsafe fn thread_realloc<
                             // `segment` at `page_index`, and `alloc` owns
                             // them — dispatch on the segment's owning policy.
                             let _became_empty = if encrypted == P::ENABLE_FREE_LIST_ENCRYPTION {
-                                crate::do_local_free_internal_policy::<P, B>(
+                                crate::free::do_local_free_internal_policy::<P, B>(
                                     alloc, block, page_ref, segment, page_index,
                                 )
                             } else if encrypted {
-                                crate::do_local_free_internal_policy::<
+                                crate::free::do_local_free_internal_policy::<
                                     mnemosyne_core::policy::HardenedPolicy,
                                     B,
                                 >(
                                     alloc, block, page_ref, segment, page_index
                                 )
                             } else {
-                                crate::do_local_free_internal_policy::<
+                                crate::free::do_local_free_internal_policy::<
                                     mnemosyne_core::policy::StandardPolicy,
                                     B,
                                 >(

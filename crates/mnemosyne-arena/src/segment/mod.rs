@@ -13,6 +13,10 @@ mod tests_huge_pool;
 #[cfg(test)]
 mod tests_telemetry;
 
+#[expect(
+    deprecated,
+    reason = "keeps the deprecated path until Mnemosyne 0.19.0 removes it"
+)]
 pub use alignment::checked_align_up;
 pub use alloc::{
     AcquiredSegment, MAX_RETAINED_SEGMENTS, SEGMENT_MAPPING_SIZE, acquire_segment,

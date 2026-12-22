@@ -19,6 +19,10 @@ unsafe extern "C" fn test_free_hook(ptr: *mut c_void, size: usize) {
 }
 
 #[test]
+#[expect(
+    deprecated,
+    reason = "exercises the C export of the profiler reset until Mnemosyne 0.16.0 removes it"
+)]
 fn test_c_shim_profiling_and_hooks() {
     let _guard = SHIM_LOCK.lock().expect("shim test lock poisoned");
     unsafe {
@@ -210,6 +214,10 @@ unsafe fn do_c_shim_leak_alloc() -> *mut c_void {
 }
 
 #[test]
+#[expect(
+    deprecated,
+    reason = "exercises the C export of the profiler reset until Mnemosyne 0.16.0 removes it"
+)]
 fn test_c_shim_leak_detector() {
     let _guard = SHIM_LOCK.lock().expect("shim test lock poisoned");
     unsafe {

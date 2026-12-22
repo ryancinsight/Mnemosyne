@@ -163,7 +163,7 @@ mod tests {
     #[test]
     fn active_sample_snapshot_is_detached_from_live_shards() {
         let _guard = crate::tests::lock_profiler_state();
-        crate::reset_profiler_for_testing();
+        crate::control::reset_profiler_state();
 
         let ptr = 0x1000usize as *mut u8;
         let generation = Generation::current().expect("no concurrent reset");
@@ -191,6 +191,6 @@ mod tests {
             "snapshot must retain a value copy after the live sample is removed"
         );
 
-        crate::reset_profiler_for_testing();
+        crate::control::reset_profiler_state();
     }
 }

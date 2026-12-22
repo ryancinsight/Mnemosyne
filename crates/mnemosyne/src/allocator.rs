@@ -4,7 +4,7 @@ use core::marker::PhantomData;
 use mnemosyne_local::{thread_alloc_layout, thread_free_layout, thread_realloc};
 
 use crate::{AllocPolicy, LocalAllocatorSelector, StandardPolicy};
-use mnemosyne_local::tls_slot::PolicySlotSelection;
+use mnemosyne_local::selector_traits::PolicySlotSelection;
 
 /// The Mnemosyne global allocator structure.
 ///

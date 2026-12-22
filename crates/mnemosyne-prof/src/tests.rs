@@ -22,7 +22,7 @@ fn sample_metadata_stores_fixed_stack_id() {
 #[test]
 fn free_after_leak_detector_disable_drains_resident_samples() {
     let _guard = lock_profiler_state();
-    crate::reset_profiler_for_testing();
+    crate::control::reset_profiler_state();
     crate::enable_leak_detector();
 
     // `on_alloc`/`on_free` treat the pointer as an opaque map key and never
@@ -59,7 +59,7 @@ fn free_after_leak_detector_disable_drains_resident_samples() {
     );
     let _ = std::fs::remove_file(&path);
 
-    crate::reset_profiler_for_testing();
+    crate::control::reset_profiler_state();
 }
 
 /// Regression test: the leak detector must track every allocation even when
@@ -69,7 +69,7 @@ fn free_after_leak_detector_disable_drains_resident_samples() {
 #[test]
 fn leak_detector_tracks_allocations_despite_stale_sampling_budget() {
     let _guard = lock_profiler_state();
-    crate::reset_profiler_for_testing();
+    crate::control::reset_profiler_state();
 
     // Seed this thread's sampling budget: one sampled allocation under a 1 GiB
     // Poisson interval leaves `bytes_until_sample` ≈ 1 GiB (the probability of
@@ -96,7 +96,7 @@ fn leak_detector_tracks_allocations_despite_stale_sampling_budget() {
     );
     assert!(!crate::sampler::has_active_sample_for(ptr as usize));
 
-    crate::reset_profiler_for_testing();
+    crate::control::reset_profiler_state();
 }
 
 /// Regression test (`MN-PROF-MIRI-FRAMES`): resolving a live sample's frames in
@@ -105,7 +105,7 @@ fn leak_detector_tracks_allocations_despite_stale_sampling_budget() {
 #[test]
 fn dump_leaks_and_dump_profile_preserve_frame_provenance() {
     let _guard = lock_profiler_state();
-    crate::reset_profiler_for_testing();
+    crate::control::reset_profiler_state();
     crate::enable_leak_detector();
 
     let ptr = core::ptr::without_provenance_mut(0x0008_0000);
@@ -136,7 +136,7 @@ fn dump_leaks_and_dump_profile_preserve_frame_provenance() {
         ptr,
         mnemosyne_core::FreedExtent::Block(mnemosyne_core::BlockBytes::new(128)),
     );
-    crate::reset_profiler_for_testing();
+    crate::control::reset_profiler_state();
 
     let leaks = leaks_result.expect("dump_leaks must succeed on a writable path");
     assert!(
@@ -160,12 +160,12 @@ fn dump_leaks_and_dump_profile_preserve_frame_provenance() {
 #[test]
 fn reset_inside_alloc_callback_invalidates_the_outer_sample() {
     unsafe extern "C" fn reset(_: *mut core::ffi::c_void, _: usize) {
-        crate::reset_profiler_for_testing();
+        crate::control::reset_profiler_state();
         crate::enable_leak_detector();
     }
 
     let _lock = lock_profiler_state();
-    crate::reset_profiler_for_testing();
+    crate::control::reset_profiler_state();
     crate::enable_leak_detector();
     crate::register_alloc_hook(Some(reset));
     let ptr = core::ptr::without_provenance_mut(0x4000);
@@ -173,7 +173,7 @@ fn reset_inside_alloc_callback_invalidates_the_outer_sample() {
     assert!(!crate::has_free_work(ptr.addr()));
     crate::on_alloc(ptr, mnemosyne_core::RequestedBytes::new(64));
     assert!(crate::has_free_work(ptr.addr()));
-    crate::reset_profiler_for_testing();
+    crate::control::reset_profiler_state();
 }
 
 #[test]
@@ -188,7 +188,7 @@ fn free_callback_spanning_reset_cannot_remove_a_reused_address() {
     }
 
     let _lock = lock_profiler_state();
-    crate::reset_profiler_for_testing();
+    crate::control::reset_profiler_state();
     crate::enable_leak_detector();
     crate::register_free_hook(Some(pause));
     let ptr = core::ptr::without_provenance_mut(0x8000);
@@ -198,7 +198,7 @@ fn free_callback_spanning_reset_cannot_remove_a_reused_address() {
         crate::on_free(ptr, FreedExtent::Block(BlockBytes::new(64)));
     });
     PAUSE.wait();
-    crate::reset_profiler_for_testing();
+    crate::control::reset_profiler_state();
     crate::enable_leak_detector();
     crate::on_alloc(ptr, RequestedBytes::new(128));
     PAUSE.wait();
@@ -206,7 +206,7 @@ fn free_callback_spanning_reset_cannot_remove_a_reused_address() {
     assert!(crate::has_free_work(ptr.addr()));
     crate::on_free(ptr, FreedExtent::Block(BlockBytes::new(128)));
     assert!(!crate::has_free_work(ptr.addr()));
-    crate::reset_profiler_for_testing();
+    crate::control::reset_profiler_state();
 }
 
 #[test]
@@ -220,7 +220,7 @@ fn free_only_and_sampling_transitions_preserve_alloc_callbacks() {
     }
 
     let _lock = lock_profiler_state();
-    crate::reset_profiler_for_testing();
+    crate::control::reset_profiler_state();
     crate::register_free_hook(Some(count));
     assert!(crate::is_active());
     let ptr = core::ptr::without_provenance_mut(0x4000);
@@ -242,5 +242,5 @@ fn free_only_and_sampling_transitions_preserve_alloc_callbacks() {
     assert!(crate::is_active());
     crate::register_free_hook(None);
     assert!(!crate::is_active());
-    crate::reset_profiler_for_testing();
+    crate::control::reset_profiler_state();
 }

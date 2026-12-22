@@ -5,7 +5,7 @@ use mnemosyne::{
 };
 use mnemosyne_backend::MemoryBackendWrapper as Backend;
 use mnemosyne_heap::scope;
-use mnemosyne_local::internal::reset_options_for_testing;
+use mnemosyne_local::test_hooks::reset_options_for_testing;
 use mnemosyne_local::{thread_alloc, thread_free};
 use std::sync::Mutex;
 
@@ -19,7 +19,7 @@ struct ProfilerResetGuard;
 impl ProfilerResetGuard {
     fn new() -> Self {
         reset_options_for_testing();
-        mnemosyne_prof::reset_profiler_for_testing();
+        mnemosyne_prof::test_hooks::reset_profiler_for_testing();
         Self
     }
 }
@@ -30,7 +30,7 @@ impl Drop for ProfilerResetGuard {
         register_free_hook(None);
         disable_profiling();
         mnemosyne_prof::disable_leak_detector();
-        mnemosyne_prof::reset_profiler_for_testing();
+        mnemosyne_prof::test_hooks::reset_profiler_for_testing();
     }
 }
 

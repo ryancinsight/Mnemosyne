@@ -1,7 +1,7 @@
 [package]
 name = "mnemosyne-memory"
 license = "MIT OR Apache-2.0"
-version = "0.13.5"
+version = "0.13.6"
 edition = "2024"
 rust-version.workspace = true
 repository.workspace = true
@@ -15,14 +15,18 @@ categories.workspace = true
 name = "mnemosyne"
 
 [dependencies]
-mnemosyne-local = { path = "../mnemosyne-local", version = "0.10.2" }
+mnemosyne-local = { path = "../mnemosyne-local", version = "0.10.3" }
 mnemosyne-heap = { path = "../mnemosyne-heap", version = "0.10.1", optional = true }
-mnemosyne-arena = { path = "../mnemosyne-arena", version = "0.10.4" }
-mnemosyne-backend = { path = "../mnemosyne-backend", version = "0.7.2" }
+mnemosyne-arena = { path = "../mnemosyne-arena", version = "0.10.5" }
+mnemosyne-backend = { path = "../mnemosyne-backend", version = "0.7.3" }
 mnemosyne-core = { package = "mnemosyne-memory-core", path = "../mnemosyne-core", version = "0.5.3" }
 mnemosyne-decay = { path = "../mnemosyne-decay", version = "0.6.1" }
-mnemosyne-prof = { path = "../mnemosyne-prof", version = "0.4.3" }
+mnemosyne-prof = { path = "../mnemosyne-prof", version = "0.4.4" }
 eunomia = { workspace = true, optional = true }
+
+[dev-dependencies]
+# The integration tests reset the profiler through the gated hook.
+mnemosyne-prof = { path = "../mnemosyne-prof", version = "0.4.4", features = ["test-hooks"] }
 
 [features]
 default = ["mnemosyne-memory", "std_tls"]

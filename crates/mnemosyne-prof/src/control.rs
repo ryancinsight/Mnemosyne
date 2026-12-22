@@ -146,12 +146,15 @@ pub fn is_profiling_enabled() -> bool {
     PROFILING_ACTIVE.load(Ordering::Acquire)
 }
 
-/// Resets the profiler state, trace hooks, and sampled data. Intended for testing.
+/// Resets the profiler state, trace hooks, and sampled data.
+///
+/// The one body behind the test hook ([`crate::test_hooks`] with the
+/// `test-hooks` feature, and the deprecated root path until 0.16.0).
 ///
 /// In-flight sample operations cannot publish or retire IDs across reset.
 /// Callbacks already running are not joined. A concurrent enable after the
 /// flags are cleared takes effect for sampling once both tables are reset.
-pub fn reset_profiler_for_testing() {
+pub(crate) fn reset_profiler_state() {
     let _guard = crate::tls::HookGuard::internal();
     let _reset = RESET_LOCK
         .lock()

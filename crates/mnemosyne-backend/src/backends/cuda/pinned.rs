@@ -9,6 +9,7 @@ use super::registry::{CUDA_HOST_PINNED_ALLOCATIONS, CudaAllocationRegistry};
 ///
 /// `allocate` returns null on failure (driver unavailable, driver allocation
 /// failure, or registry full); there is no host fallback.
+#[derive(Debug, Default, Clone, PartialEq, Eq, Hash)]
 pub struct CudaHostPinnedBackend;
 
 impl CudaAllocOps for CudaHostPinnedBackend {

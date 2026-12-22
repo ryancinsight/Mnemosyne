@@ -33,12 +33,16 @@ pub use aligned_api::{aligned_alloc, memalign, posix_memalign, pvalloc, valloc};
 pub use core_api::{
     calloc, free, free_aligned_sized, free_sized, malloc, malloc_usable_size, realloc, reallocarray,
 };
+#[expect(
+    deprecated,
+    reason = "keeps the deprecated Rust path until Mnemosyne 0.16.0 removes the export"
+)]
+pub use prof_api::mnemosyne_reset_profiler_for_testing;
 pub use prof_api::{
     mnemosyne_disable_leak_detector, mnemosyne_disable_profiling, mnemosyne_dump_leaks,
     mnemosyne_dump_profile, mnemosyne_enable_leak_detector, mnemosyne_enable_profiling,
     mnemosyne_is_leak_detector_enabled, mnemosyne_is_profiling_enabled,
     mnemosyne_register_alloc_hook, mnemosyne_register_free_hook,
-    mnemosyne_reset_profiler_for_testing,
 };
 
 /// Minimum alignment the C `malloc`/`calloc`/`realloc` family must
