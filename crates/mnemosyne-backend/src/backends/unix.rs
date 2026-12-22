@@ -1,89 +1,35 @@
 //! Unix mmap/munmap memory backend.
 
-use core::ffi::{c_int, c_void};
+#[cfg(all(target_os = "linux", not(miri)))]
+use core::ffi::c_int;
+use core::ffi::c_void;
 #[cfg(all(target_os = "linux", not(miri)))]
 use mnemosyne_core::constants::SEGMENT_SIZE;
 
-const PROT_NONE: c_int = 0;
-const PROT_READ: c_int = 1;
-const PROT_WRITE: c_int = 2;
-const MAP_PRIVATE: c_int = 2;
+// Every protection, mapping and advice constant, the `off_t` width and the
+// syscall signatures come from `libc`, which tracks each target's ABI
+// (MAP_ANON is 0x20 on most Linux targets, 0x800 on MIPS, 0x1000 on the
+// BSDs and Apple, and different again on Solaris, AIX, Haiku, Hurd, QNX and
+// VxWorks). A hand-written table here drifted from those values before.
+use libc::{MAP_ANON, MAP_FAILED, MAP_PRIVATE, PROT_NONE, PROT_READ, PROT_WRITE};
+use libc::{mmap, mprotect, munmap};
 
-#[cfg(any(
-    target_os = "macos",
-    target_os = "ios",
-    target_os = "tvos",
-    target_os = "watchos",
-    target_os = "visionos",
-    target_os = "freebsd",
-    target_os = "dragonfly",
-    target_os = "openbsd",
-    target_os = "netbsd"
-))]
-const MAP_ANON: c_int = 0x1000;
-#[cfg(any(target_os = "solaris", target_os = "illumos"))]
-const MAP_ANON: c_int = 0x100;
 #[cfg(all(
-    target_os = "linux",
-    any(
-        target_arch = "mips",
-        target_arch = "mips64",
-        target_arch = "mips32r6",
-        target_arch = "mips64r6"
-    )
+    any(target_os = "linux", target_os = "macos", target_os = "freebsd"),
+    not(miri)
 ))]
-const MAP_ANON: c_int = 0x800;
-#[cfg(target_os = "aix")]
-const MAP_ANON: c_int = 0x10;
-#[cfg(target_os = "haiku")]
-const MAP_ANON: c_int = 0x08;
-#[cfg(not(any(
-    target_os = "macos",
-    target_os = "ios",
-    target_os = "tvos",
-    target_os = "watchos",
-    target_os = "visionos",
-    target_os = "freebsd",
-    target_os = "dragonfly",
-    target_os = "openbsd",
-    target_os = "netbsd",
-    target_os = "solaris",
-    target_os = "illumos",
-    all(
-        target_os = "linux",
-        any(
-            target_arch = "mips",
-            target_arch = "mips64",
-            target_arch = "mips32r6",
-            target_arch = "mips64r6"
-        )
-    ),
-    target_os = "aix",
-    target_os = "haiku",
-)))]
-const MAP_ANON: c_int = 0x20;
-
-const MAP_FAILED: *mut c_void = -1isize as *mut c_void;
-
-/// Linux `MADV_DONTNEED` advice constant.
-///
-/// Instructs the kernel to drop the physical backing of the addressed
-/// range while keeping the mapping itself valid. Subsequent reads return
-/// zeroed pages produced by the standard demand-fault path. Defined as
-/// `4` on Linux.
+use libc::madvise;
 #[cfg(all(target_os = "linux", not(miri)))]
-const MADV_DONTNEED: c_int = 4;
+use libc::{__errno_location, EINVAL, MADV_DONTNEED, MADV_HUGEPAGE};
 
-/// Linux `MADV_FREE` advice constant (kernel ≥ 4.5).
-///
-/// Marks the addressed range as reclaimable by the kernel, but the pages
-/// stay resident until the kernel is under memory pressure.  Unlike
-/// `MADV_DONTNEED` this does **not** trigger an IPI broadcast to flush the
-/// TLB on all CPUs — critical for high-throughput scientific workloads that
-/// free large working-set segments frequently.  Subsequent reads may return
-/// the prior contents or zero.  Defined as `8` on Linux.
-#[cfg(all(target_os = "linux", not(miri)))]
-const MADV_FREE: c_int = 8;
+/// `MADV_FREE` (Linux 4.5+, macOS and FreeBSD): the kernel may reclaim the
+/// pages lazily and a later read may see the old contents or zeros. On
+/// Linux it avoids the TLB-shootdown IPI that `MADV_DONTNEED` triggers.
+#[cfg(all(
+    any(target_os = "linux", target_os = "macos", target_os = "freebsd"),
+    not(miri)
+))]
+use libc::MADV_FREE;
 
 /// Cache of whether the running kernel supports `MADV_FREE` (kernel ≥ 4.5).
 ///
@@ -91,96 +37,6 @@ const MADV_FREE: c_int = 8;
 /// `1` = supported, `0` = not supported (fall back to `MADV_DONTNEED`).
 #[cfg(all(target_os = "linux", not(miri)))]
 static MADV_FREE_SUPPORTED: core::sync::atomic::AtomicU8 = core::sync::atomic::AtomicU8::new(2);
-
-/// macOS / BSD `MADV_FREE` advice constant.
-///
-/// Tells the kernel that the addressed range no longer needs to retain
-/// its current contents; the kernel may reclaim the physical pages
-/// lazily and a subsequent read may return either the prior contents or
-/// zeros. Defined as `5` on the BSDs and macOS.
-#[cfg(all(any(target_os = "macos", target_os = "freebsd"), not(miri)))]
-const MADV_FREE: c_int = 5;
-
-/// Linux `MADV_HUGEPAGE` advice constant.
-///
-/// Hints the kernel that the mapping is a good candidate for Transparent
-/// Huge Pages (THP) promotion. On a 2 MiB-aligned, 2 MiB-multiple mapping
-/// (matching `SEGMENT_SIZE` and `SEGMENT_ALIGN`) the kernel can typically
-/// back the mapping with a single 2 MiB huge page, halving TLB pressure
-/// for hot segment metadata access. Defined as `14` on Linux since 2.6.38.
-#[cfg(all(target_os = "linux", not(miri)))]
-const MADV_HUGEPAGE: c_int = 14;
-
-#[cfg(any(
-    target_pointer_width = "64",
-    target_os = "macos",
-    target_os = "ios",
-    target_os = "tvos",
-    target_os = "watchos",
-    target_os = "visionos",
-    target_os = "freebsd",
-    target_os = "dragonfly",
-    target_os = "openbsd",
-    target_os = "netbsd",
-    target_os = "haiku",
-    all(target_os = "linux", target_env = "musl"),
-    all(
-        target_os = "linux",
-        target_arch = "x86_64",
-        target_pointer_width = "32"
-    ),
-))]
-type MmapOffset = i64;
-#[cfg(not(any(
-    target_pointer_width = "64",
-    target_os = "macos",
-    target_os = "ios",
-    target_os = "tvos",
-    target_os = "watchos",
-    target_os = "visionos",
-    target_os = "freebsd",
-    target_os = "dragonfly",
-    target_os = "openbsd",
-    target_os = "netbsd",
-    target_os = "haiku",
-    all(target_os = "linux", target_env = "musl"),
-    all(
-        target_os = "linux",
-        target_arch = "x86_64",
-        target_pointer_width = "32"
-    ),
-)))]
-type MmapOffset = isize;
-
-#[cfg(target_pointer_width = "64")]
-const _: () = assert!(core::mem::size_of::<MmapOffset>() == 8);
-
-#[cfg(all(target_os = "linux", not(miri)))]
-const EINVAL: c_int = 22;
-
-unsafe extern "C" {
-    fn mmap(
-        addr: *mut c_void,
-        length: usize,
-        prot: c_int,
-        flags: c_int,
-        fd: c_int,
-        offset: MmapOffset,
-    ) -> *mut c_void;
-
-    fn munmap(addr: *mut c_void, length: usize) -> c_int;
-
-    #[cfg(all(
-        any(target_os = "linux", target_os = "macos", target_os = "freebsd"),
-        not(miri)
-    ))]
-    fn madvise(addr: *mut c_void, length: usize, advice: c_int) -> c_int;
-
-    #[cfg(all(target_os = "linux", not(miri)))]
-    fn __errno_location() -> *mut c_int;
-
-    fn mprotect(addr: *mut c_void, length: usize, prot: c_int) -> c_int;
-}
 
 #[cfg(all(target_os = "linux", not(miri)))]
 #[inline]

@@ -1,7 +1,7 @@
 [package]
 name = "mnemosyne-backend"
 license = "MIT OR Apache-2.0"
-version = "0.7.0"
+version = "0.7.1"
 edition = "2024"
 rust-version.workspace = true
 repository.workspace = true
@@ -16,6 +16,11 @@ default = []
 
 [dependencies]
 mnemosyne-core = { package = "mnemosyne-memory-core", path = "../mnemosyne-core", version = "0.5.0" }
+
+# mmap/munmap/madvise/mprotect, their flag constants and the `off_t` width,
+# taken from `libc` so every Unix target gets its own ABI values.
+[target.'cfg(unix)'.dependencies]
+libc = { version = "0.2.192", default-features = false }
 
 [lints]
 workspace = true
