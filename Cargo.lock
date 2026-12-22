@@ -455,7 +455,7 @@ dependencies = [
 
 [[package]]
 name = "mnemosyne-local"
-version = "0.10.1"
+version = "0.10.2"
 dependencies = [
  "melinoe",
  "mnemosyne-arena",
@@ -470,7 +470,7 @@ dependencies = [
 
 [[package]]
 name = "mnemosyne-memory"
-version = "0.13.4"
+version = "0.13.5"
 dependencies = [
  "eunomia",
  "mnemosyne-arena",

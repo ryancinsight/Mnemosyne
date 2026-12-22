@@ -75,9 +75,13 @@ pub unsafe fn usable_size(ptr: *mut u8) -> usize {
     if page_index > 0 {
         // SAFETY: `page_index` is in [1, PAGES_PER_SEGMENT), so `segment` is
         // the real header of the segment containing `ptr` and its page metadata
-        // was initialized by `Segment::initialize`.
-        let page = unsafe { (*segment).pages.get_unchecked(page_index) };
-        let size = page.block_size.as_usize();
+        // was initialized by `Segment::initialize`. `page_in_segment` projects
+        // to the one page, so only its `block_size` is borrowed, not the whole
+        // `pages` array, whose other headers other threads may be writing.
+        let size = unsafe {
+            (*mnemosyne_core::types::Page::page_in_segment(segment, page_index)).block_size
+        }
+        .as_usize();
         if size > 0 {
             return size;
         }

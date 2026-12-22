@@ -76,4 +76,4 @@ jobs:
       rust-toolchain: "1.97.0"
       semver-baseline-source: locked-registry
       tag-prefix: crate-
-      cohort-json: '{"mnemosyne-memory-core":"0.5.2","mnemosyne-backend":"0.7.2","mnemosyne-arena":"0.10.3","mnemosyne-c-shim":"0.4.1","mnemosyne-memory":"0.13.4"}'
+      cohort-json: '{"mnemosyne-local":"0.10.2","mnemosyne-memory":"0.13.5"}'

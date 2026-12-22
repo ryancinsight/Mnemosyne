@@ -1,6 +1,24 @@
 # Changelog
 
-## Mnemosyne 0.13.4 - Unreleased
+## Mnemosyne 0.13.5 - Unreleased
+
+`mnemosyne-memory` 0.13.5 and `mnemosyne-local` 0.10.2; the facade raises its
+local floor.
+
+- [patch] local: the nine double-free and corruption checks on the free,
+  per-CPU cache and realloc paths abort through the one cold
+  `abort_on_corruption` sink instead of inline `std::process::abort()`
+  calls, so each check is a single out-of-line branch and names the
+  invariant it guards.
+- [patch] local: `usable_size` borrows only the one page header it reads
+  instead of the segment's whole `pages` array, which other threads may be
+  writing.
+- [patch] `Mnemosyne`'s `GlobalAlloc` forwards to
+  `MnemosyneAllocator<StandardPolicy>` instead of repeating its body; the
+  forwarding inlines away. A release LTO build is 128 bytes smaller and an
+  alloc/free loop is no slower.
+
+## Mnemosyne 0.13.4 - 2026-12-22
 
 `mnemosyne-memory` 0.13.4, `mnemosyne-memory-core` 0.5.2,
 `mnemosyne-backend` 0.7.2, `mnemosyne-arena` 0.10.3 and `mnemosyne-c-shim`
