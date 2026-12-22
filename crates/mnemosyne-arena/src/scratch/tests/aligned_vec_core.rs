@@ -357,3 +357,26 @@ fn aligned_vec_spare_capacity_and_set_len() {
     }
     assert_eq!(v.as_slice(), &[0, 1, 2]);
 }
+
+/// #393: a zero-sized element never overflows its layout, so `reserve` must
+/// itself reject `len + additional > usize::MAX` instead of saturating and
+/// letting the following write wrap `len`.
+#[cfg(feature = "bytemuck")]
+#[test]
+#[should_panic(expected = "AlignedVec: capacity overflow")]
+fn aligned_vec_zst_push_past_usize_max_panics() {
+    let mut v = AlignedVec::<()>::with_capacity(usize::MAX);
+    // SAFETY: `capacity == usize::MAX` and `()` has no bytes to initialize.
+    unsafe { v.set_len_unchecked(usize::MAX) };
+    v.push(());
+}
+
+#[cfg(feature = "bytemuck")]
+#[test]
+#[should_panic(expected = "AlignedVec: capacity overflow")]
+fn aligned_vec_zst_extend_past_usize_max_panics() {
+    let mut v = AlignedVec::<()>::with_capacity(usize::MAX);
+    // SAFETY: as above.
+    unsafe { v.set_len_unchecked(usize::MAX - 1) };
+    v.extend_from_slice(&[(), ()]);
+}

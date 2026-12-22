@@ -349,7 +349,11 @@ impl<T: ScratchElement> AlignedVec<T> {
     #[inline]
     #[must_use]
     pub fn concat(a: &[T], b: &[T]) -> Self {
-        let mut v = Self::with_capacity(a.len() + b.len());
+        let capacity = a
+            .len()
+            .checked_add(b.len())
+            .unwrap_or_else(|| super::storage::capacity_overflow());
+        let mut v = Self::with_capacity(capacity);
         v.extend_from_slice(a);
         v.extend_from_slice(b);
         v
