@@ -12,6 +12,7 @@ use super::registry::{CUDA_ALLOCATIONS, CudaAllocationRegistry};
 /// driver allocation fails, or when the bounded CUDA allocation registry is
 /// full (the fresh allocation is released first). There is no host fallback;
 /// callers must select another backend on null.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct CudaUnifiedBackend;
 
 impl CudaAllocOps for CudaUnifiedBackend {

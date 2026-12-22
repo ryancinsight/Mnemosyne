@@ -2,14 +2,18 @@
 
 ## Mnemosyne 0.13.6 - Unreleased
 
-`mnemosyne-memory` 0.13.6, `mnemosyne-arena` 0.10.5, `mnemosyne-local`
-0.10.3, `mnemosyne-prof` 0.4.4 and `mnemosyne-c-shim` 0.4.2; the facade
-raises its arena, local and profiler floors, and local and the C shim raise
+`mnemosyne-memory` 0.13.6, `mnemosyne-backend` 0.7.3, `mnemosyne-arena`
+0.10.5, `mnemosyne-local` 0.10.3, `mnemosyne-prof` 0.4.4 and
+`mnemosyne-c-shim` 0.4.2; the facade raises its backend, arena, local and
+profiler floors, and local and the C shim raise
 their profiler floor. Deprecations only: nothing is removed, and every
 deprecated item keeps its value and behaviour. A `#[deprecated]` on a
 `pub use` warns no one, so each deprecated re-export is now a deprecated
 wrapper (function, constant or type alias) in its place.
 
+- [patch] backend: the five `Cuda*Backend` unit structs derive `Debug`,
+  `Default`, `Clone`, `Copy`, `PartialEq`, `Eq` and `Hash`, so the facade's
+  deprecated same-name constants below still work in patterns.
 - [patch] arena: `checked_align_up` (at the crate root and under
   `segment`) is deprecated in favour of
   `mnemosyne_core::align::checked_align_up`, which the arena now calls
@@ -21,8 +25,10 @@ wrapper (function, constant or type alias) in its place.
   `rotate_left`, `rotate_right`, `first`, `first_mut`, `last`, `last_mut`,
   `chunks_mut`, `chunks_exact`, `chunks_exact_mut`, `split_at`,
   `split_at_mut`, `sort_unstable_by`, `sort_unstable_by_key`, `fill` and
-  `copy_from_slice` (same name and signature, so `v.method(..)` keeps
-  compiling against the slice method once 0.19.0 removes them), and the
+  `copy_from_slice` (same name, so `v.method(..)` keeps compiling against
+  the slice method once 0.19.0 removes them; the slice `strip_prefix` and
+  `strip_suffix` are generic over the pattern, so pass a slice such as
+  `&other[..]` rather than `&AlignedVec` or `&Vec`), and the
   renamed `sort_unstable_inplace`, `reverse_inplace`, `windows_iter` and
   `chunks_iter` (the note names `sort_unstable`, `reverse`, `windows` and
   `chunks`). `position`, the pointer accessors and every `AlignedBuf` method

@@ -130,7 +130,7 @@ impl<T: ScratchElement> AlignedVec<T> {
     /// Returns `true` if the slice is sorted in ascending order.
     #[deprecated(
         since = "0.10.5",
-        note = "call the `[T]::is_sorted` slice method (`v.as_slice().is_sorted(..)`); this inherent duplicate is removed in Mnemosyne 0.19.0, after which `v.is_sorted(..)` reaches the slice method through `Deref`"
+        note = "call the `[T]::is_sorted` slice method (`v.as_slice().is_sorted()`); this inherent duplicate is removed in Mnemosyne 0.19.0, after which `v.is_sorted()` reaches the slice method through `Deref`"
     )]
     #[inline]
     #[must_use]
@@ -175,7 +175,7 @@ impl<T: ScratchElement> AlignedVec<T> {
     /// if it does not start with `prefix`.
     #[deprecated(
         since = "0.10.5",
-        note = "call the `[T]::strip_prefix` slice method (`v.as_slice().strip_prefix(..)`); this inherent duplicate is removed in Mnemosyne 0.19.0, after which `v.strip_prefix(..)` reaches the slice method through `Deref`"
+        note = "call the `[T]::strip_prefix` slice method (`v.as_slice().strip_prefix(..)`); this inherent duplicate is removed in Mnemosyne 0.19.0, after which `v.strip_prefix(..)` reaches the slice method through `Deref`; the slice method is generic over the prefix, so pass a slice (`&other[..]`), not `&AlignedVec` or `&Vec`"
     )]
     #[inline]
     #[must_use]
@@ -190,7 +190,7 @@ impl<T: ScratchElement> AlignedVec<T> {
     /// if it does not end with `suffix`.
     #[deprecated(
         since = "0.10.5",
-        note = "call the `[T]::strip_suffix` slice method (`v.as_slice().strip_suffix(..)`); this inherent duplicate is removed in Mnemosyne 0.19.0, after which `v.strip_suffix(..)` reaches the slice method through `Deref`"
+        note = "call the `[T]::strip_suffix` slice method (`v.as_slice().strip_suffix(..)`); this inherent duplicate is removed in Mnemosyne 0.19.0, after which `v.strip_suffix(..)` reaches the slice method through `Deref`; the slice method is generic over the prefix, so pass a slice (`&other[..]`), not `&AlignedVec` or `&Vec`"
     )]
     #[inline]
     #[must_use]
@@ -224,7 +224,7 @@ impl<T: ScratchElement> AlignedVec<T> {
     /// Delegates to `[T]::reverse`.
     #[deprecated(
         since = "0.10.5",
-        note = "use the `[T]::reverse` slice method through `Deref` (`v.reverse(..)`); this duplicate is removed in Mnemosyne 0.19.0"
+        note = "use the `[T]::reverse` slice method through `Deref` (`v.reverse()`); this duplicate is removed in Mnemosyne 0.19.0"
     )]
     #[inline]
     pub fn reverse_inplace(&mut self) {
@@ -269,7 +269,7 @@ impl<T: ScratchElement> AlignedVec<T> {
     /// Returns a reference to the first element, or `None` if empty.
     #[deprecated(
         since = "0.10.5",
-        note = "call the `[T]::first` slice method (`v.as_slice().first(..)`); this inherent duplicate is removed in Mnemosyne 0.19.0, after which `v.first(..)` reaches the slice method through `Deref`"
+        note = "call the `[T]::first` slice method (`v.as_slice().first()`); this inherent duplicate is removed in Mnemosyne 0.19.0, after which `v.first()` reaches the slice method through `Deref`"
     )]
     #[inline]
     #[must_use]
@@ -280,7 +280,7 @@ impl<T: ScratchElement> AlignedVec<T> {
     /// Returns a mutable reference to the first element, or `None` if empty.
     #[deprecated(
         since = "0.10.5",
-        note = "call the `[T]::first_mut` slice method (`v.as_mut_slice().first_mut(..)`); this inherent duplicate is removed in Mnemosyne 0.19.0, after which `v.first_mut(..)` reaches the slice method through `Deref`"
+        note = "call the `[T]::first_mut` slice method (`v.as_mut_slice().first_mut()`); this inherent duplicate is removed in Mnemosyne 0.19.0, after which `v.first_mut()` reaches the slice method through `Deref`"
     )]
     #[inline]
     pub fn first_mut(&mut self) -> Option<&mut T> {
@@ -290,7 +290,7 @@ impl<T: ScratchElement> AlignedVec<T> {
     /// Returns a reference to the last element, or `None` if empty.
     #[deprecated(
         since = "0.10.5",
-        note = "call the `[T]::last` slice method (`v.as_slice().last(..)`); this inherent duplicate is removed in Mnemosyne 0.19.0, after which `v.last(..)` reaches the slice method through `Deref`"
+        note = "call the `[T]::last` slice method (`v.as_slice().last()`); this inherent duplicate is removed in Mnemosyne 0.19.0, after which `v.last()` reaches the slice method through `Deref`"
     )]
     #[inline]
     #[must_use]
@@ -301,7 +301,7 @@ impl<T: ScratchElement> AlignedVec<T> {
     /// Returns a mutable reference to the last element, or `None` if empty.
     #[deprecated(
         since = "0.10.5",
-        note = "call the `[T]::last_mut` slice method (`v.as_mut_slice().last_mut(..)`); this inherent duplicate is removed in Mnemosyne 0.19.0, after which `v.last_mut(..)` reaches the slice method through `Deref`"
+        note = "call the `[T]::last_mut` slice method (`v.as_mut_slice().last_mut()`); this inherent duplicate is removed in Mnemosyne 0.19.0, after which `v.last_mut()` reaches the slice method through `Deref`"
     )]
     #[inline]
     pub fn last_mut(&mut self) -> Option<&mut T> {
