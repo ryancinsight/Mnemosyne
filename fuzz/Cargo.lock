@@ -160,18 +160,17 @@ dependencies = [
 
 [[package]]
 name = "mnemosyne-arena"
-version = "0.10.2"
+version = "0.10.3"
 dependencies = [
  "libc",
  "mnemosyne-backend",
  "mnemosyne-memory-core",
  "themis-topology",
- "windows-sys",
 ]
 
 [[package]]
 name = "mnemosyne-backend"
-version = "0.7.1"
+version = "0.7.2"
 dependencies = [
  "libc",
  "mnemosyne-memory-core",
@@ -183,7 +182,7 @@ version = "0.2.1"
 
 [[package]]
 name = "mnemosyne-c-shim"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "libc",
  "mnemosyne-backend",
@@ -227,11 +226,12 @@ dependencies = [
 
 [[package]]
 name = "mnemosyne-memory-core"
-version = "0.5.1"
+version = "0.5.2"
 dependencies = [
  "aequitas",
  "libc",
  "themis-topology",
+ "windows-sys",
 ]
 
 [[package]]

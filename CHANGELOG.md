@@ -1,6 +1,24 @@
 # Changelog
 
-## Mnemosyne 0.13.3 - Unreleased
+## Mnemosyne 0.13.4 - Unreleased
+
+`mnemosyne-memory` 0.13.4, `mnemosyne-memory-core` 0.5.2,
+`mnemosyne-backend` 0.7.2, `mnemosyne-arena` 0.10.3 and `mnemosyne-c-shim`
+0.4.1; the facade raises its core, backend and arena floors.
+
+- [patch] core: new `os` module with the calling thread's `errno`
+  (`errno_location`, `errno`, `set_errno`, `ErrnoGuard`) and `os_page_size`,
+  which queries the host once and caches the answer. `errno` now also
+  reaches DragonFly (whose `__errno_location` the C shim called by the wrong
+  name), Solaris, illumos, Haiku, QNX, Cygwin, Emscripten, Fuchsia and Redox.
+  On Windows, core now depends on `windows-sys` 0.101 for `GetSystemInfo`.
+- [patch] backend, arena and C shim use it in place of their own copies.
+  The shim's `valloc`/`pvalloc` no longer call `sysconf` on every request.
+  `arena::numa::os_page_size` keeps its signature and forwards to core; it
+  now reports `None` for a page size that is not a power of two. The arena
+  no longer depends on `windows-sys`.
+
+## Mnemosyne 0.13.3 - 2026-12-22
 
 `mnemosyne-memory` 0.13.3 and `mnemosyne-backend` 0.7.1; the facade raises
 its backend floor to the fixed release.

@@ -14,6 +14,7 @@ pub mod constants;
 pub mod kernel_budget;
 pub mod loom_shim;
 pub mod options;
+pub mod os;
 pub mod os_tls;
 pub mod policy;
 pub mod prng;
