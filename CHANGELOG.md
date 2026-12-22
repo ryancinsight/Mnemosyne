@@ -1,6 +1,6 @@
 # Changelog
 
-## Mnemosyne 0.13.5 - Unreleased
+## Mnemosyne 0.13.5 - 2026-12-22
 
 `mnemosyne-memory` 0.13.5, `mnemosyne-memory-core` 0.5.3,
 `mnemosyne-arena` 0.10.4, `mnemosyne-local` 0.10.2 and `mnemosyne-prof`
