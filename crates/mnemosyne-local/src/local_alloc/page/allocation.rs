@@ -113,6 +113,11 @@ pub(crate) unsafe fn try_reclaim_and_allocate_dynamic(
     // SAFETY: a nonzero reclaim count guarantees the drained chain is now
     // linked onto the page's local free list.
     let block = unsafe { try_allocate_page_local_dynamic(page, enable_encryption, randomize) }
-        .expect("invariant: reclaimed remote frees populate the page-local free list");
+        .unwrap_or_else(|| {
+            // An unwind out of the allocation slow path is undefined behaviour.
+            mnemosyne_core::abort::abort_on_corruption(
+                "invariant: reclaimed remote frees populate the page-local free list",
+            )
+        });
     Some(block)
 }

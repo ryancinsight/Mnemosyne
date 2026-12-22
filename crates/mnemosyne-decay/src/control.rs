@@ -33,12 +33,22 @@ pub fn init_decay_engine() {
     // skip the spawn without creating that edge and lose the cadence store.
     if !cadence.is_zero() && !SPAWNED.swap(true, Ordering::AcqRel) {
         let worker_generation = DECAY_WORKER_GENERATION.fetch_add(1, Ordering::AcqRel) + 1;
-        thread::Builder::new()
+        let spawned = thread::Builder::new()
             .name("mnemosyne-decay".to_string())
             .spawn(move || {
                 crate::engine::decay_thread_loop(cadence, worker_generation);
-            })
-            .expect("Failed to spawn mnemosyne-decay thread");
+            });
+        // This runs from options initialisation inside the first allocation,
+        // where a panic would unwind out of `GlobalAlloc`. Background decay is
+        // an optimisation: without a worker, segments are still reclaimed on
+        // explicit purges. Release the claim the way a worker does on exit:
+        // clear `SPAWNED`, then publish this generation's final exit so
+        // shutdown waiters do not block on a worker that never ran. The next
+        // cadence change retries the spawn.
+        if spawned.is_err() {
+            SPAWNED.store(false, Ordering::Release);
+            crate::events::publish_decay_worker_exit(worker_generation);
+        }
     }
 }
 

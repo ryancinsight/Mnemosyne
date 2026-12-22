@@ -313,13 +313,24 @@ impl Segment {
             huge_size > 0,
             "huge_mapping_suffix_from called on a segment whose huge_mapping_bytes is zero"
         );
+        // Each invariant below can only fail on corrupt segment metadata, and
+        // this runs on free and `usable_size` inside `GlobalAlloc`, where an
+        // unwind is undefined behaviour: abort through the shared sink.
         let committed_bytes = huge_size
             .checked_sub(self.huge_decommitted_tail_bytes)
-            .expect("huge_decommitted_tail_bytes exceeds huge_mapping_bytes");
+            .unwrap_or_else(|| {
+                crate::abort::abort_on_corruption(
+                    "huge_decommitted_tail_bytes exceeds huge_mapping_bytes",
+                )
+            });
         let raw_ptr_addr = self.raw_alloc_ptr as usize;
         let committed_end = raw_ptr_addr
             .checked_add(committed_bytes)
-            .expect("raw_alloc_ptr + committed_bytes overflowed the address space");
+            .unwrap_or_else(|| {
+                crate::abort::abort_on_corruption(
+                    "raw_alloc_ptr + committed_bytes overflowed the address space",
+                )
+            });
         let user_addr = user_ptr as usize;
         debug_assert!(
             user_addr >= raw_ptr_addr,
@@ -334,8 +345,8 @@ impl Segment {
             self.raw_alloc_ptr,
             committed_bytes
         );
-        committed_end
-            .checked_sub(user_addr)
-            .expect("user_ptr is outside the committed mapping interval")
+        committed_end.checked_sub(user_addr).unwrap_or_else(|| {
+            crate::abort::abort_on_corruption("user_ptr is outside the committed mapping interval")
+        })
     }
 }

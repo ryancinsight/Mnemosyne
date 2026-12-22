@@ -110,15 +110,32 @@ pub(super) fn resolve_stack(id: StackId) -> Option<Arc<[FramePtr]>> {
     guard.as_ref().and_then(|interner| interner.resolve(id))
 }
 
+/// The interner runs inside `on_alloc`/`on_free`, i.e. inside `GlobalAlloc`,
+/// where an unwind is undefined behaviour: a broken interner invariant aborts
+/// through the allocator's shared corruption sink instead of panicking.
+#[cold]
+#[inline(never)]
+fn interner_invariant(msg: &str) -> ! {
+    mnemosyne_core::abort::abort_on_corruption(msg)
+}
+
+/// The shard a `get_stack_interner` guard always holds.
+#[inline]
+fn initialized<'a>(
+    guard: &'a mut std::sync::MutexGuard<'static, Option<StackInternerShard>>,
+) -> &'a mut StackInternerShard {
+    guard
+        .as_mut()
+        .unwrap_or_else(|| interner_invariant("stack interner shard must be initialized"))
+}
+
 /// Interns `frames`, returning its stable [`StackId`]. Allocates only on a
 /// first-seen call site; repeat sites are a hash lookup with no allocation.
 pub(super) fn intern_stack(generation: Generation, frames: &[FramePtr]) -> Option<StackId> {
     let shard = stack_interner_shard(frames);
     {
         let mut guard = get_stack_interner(generation, shard)?;
-        let interner = guard
-            .as_mut()
-            .expect("stack interner shard must be initialized");
+        let interner = initialized(&mut guard);
         if let Some(&id) = interner.forward.get(frames) {
             return Some(interner.retain(id));
         }
@@ -126,9 +143,7 @@ pub(super) fn intern_stack(generation: Generation, frames: &[FramePtr]) -> Optio
 
     let arc: Arc<[FramePtr]> = Arc::from(frames);
     let mut guard = get_stack_interner(generation, shard)?;
-    let interner = guard
-        .as_mut()
-        .expect("stack interner shard must be initialized");
+    let interner = initialized(&mut guard);
     if let Some(&id) = interner.forward.get(arc.as_ref()) {
         return Some(interner.retain(id));
     }
@@ -140,12 +155,12 @@ pub(super) fn intern_stack(generation: Generation, frames: &[FramePtr]) -> Optio
         });
         id
     } else {
-        assert!(
-            interner.entries.len() <= STACK_ID_LOCAL_MASK as usize,
-            "invariant: stack interner shard id count exceeds its bit budget"
-        );
         let local_id = u32::try_from(interner.entries.len())
-            .expect("invariant: stack interner shard id count exceeds u32::MAX");
+            .ok()
+            .filter(|&id| id <= STACK_ID_LOCAL_MASK)
+            .unwrap_or_else(|| {
+                interner_invariant("stack interner shard id count exceeds its bit budget")
+            });
         let id = StackId::new(shard, local_id);
         interner.entries.push(Some(StackEntry {
             frames: Arc::clone(&arc),
@@ -191,11 +206,13 @@ impl StackInternerShard {
             .entries
             .get_mut(id.local_index())
             .and_then(Option::as_mut)
-            .expect("invariant: stack interner forward map points at a live entry");
+            .unwrap_or_else(|| {
+                interner_invariant("stack interner forward map points at a dead entry")
+            });
         entry.refs = entry
             .refs
             .checked_add(1)
-            .expect("invariant: stack interner reference count overflow");
+            .unwrap_or_else(|| interner_invariant("stack interner reference count overflow"));
         id
     }
 
@@ -215,15 +232,14 @@ impl StackInternerShard {
 
         let entry = entry_slot
             .take()
-            .expect("invariant: checked live stack entry must remain present");
+            .unwrap_or_else(|| interner_invariant("checked live stack entry vanished"));
         let (key, removed_id) = self
             .forward
             .remove_entry(entry.frames.as_ref())
-            .expect("invariant: live stack entry must have a forward-map key");
-        assert_eq!(
-            removed_id, id,
-            "invariant: stack interner forward map points at a different id"
-        );
+            .unwrap_or_else(|| interner_invariant("live stack entry has no forward-map key"));
+        if removed_id != id {
+            interner_invariant("stack interner forward map points at a different id");
+        }
         self.free_ids.push(id.local_id());
         Some((entry.frames, key))
     }

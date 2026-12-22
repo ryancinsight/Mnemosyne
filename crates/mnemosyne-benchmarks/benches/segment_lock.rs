@@ -1,3 +1,7 @@
+#![expect(
+    clippy::expect_used,
+    reason = "benchmark harness: a closed channel or failed setup allocation aborts the run"
+)]
 // Source-included from the arena so the bench can reach pub(crate) pool
 // internals. This subset has no `try_lock` caller — that lives in the arena's
 // `tagged_stack`, which the bench does not include — hence the expected

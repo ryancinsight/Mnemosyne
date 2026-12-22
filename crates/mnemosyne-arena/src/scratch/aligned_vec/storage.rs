@@ -284,8 +284,10 @@ impl<T: ScratchElement> AlignedVec<T> {
     #[inline]
     pub(super) fn layout_for(capacity: usize) -> core::alloc::Layout {
         let size = capacity.saturating_mul(core::mem::size_of::<T>()).max(1);
+        // The only failure is a byte size past `isize::MAX`, which is a
+        // capacity overflow in `Vec` terms.
         core::alloc::Layout::from_size_align(size, Self::ALLOCATION_ALIGNMENT)
-            .expect("AlignedVec: invalid layout")
+            .unwrap_or_else(|_| capacity_overflow())
     }
 }
 

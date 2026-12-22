@@ -5,6 +5,10 @@
 //! affinity and power-throttling outcome before samples. Allocation, scope
 //! construction, and reclamation are outside the timed regions; each sample
 //! measures one branded payload read through a thread-local or region permit.
+#![expect(
+    clippy::expect_used,
+    reason = "benchmark harness: a closed channel or failed setup allocation aborts the run"
+)]
 
 use criterion::{Criterion, black_box, criterion_group};
 use mnemosyne::{BrandedCell, MemoryBackendWrapper, StandardPolicy, branded_scope, sync_scope};

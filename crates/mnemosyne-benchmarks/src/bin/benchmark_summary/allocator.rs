@@ -83,7 +83,7 @@ pub fn print_and_save_allocator_comparison(rows: &[SummaryRow]) -> io::Result<()
             RatioCell(comparison.mnemosyne, comparison.snmalloc),
             RatioCell(comparison.mnemosyne, comparison.jemalloc)
         )
-        .expect("writing allocator comparison markdown into String cannot fail");
+        .map_err(io::Error::other)?;
     }
     println!(
         "============================================================================================================================================\n"

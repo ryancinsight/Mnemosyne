@@ -139,4 +139,10 @@ redundant_else = "allow" # 1 (1 prod)
 # expectation is itself a denied warning. `allow_attributes` below keeps every
 # other suppression on the same self-expiring form.
 unwrap_used = "deny"
+# `expect_used` joins it (roadmap 0.13.2): library code runs inside
+# `GlobalAlloc`, where an unwind is undefined behaviour, so an invariant that
+# cannot hold routes through `mnemosyne_core::abort::abort_on_corruption` and
+# a recoverable case returns an error. Tests may still `expect`
+# (`allow-expect-in-tests` in clippy.toml).
+expect_used = "deny"
 allow_attributes = "deny"
