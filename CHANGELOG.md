@@ -16,7 +16,7 @@
   TLS access prevents a late thread destructor from following a cached
   pointer into destroyed profiler state (#394).
 
-## Mnemosyne 0.13.0 cohort - Unreleased
+## Mnemosyne 0.13.0 cohort - 2026-12-21
 
 Everything below ships as the 0.13.0 cohort: `mnemosyne-memory` 0.13.0,
 `mnemosyne-memory-core` 0.5.0, `mnemosyne-backend` 0.7.0, `mnemosyne-prof`
@@ -306,7 +306,7 @@ on `main` as `1.0.0-rc.1`/`rc.2` and never published under those numbers; the
   and reclaimed-capacity assertions are tightened, so each of the four named
   mutants fails its test (closes MN-SCRATCH-TEST-STRENGTH).
 
-## Eunomia 0.13 cohort - Unreleased
+## Eunomia 0.13 cohort (Memory 0.11.0, Arena 0.8.0) - 2026-12-14
 
 ### Breaking
 
@@ -357,7 +357,7 @@ on `main` as `1.0.0-rc.1`/`rc.2` and never published under those numbers; the
   The `eunomia` feature accepts complex values from the client's selected
   Eunomia version.
 
-## Eunomia 0.11 compatibility — Unreleased
+## Eunomia 0.11 compatibility (Memory 0.10.1, Arena 0.7.1) - 2026-10-19
 
 ### Changed
 
@@ -407,7 +407,7 @@ on `main` as `1.0.0-rc.1`/`rc.2` and never published under those numbers; the
   archive checksums/source identities are verified. Held work remains untouched.
 
 
-## Unreleased
+## Earlier changes, shipped in releases up to Memory 0.12.0
 
 ### Changed
 
