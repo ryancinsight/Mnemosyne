@@ -30,8 +30,9 @@ The milestone versions above were overtaken: 0.11.0 and 0.12.0 shipped without
 closing the milestones, and `main` was relabelled `1.0.0-rc.1` unpublished.
 [docs/roadmap-1.0.md](../roadmap-1.0.md) now carries the ladder: the 0.13.x
 line ships `main`'s fixes and closes M-core-allocation and M-policies-backends,
-0.14.0 makes the breaking API cleanup the audit found, 0.14.x qualifies, and
-beta, RC and 1.0.0 publish on explicit approval.
+0.14.0 to 0.21.0 make the breaking API cleanup the audit found, one breaking
+change per minor with qualification patches between them, and beta, RC and
+1.0.0 publish on explicit approval.
 
 ## Alternatives
 
