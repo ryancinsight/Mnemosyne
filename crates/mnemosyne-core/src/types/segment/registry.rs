@@ -74,6 +74,26 @@ static ROOT: RootTable = RootTable([const { AtomicPtr::new(core::ptr::null_mut()
 /// Number of leaves installed in [`ROOT`]; leaves are never freed.
 static INSTALLED_LEAVES: AtomicUsize = AtomicUsize::new(0);
 
+/// The installed leaf for `chunk`, or null when its root slot is empty or out
+/// of range.
+///
+/// Lookups index `ROOT.0[i]` and project `(*leaf).donors[idx]` as places, so
+/// each call borrows one atomic. Forming `&[_; ROOT_LEN]` (as `<[_]>::get`
+/// does) or `&Leaf` would make Miri retag all 8 K root slots or 16 K leaf
+/// atomics on every free, about 100 ms each under Stacked Borrows; native
+/// code is identical either way.
+#[inline(always)]
+fn leaf_for(chunk: usize) -> *mut Leaf {
+    let root_index = chunk >> LEAF_BITS;
+    if root_index >= ROOT_LEN {
+        return core::ptr::null_mut();
+    }
+    // Acquire: pairs with the installing compare-exchange's Release, so the
+    // leaf's zeroing happens-before any donor or end load through it, even
+    // when no other edge orders this lookup after the installation.
+    ROOT.0[root_index].load(Ordering::Acquire)
+}
+
 /// Bytes of registry leaves installed so far.
 ///
 /// Leaves come from the registering caller's leaf provider and live for the
@@ -220,18 +240,19 @@ pub unsafe fn unregister_mapping(mapping: *mut u8, len: usize) {
 /// those chunks may run concurrently or afterwards.
 unsafe fn unregister_mapping_chunks(chunks: core::ops::Range<usize>) {
     for chunk in chunks {
-        // Acquire: pairs with the installing compare-exchange's Release, so the
-        // leaf's zeroing happens-before the donor store below.
-        let leaf = ROOT.0[chunk >> LEAF_BITS].load(Ordering::Acquire);
+        let leaf = leaf_for(chunk);
         debug_assert!(!leaf.is_null(), "invariant: a registered chunk has a leaf");
+        if leaf.is_null() {
+            continue;
+        }
+        let idx = chunk & (LEAF_LEN - 1);
         // SAFETY: a non-null root entry is an aligned, zero-initialized
-        // installed leaf (via `Acquire` above), never freed.
-        if let Some(leaf) = unsafe { leaf.as_ref() } {
-            let idx = chunk & (LEAF_LEN - 1);
-            // Clear `donors` (`Release`) before `ends` (`Relaxed`) so readers
-            // checking `is_registered_addr` observe either null or zero (fail-closed).
-            leaf.donors[idx].store(core::ptr::null_mut(), Ordering::Release);
-            leaf.ends[idx].store(0, Ordering::Relaxed);
+        // installed leaf (`leaf_for`'s Acquire), never freed; `idx` is masked
+        // to `LEAF_LEN`. Clear `donors` (`Release`) before `ends` (`Relaxed`)
+        // so `is_registered_addr` observes either null or zero (fail-closed).
+        unsafe {
+            (*leaf).donors[idx].store(core::ptr::null_mut(), Ordering::Release);
+            (*leaf).ends[idx].store(0, Ordering::Relaxed);
         }
     }
 }
@@ -245,20 +266,14 @@ unsafe fn unregister_mapping_chunks(chunks: core::ops::Range<usize>) {
 #[must_use]
 pub fn mapping_donor(addr: usize) -> *mut u8 {
     let chunk = addr >> CHUNK_SHIFT;
-    let Some(slot) = ROOT.0.get(chunk >> LEAF_BITS) else {
+    let leaf = leaf_for(chunk);
+    if leaf.is_null() {
         return core::ptr::null_mut();
-    };
-    // Acquire: pairs with the installing compare-exchange's Release, so the
-    // leaf's zeroing happens-before the donor load below even when no other
-    // edge orders this lookup after the installation.
-    let leaf = slot.load(Ordering::Acquire);
-    // SAFETY: a non-null root entry is an installed leaf, never freed.
-    match unsafe { leaf.as_ref() } {
-        // Relaxed: the allocation hand-off orders a free after its block's
-        // registration (module docs, Atomics).
-        Some(leaf) => leaf.donors[chunk & (LEAF_LEN - 1)].load(Ordering::Relaxed),
-        None => core::ptr::null_mut(),
     }
+    // SAFETY: a non-null root entry is an installed leaf, never freed; the
+    // index is masked to `LEAF_LEN`. Relaxed: the allocation hand-off orders a
+    // free after its block's registration (module docs, Atomics).
+    unsafe { (*leaf).donors[chunk & (LEAF_LEN - 1)].load(Ordering::Relaxed) }
 }
 
 /// Returns `true` when `addr` falls inside `[mapping, mapping + len)` of a
@@ -267,24 +282,22 @@ pub fn mapping_donor(addr: usize) -> *mut u8 {
 #[must_use]
 pub fn is_registered_addr(addr: usize) -> bool {
     let chunk = addr >> CHUNK_SHIFT;
-    let Some(slot) = ROOT.0.get(chunk >> LEAF_BITS) else {
-        return false;
-    };
-    // Acquire: pairs with the installing compare-exchange's Release, so the
-    // leaf's zeroing happens-before the donor load below.
-    let leaf = slot.load(Ordering::Acquire);
-    // SAFETY: a non-null root entry is an installed leaf, never freed.
-    let Some(leaf) = (unsafe { leaf.as_ref() }) else {
-        return false;
-    };
-    let idx = chunk & (LEAF_LEN - 1);
-    // Acquire: pairs with `register_mapping`'s Release store to `donors[idx]`,
-    // ensuring `ends[idx]` reflects at least that registration's bound.
-    let donor = leaf.donors[idx].load(Ordering::Acquire);
-    if donor.is_null() {
+    let leaf = leaf_for(chunk);
+    if leaf.is_null() {
         return false;
     }
-    let end = leaf.ends[idx].load(Ordering::Relaxed);
+    let idx = chunk & (LEAF_LEN - 1);
+    // SAFETY: a non-null root entry is an installed leaf, never freed; `idx` is
+    // masked to `LEAF_LEN`. Acquire on `donors[idx]` pairs with
+    // `register_mapping`'s Release store, so `ends[idx]` reflects at least that
+    // registration's bound.
+    let (donor, end) = unsafe {
+        let donor = (*leaf).donors[idx].load(Ordering::Acquire);
+        if donor.is_null() {
+            return false;
+        }
+        (donor, (*leaf).ends[idx].load(Ordering::Relaxed))
+    };
     addr >= donor.addr() && addr < end
 }
 

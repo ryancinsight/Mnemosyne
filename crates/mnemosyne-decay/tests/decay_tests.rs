@@ -18,15 +18,7 @@ const BACKGROUND_DECAY_TIMEOUT: Duration = Duration::from_secs(5);
 #[cfg(miri)]
 const BACKGROUND_DECAY_TIMEOUT: Duration = Duration::from_secs(180);
 const FRAGMENTATION_SIZES: [usize; 4] = [16, 64, 256, 1024];
-#[cfg(not(miri))]
 const FRAGMENTATION_ROUNDS: usize = 64;
-// Each round costs Miri about 7.5 s, so 64 rounds ran 475-495 s against a
-// 600 s budget and timed out on a slower runner. Eight rounds still cover four
-// full alternations of the size-class order after the first-round warm-up,
-// which is where a leaked page or a second segment would first appear; the
-// native run keeps all 64 for the convergence bound.
-#[cfg(miri)]
-const FRAGMENTATION_ROUNDS: usize = 8;
 const TEMPORARY_BLOCKS_PER_CLASS: usize = 32;
 const PINNED_LIVE_BYTES: usize = 16 + 64 + 256 + 1024;
 

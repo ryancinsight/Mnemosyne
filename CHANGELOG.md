@@ -19,6 +19,10 @@ library code no longer panics on allocator paths:
 - [patch] arena: the `no_std` corruption branches use the shared sink
   instead of `panic!`; `AlignedVec`'s layout failure reports a capacity
   overflow.
+- [patch] core: the chunk-registry lookups on the free path borrow one root
+  slot and one donor atomic instead of the whole root table and leaf. Native
+  code is unchanged; under Miri a free drops from about 100 ms to 8 ms, which
+  took the decay fragmentation test from about 490 s to 75 s.
 - [patch] `clippy::expect_used` is denied in library code workspace-wide
   (`allow-expect-in-tests` in `clippy.toml`); the remaining sites became
   `unreachable!` for proved invariants or returned errors.
