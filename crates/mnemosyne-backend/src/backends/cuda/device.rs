@@ -20,7 +20,7 @@ use super::registry::{CUDA_DEVICE_ALLOCATIONS, CudaAllocationRegistry};
 ///
 /// `allocate` returns null on failure (driver unavailable, driver allocation
 /// failure, or registry full); there is no host fallback.
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Default, Clone, PartialEq, Eq, Hash)]
 pub struct CudaDeviceBackend;
 
 impl CudaAllocOps for CudaDeviceBackend {
@@ -101,7 +101,7 @@ unsafe fn deallocate_device_tier(ptr: *mut u8, size: usize) -> bool {
 /// The current CUDA provider uses the same managed-memory driver operation as
 /// [`CudaDeviceBackend`]. This type separates segment and thread-local pool
 /// ownership for `MemoryTier::Hbm` without adding a runtime dispatch branch.
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Default, Clone, PartialEq, Eq, Hash)]
 pub struct CudaHbmBackend;
 
 /// A zero-sized device backend with an allocator-local GDDR pool identity.
@@ -109,7 +109,7 @@ pub struct CudaHbmBackend;
 /// The current CUDA provider uses the same managed-memory driver operation as
 /// [`CudaDeviceBackend`]. This type separates segment and thread-local pool
 /// ownership for `MemoryTier::Gddr` without adding a runtime dispatch branch.
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Default, Clone, PartialEq, Eq, Hash)]
 pub struct CudaGddrBackend;
 
 const _: () = assert!(
