@@ -101,9 +101,20 @@ impl<T: ScratchElement> AlignedVec<T> {
 
     /// Grows the allocation so `additional` more elements fit without another
     /// reallocation. Leaves `len` and the buffer contents alone.
+    ///
+    /// # Panics
+    ///
+    /// Panics with "capacity overflow" when `len + additional` exceeds
+    /// `usize::MAX`, as `Vec::reserve` does. Saturating here would let a
+    /// zero-sized `T`, whose layout never overflows, report success and then
+    /// wrap `len` on the following write.
     #[inline]
     pub(super) fn reserve(&mut self, additional: usize) {
-        self.reserve_capacity(self.len.saturating_add(additional));
+        let needed = self
+            .len
+            .checked_add(additional)
+            .unwrap_or_else(|| capacity_overflow());
+        self.reserve_capacity(needed);
     }
 
     /// Ensures a total capacity without initializing elements or changing length.
@@ -276,4 +287,13 @@ impl<T: ScratchElement> AlignedVec<T> {
         core::alloc::Layout::from_size_align(size, Self::ALLOCATION_ALIGNMENT)
             .expect("AlignedVec: invalid layout")
     }
+}
+
+/// Cold panic shared by every `AlignedVec<T>` instantiation, so the
+/// capacity-overflow path is not monomorphized per element type.
+#[cold]
+#[inline(never)]
+#[track_caller]
+pub(super) fn capacity_overflow() -> ! {
+    panic!("AlignedVec: capacity overflow")
 }

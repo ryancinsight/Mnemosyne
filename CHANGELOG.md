@@ -1,7 +1,16 @@
 # Changelog
 
-## Unreleased after 0.13.0
+## Mnemosyne 0.13.1 - Unreleased
 
+`mnemosyne-memory` 0.13.1, `mnemosyne-arena` 0.10.1 and `mnemosyne-prof`
+0.4.1; the facade raises its arena and profiler floors to the fixed releases.
+
+- [patch] **#393**: `AlignedVec::reserve` and `AlignedVec::concat` now panic
+  with `"AlignedVec: capacity overflow"` when `len + additional` exceeds
+  `usize::MAX`, as `Vec::reserve` does. Saturating previously let a zero-sized
+  `T` (admitted by the `bytemuck` blanket `ScratchElement` impl) report success
+  and wrap `len` on the next write. The panic is one cold, non-generic function
+  shared by every element type.
 - [patch] `mnemosyne-prof` rejects in-flight captures, frees and replacement
   retirements across reset before they can touch recycled stack IDs. Scoped
   TLS access prevents a late thread destructor from following a cached
