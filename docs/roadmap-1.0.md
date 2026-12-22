@@ -101,15 +101,15 @@ the cohort numbers in the table above and take a patch only when they change.
 | --- | --- | --- |
 | 0.13.0 | Relabel the unreleased `1.0.0-rc.1`/`rc.2` cohort to the 0.13.0 cohort numbers; switch `themis`/`melinoe` to registry dependencies; raise floors to the newest releases (`eunomia` 0.13.8, `themis-topology` 0.11.6, `melinoe` 0.10.2, `windows-sys` 0.101) and refresh the lock. Arm the cohort in the same release PR. tyche #236 and metis #736 require `1.0.0-rc.1` git versions; retarget them in the same window. | Ten crates published; fresh registry consumer builds; semver gate green. |
 | 0.13.1 | #393 `AlignedVec::reserve` ZST overflow and #394 profiler reset race (left to the in-flight series that filed them; taken here only if no PR appears). | Regression tests; Miri on the touched paths. |
-| 0.13.2 | No panic on allocation paths: route the listed `expect`s through `abort_on_corruption`, return errors where a caller can recover without changing a public signature (signature changes go to 0.20.0), deny `clippy::expect_used` in library code. | `clippy::expect_used` denied in library code; each former site aborts through `abort_on_corruption` or degrades without unwinding (decay spawn failure leaves no worker and publishes its exit). |
+| 0.13.2 | No panic on allocation paths: route the listed `expect`s through `abort_on_corruption`, return errors where a caller can recover without changing a public signature (signature changes go to 0.20.0), deny `clippy::expect_used` in library code. | Clippy deny passes; fault-injection test for each former panic site. |
 | 0.13.3 | Backend Unix syscalls from `libc` (`MAP_ANON`, `MAP_PRIVATE`, `off_t`, `mmap`) instead of hand-written cfg tables, fixing Hurd, QNX, VxWorks and riscv32 glibc; ABI tests assert against `libc`. | Cross-target `cargo check` matrix; constant tests compare with `libc`. |
 | 0.13.4 | One errno helper and one cached `os_page_size` in core (errno in backend, arena and c-shim; page size in arena and c-shim; arena keeps `os_page_size` as a re-export); preserve `errno` around backend `madvise`/`munmap` so the C shim's `free` fast path drops its extra `__errno_location` call. | Benchmarks for `free` before/after; errno tests unchanged. |
 | 0.13.5 | One cold `abort_on_corruption` sink for the eleven inline `abort()` blocks; `Mnemosyne` forwards to `MnemosyneAllocator<StandardPolicy>` instead of repeating the `GlobalAlloc` body. | Code-size and allocation benchmarks no worse; tests pass. |
-| 0.13.6 | Deprecate everything 0.19.0 removes (arena `checked_align_up`, local compatibility re-exports, slice-duplicate `AlignedVec`/`AlignedBuf` methods, facade `Cuda*` and `LEMIRE_DIV_SHIFT` re-exports, test hooks outside a `test-hooks` feature), with replacements named. Re-exports are deprecated through deprecated wrapper items (const, fn, type alias), since `#[deprecated]` on `pub use` warns no one. | `cargo doc` shows every replacement; consumers warned one release ahead. |
+| 0.13.6 | Deprecate everything 0.16.0 and 0.19.0 remove (arena `checked_align_up`, local compatibility re-exports, slice-duplicate `AlignedVec`/`AlignedBuf` methods, facade `Cuda*` and `LEMIRE_DIV_SHIFT` re-exports, test hooks outside a `test-hooks` feature), with replacements named. Re-exports are deprecated through deprecated wrapper items (const, fn, type alias), since `#[deprecated]` on `pub use` warns no one. | `cargo doc` shows every replacement; consumers warned one release ahead. |
 | 0.13.7 | Apollo worker scratch retention (MN-SCRATCH-RELEASE-2026-09-03) and the Miri stress bound (MN-MIRI-STRESS-BOUND). | Second pass allocation-free; paired retention probe. |
 | 0.13.8 | Close the rescue items (MN-RESCUE-QUEUE, -REFS, -PRS) and retire the stale backlog sprint table. | Each rescue hunk ported or rejected with a reason. |
 
-### 0.14 to 0.20 — one breaking change per minor
+### 0.14 to 0.21 — one breaking change per minor
 
 Each breaking change ships as its own minor, published on its own, so
 consumers move one small step at a time; the patches after each minor carry
@@ -131,9 +131,10 @@ packages together).
 | 0.18.0 | Provider types at the seam: Mnemosyne-owned `NumaNodeId`, tier and placement types with `From` interop behind a `themis` feature; `aequitas` interop behind an `aequitas` feature; branded API keeps `melinoe` under `branded`, gated on melinoe 1.0 (see blockers). | No 0.x provider type in the default public API except under `branded`. |
 | 0.18.1 | Fresh-consumer receipts on the 0.18 line. | Every dependent builds from the registry with no git overrides. |
 | 0.19.0 | Remove the 0.13.6 deprecations; one arena purge/deallocate call returning a report instead of six variants; explicit facade re-exports instead of `pub use scratch::*`; facade re-exports the traits its generics are bounded by. | semver-checks lists only the planned removals. |
-| 0.20.0 | API shape: `BrandedVec::reserve` returns a real error type; `dump_profile` takes `impl AsRef<Path>`; the same public API on stable and nightly (`nightly_tls`); `kernel_budget` settled with Moirai; `mnemosyne-hardened` kept as a thin policy crate or folded into the facade. | Public API inventory complete. |
+| 0.20.0 | API shape: `BrandedVec::reserve` returns a real error type; `dump_profile` takes `impl AsRef<Path>`; the same public API on stable and nightly (`nightly_tls`); `kernel_budget` settled with Moirai. | Public API shape reviewed. |
 | 0.20.1 | Migration guide 0.12 → 1.0, README/book refresh, `# Errors`/`# Panics` docs enforced. | `missing_errors_doc`/`missing_panics_doc` pass. |
-| 0.20.2 | Fresh-consumer receipts on the final 0.x line. | Consumer builds recorded per repo. |
+| 0.21.0 | `mnemosyne-hardened`: keep it as a thin policy crate with its own contract, or fold it into the facade and stop publishing it, decided with semver-checks evidence. | Public API inventory complete. |
+| 0.21.1 | Fresh-consumer receipts on the final 0.x line. | Consumer builds recorded per repo. |
 
 ### 1.0 prereleases and stable (each on explicit approval)
 
