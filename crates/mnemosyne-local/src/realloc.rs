@@ -226,7 +226,7 @@ pub unsafe fn thread_realloc<
     // block has been replaced: `alloc_class` may read the same segment while
     // selecting its fresh page, and an outstanding `&mut Page` would violate
     // Stacked Borrows before the replacement free begins.
-    let page = unsafe { &raw mut (*segment).pages[page_index] };
+    let page = unsafe { mnemosyne_core::types::Page::page_in_segment(segment, page_index) };
     // SAFETY: `page` is the live page recovered from the allocator-owned
     // segment and `block_size` is initialized for every allocated small block.
     let is_old_small = page_index > 0 && !unsafe { (*page).block_size }.is_zero();
@@ -300,7 +300,9 @@ pub unsafe fn thread_realloc<
                         let randomized = (P::RANDOMIZE_ALLOCATION && encrypted)
                             || page_ref.secondary_free.is_some();
                         if page_alloc_count == 0 {
-                            std::process::abort();
+                            mnemosyne_core::abort::abort_on_corruption(
+                                "realloc: page has no live allocations (double free)",
+                            );
                         }
                         // SAFETY: `block` is the old user pointer, non-null
                         // by the allocator invariant; `new_unchecked` is
@@ -310,7 +312,9 @@ pub unsafe fn thread_realloc<
                             || (randomized
                                 && Some(NonNull::new_unchecked(block)) == page_ref.secondary_free)
                         {
-                            std::process::abort();
+                            mnemosyne_core::abort::abort_on_corruption(
+                                "realloc: block is the page free-list head (double free)",
+                            );
                         }
                         if page_ref.list_state != 2
                             && (page_alloc_count != 1 || alloc.is_current_segment(segment))

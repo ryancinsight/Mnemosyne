@@ -1,6 +1,38 @@
 # Changelog
 
-## Mnemosyne 0.13.4 - Unreleased
+## Mnemosyne 0.13.5 - Unreleased
+
+`mnemosyne-memory` 0.13.5, `mnemosyne-memory-core` 0.5.3,
+`mnemosyne-arena` 0.10.4, `mnemosyne-local` 0.10.2 and `mnemosyne-prof`
+0.4.3; the facade raises its core, arena, local and profiler floors.
+
+- [patch] core and local: page lookups from a runtime index
+  (`Page::page_in_segment`, the alloc-count updates, page initialisation,
+  realloc and fresh-page selection) use pointer offsets under their existing
+  in-range contracts instead of checked `pages[i]` indexing. The arena's
+  per-NUMA pools index through a mask that changes no valid node, and the
+  cold bin-statistics fallbacks, segment reclaim, stack capture and stack
+  interner use guarded lookups. Walking every Mnemosyne function reachable
+  from `alloc` and `dealloc` in a full-LTO release build finds no panic
+  branch in Mnemosyne's own code (unwinding out of `GlobalAlloc` is
+  undefined). What remains is outside it: `std`'s thread-spawn assertions
+  when the first allocation starts the decay worker, and, in opt-in
+  sampling only, `hashbrown`'s capacity-overflow check and the `backtrace`
+  crate's lock.
+- [patch] local: the nine double-free and corruption checks on the free,
+  per-CPU cache and realloc paths abort through the one cold
+  `abort_on_corruption` sink instead of inline `std::process::abort()`
+  calls, so each check is a single out-of-line branch and names the
+  invariant it guards.
+- [patch] local: `usable_size` borrows only the one page header it reads
+  instead of the segment's whole `pages` array, which other threads may be
+  writing.
+- [patch] `Mnemosyne`'s `GlobalAlloc` forwards to
+  `MnemosyneAllocator<StandardPolicy>` instead of repeating its body; the
+  forwarding inlines away. With the bounds-check change above, a release LTO
+  build is 740 bytes smaller and an alloc/free loop is no slower.
+
+## Mnemosyne 0.13.4 - 2026-12-22
 
 `mnemosyne-memory` 0.13.4, `mnemosyne-memory-core` 0.5.2,
 `mnemosyne-backend` 0.7.2, `mnemosyne-arena` 0.10.3 and `mnemosyne-c-shim`

@@ -106,7 +106,9 @@ pub(super) unsafe fn thread_free_classified<
         // other thread writes `alloc_count` while it is read.
         let page_alloc_count = unsafe { (*page_ptr).alloc_count };
         if page_alloc_count == 0 {
-            std::process::abort();
+            mnemosyne_core::abort::abort_on_corruption(
+                "free: page has no live allocations (double free)",
+            );
         }
         // SAFETY: `block` is a user pointer previously returned by the
         // allocator; non-nullness is the allocator invariant. Equality
@@ -116,7 +118,9 @@ pub(super) unsafe fn thread_free_classified<
                 && Some(unsafe { NonNull::new_unchecked(block) })
                     == unsafe { (*page_ptr).secondary_free })
         {
-            std::process::abort();
+            mnemosyne_core::abort::abort_on_corruption(
+                "free: block is the page free-list head (double free)",
+            );
         }
         // `owner_allocator` is the owner token, which by the slot's offset-0
         // invariant is also this thread's slot address — so the re-entrancy

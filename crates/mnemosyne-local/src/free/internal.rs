@@ -99,7 +99,9 @@ unsafe fn do_local_free_internal_raw<B: HasSegmentPool>(
     // the owner's exclusive page-list access, so `alloc_count` has no concurrent
     // writer.
     if unsafe { (*page).alloc_count } == 0 {
-        std::process::abort();
+        mnemosyne_core::abort::abort_on_corruption(
+            "free: page has no live allocations (double free)",
+        );
     }
     // SAFETY: `block` is a user pointer the `# Safety` contract guarantees was
     // returned by a prior allocation in `page`/`segment`; non-nullness is the
@@ -107,7 +109,9 @@ unsafe fn do_local_free_internal_raw<B: HasSegmentPool>(
     // `page.free` or `page.secondary_free` is the double-free guard.
     let block_nn = Some(unsafe { NonNull::new_unchecked(block) });
     if block_nn == unsafe { (*page).free } || block_nn == unsafe { (*page).secondary_free } {
-        std::process::abort();
+        mnemosyne_core::abort::abort_on_corruption(
+            "free: block is the page free-list head (double free)",
+        );
     }
     let was_full = unsafe { (*page).list_state } == 2;
     // SAFETY: `segment` is the live segment header owning `page` per the
@@ -129,7 +133,9 @@ unsafe fn do_local_free_internal_raw<B: HasSegmentPool>(
         // SAFETY: `block` is a live, MIN_BLOCK_SIZE-aligned block per the
         // caller's contract; the canary slot is within the allocation.
         if unsafe { mnemosyne_core::types::Block::check_double_free(block, cookie) } {
-            std::process::abort();
+            mnemosyne_core::abort::abort_on_corruption(
+                "free: backward-edge canary intact (double free)",
+            );
         }
     }
     if enable_poisoning {

@@ -397,8 +397,9 @@ impl<B: HasSegmentPool> ThreadAllocator<B> {
         };
         let seg = seg.as_ptr();
         let page_index = self.next_page_index;
-        // SAFETY: seg points to a valid Segment owned by us. We index into pages array.
-        let page_ptr = unsafe { &raw mut (*seg).pages[page_index] };
+        // SAFETY: `seg` is a valid segment owned by this thread, and the loop
+        // above exits only with `next_page_index < PAGES_PER_SEGMENT`.
+        let page_ptr = unsafe { mnemosyne_core::types::Page::page_in_segment(seg, page_index) };
         self.next_page_index += 1;
 
         // SAFETY: `seg` is the current live segment; `page_index` was validated

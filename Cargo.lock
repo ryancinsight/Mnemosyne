@@ -369,7 +369,7 @@ dependencies = [
 
 [[package]]
 name = "mnemosyne-arena"
-version = "0.10.3"
+version = "0.10.4"
 dependencies = [
  "bytemuck",
  "eunomia",
@@ -455,7 +455,7 @@ dependencies = [
 
 [[package]]
 name = "mnemosyne-local"
-version = "0.10.1"
+version = "0.10.2"
 dependencies = [
  "melinoe",
  "mnemosyne-arena",
@@ -470,7 +470,7 @@ dependencies = [
 
 [[package]]
 name = "mnemosyne-memory"
-version = "0.13.4"
+version = "0.13.5"
 dependencies = [
  "eunomia",
  "mnemosyne-arena",
@@ -484,7 +484,7 @@ dependencies = [
 
 [[package]]
 name = "mnemosyne-memory-core"
-version = "0.5.2"
+version = "0.5.3"
 dependencies = [
  "aequitas",
  "libc",
@@ -494,7 +494,7 @@ dependencies = [
 
 [[package]]
 name = "mnemosyne-prof"
-version = "0.4.2"
+version = "0.4.3"
 dependencies = [
  "backtrace",
  "mnemosyne-backend",

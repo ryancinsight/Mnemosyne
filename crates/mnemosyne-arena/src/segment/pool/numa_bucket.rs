@@ -1,6 +1,18 @@
 use themis::NumaNodeId;
 
 pub(crate) const NUMA_BUCKETS: usize = 16;
+const _: () = assert!(NUMA_BUCKETS.is_power_of_two());
+
+/// Slot of `node` in a `[_; NUMA_BUCKETS]` array.
+///
+/// Every node index already comes from [`bucket_index`] or
+/// [`steal_from`], so the mask changes no value; it lets the compiler drop
+/// the bounds-check panic that `nodes[node]` would otherwise keep on the
+/// allocation path, where unwinding out of `GlobalAlloc` is undefined.
+#[inline(always)]
+pub(crate) const fn bucket_slot(node: usize) -> usize {
+    node & (NUMA_BUCKETS - 1)
+}
 
 #[inline(always)]
 pub(crate) fn bucket_index(node: NumaNodeId) -> usize {

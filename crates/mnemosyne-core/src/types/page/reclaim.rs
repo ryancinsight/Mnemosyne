@@ -38,9 +38,13 @@ impl Page {
     pub unsafe fn page_in_segment(segment: *mut Segment, page_index: usize) -> *mut Page {
         debug_assert!(page_index < crate::constants::PAGES_PER_SEGMENT);
         // SAFETY: the caller guarantees `segment` is a valid header and
-        // `page_index` is in range, so projecting to that element stays inside
-        // the segment allocation and inherits its provenance.
-        unsafe { &raw mut (*segment).pages[page_index] }
+        // `page_index` is in range, so the offset stays inside the `pages`
+        // array and the pointer inherits the segment mapping's provenance.
+        // Pointer arithmetic rather than `pages[page_index]`: the index comes
+        // from page metadata or a masked address the compiler cannot bound, so
+        // checked indexing would leave a `panic_bounds_check` branch on the
+        // allocation path, where unwinding out of `GlobalAlloc` is undefined.
+        unsafe { (&raw mut (*segment).pages).cast::<Page>().add(page_index) }
     }
 
     /// Atomically drains cross-thread frees into the page-local free list.

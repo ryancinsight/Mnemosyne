@@ -127,7 +127,9 @@ pub fn try_free_cpu(ptr: *mut u8, class: usize, encrypted: bool) -> bool {
         }
 
         if is_double_free {
-            std::process::abort();
+            mnemosyne_core::abort::abort_on_corruption(
+                "per-CPU cache: block already cached (double free)",
+            );
         }
 
         let Some(idx) = found_idx else {

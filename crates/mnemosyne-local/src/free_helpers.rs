@@ -67,7 +67,9 @@ pub(crate) unsafe fn commit_in_place_free<P: mnemosyne_core::policy::AllocPolicy
     // then rewrite the canary so subsequent double-frees still abort.
     unsafe {
         if encrypted && Block::check_double_free(block, cookie) {
-            std::process::abort();
+            mnemosyne_core::abort::abort_on_corruption(
+                "free: backward-edge canary intact (double free)",
+            );
         }
         if P::ENABLE_POISONING {
             crate::poison_freed_bytes::<P>(block.cast(), (*page).block_size.as_usize());
