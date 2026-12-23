@@ -63,6 +63,11 @@
 use core::alloc::{GlobalAlloc, Layout};
 use core::cell::Cell;
 
+#[cfg(feature = "allocation-attempts")]
+mod attempts;
+#[cfg(feature = "allocation-attempts")]
+pub use attempts::{AllocationAttempts, AttemptAllocator, measure_attempts};
+
 /// Counts of allocator calls and the bytes they moved.
 ///
 /// Every field is an exact tally of what the calling thread did, modulo
