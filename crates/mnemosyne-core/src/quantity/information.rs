@@ -5,7 +5,7 @@
 //! `512 MiB` where `bytes * 8` overflows `usize`), avoid bit-shifts on hot
 //! paths, preserve `const fn`/`Hash`, and leave `Page`/`Segment` layouts
 //! unchanged. This module adds checked, lossless conversions to and from
-//! `aequitas` 0.12 exact integer `Information` (`Byte`) values.
+//! `aequitas` 0.14 exact integer `Information` (`Byte`) values.
 
 pub use aequitas::quantity::IntegerUnitError;
 pub use aequitas::systems::si::quantities::Information;

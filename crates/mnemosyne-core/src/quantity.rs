@@ -8,7 +8,7 @@
 //! bit-shifts, `Page`/`Segment` layouts stay unchanged, and the full `usize`
 //! domain remains representable (including `wasm32` lengths above `512 MiB`
 //! where `bytes * 8` overflows `usize`). Checked, lossless conversions to and
-//! from `aequitas` 0.12 exact integer [`Information`] (`Byte`) values live in
+//! from `aequitas` 0.14 exact integer [`Information`] (`Byte`) values live in
 //! `information`.
 
 mod information;
