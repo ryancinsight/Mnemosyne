@@ -19,9 +19,9 @@ checksum = "320119579fcad9c21884f5c4861d16174d0e06250625266f50fe6898340abefa"
 
 [[package]]
 name = "aequitas"
-version = "0.12.0"
+version = "0.14.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "fe41f8003444281beb1724a105e7e98b991978a581474588614d9fb23fa4fff8"
+checksum = "c9d3de224411dfa8748443c096de82a673a875611ce6e506381d4e777651bba3"
 dependencies = [
  "eunomia",
  "typenum",
@@ -369,7 +369,7 @@ dependencies = [
 
 [[package]]
 name = "mnemosyne-arena"
-version = "0.10.5"
+version = "0.11.0"
 dependencies = [
  "bytemuck",
  "eunomia",
@@ -381,7 +381,7 @@ dependencies = [
 
 [[package]]
 name = "mnemosyne-backend"
-version = "0.7.3"
+version = "0.8.0"
 dependencies = [
  "libc",
  "mnemosyne-memory-core",
@@ -413,7 +413,7 @@ version = "0.2.1"
 
 [[package]]
 name = "mnemosyne-c-shim"
-version = "0.4.2"
+version = "0.5.0"
 dependencies = [
  "libc",
  "mnemosyne-backend",
@@ -424,7 +424,7 @@ dependencies = [
 
 [[package]]
 name = "mnemosyne-decay"
-version = "0.6.1"
+version = "0.7.0"
 dependencies = [
  "mnemosyne-arena",
  "mnemosyne-backend",
@@ -434,14 +434,14 @@ dependencies = [
 
 [[package]]
 name = "mnemosyne-hardened"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "mnemosyne-memory-core",
 ]
 
 [[package]]
 name = "mnemosyne-heap"
-version = "0.10.1"
+version = "0.11.0"
 dependencies = [
  "melinoe",
  "mnemosyne-arena",
@@ -455,7 +455,7 @@ dependencies = [
 
 [[package]]
 name = "mnemosyne-local"
-version = "0.10.3"
+version = "0.11.0"
 dependencies = [
  "melinoe",
  "mnemosyne-arena",
@@ -470,7 +470,7 @@ dependencies = [
 
 [[package]]
 name = "mnemosyne-memory"
-version = "0.13.6"
+version = "0.14.0"
 dependencies = [
  "eunomia",
  "mnemosyne-arena",
@@ -484,7 +484,7 @@ dependencies = [
 
 [[package]]
 name = "mnemosyne-memory-core"
-version = "0.5.3"
+version = "0.6.0"
 dependencies = [
  "aequitas",
  "libc",
@@ -494,7 +494,7 @@ dependencies = [
 
 [[package]]
 name = "mnemosyne-prof"
-version = "0.4.4"
+version = "0.5.0"
 dependencies = [
  "backtrace",
  "mnemosyne-backend",
@@ -859,3 +859,131 @@ name = "zmij"
 version = "1.0.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "29666d0abbfad1e3dc4dcf6144730dd3a3ab225bbbdac83319345b1b44ccfc1b"
+
+[[patch.unused]]
+name = "moirai-async"
+version = "0.14.0"
+
+[[patch.unused]]
+name = "moirai-core"
+version = "0.14.0"
+
+[[patch.unused]]
+name = "moirai-crypto"
+version = "0.13.0"
+
+[[patch.unused]]
+name = "moirai-executor"
+version = "0.14.0"
+
+[[patch.unused]]
+name = "moirai-http"
+version = "0.14.0"
+
+[[patch.unused]]
+name = "moirai-pal"
+version = "0.14.0"
+
+[[patch.unused]]
+name = "moirai-quic"
+version = "0.12.0"
+
+[[patch.unused]]
+name = "moirai-runtime"
+version = "0.14.0"
+
+[[patch.unused]]
+name = "moirai-transport"
+version = "0.14.0"
+
+[[patch.unused]]
+name = "moirai-webview"
+version = "0.12.0"
+
+[[patch.unused]]
+name = "hyperion-photon-mc"
+version = "0.4.8"
+
+[[patch.unused]]
+name = "consus-compression"
+version = "0.5.0"
+
+[[patch.unused]]
+name = "consus-core"
+version = "0.5.0"
+
+[[patch.unused]]
+name = "consus-raster"
+version = "0.5.1"
+
+[[patch.unused]]
+name = "consus-zarr"
+version = "0.6.0"
+
+[[patch.unused]]
+name = "consus-zip"
+version = "0.5.0"
+
+[[patch.unused]]
+name = "hephaestus-core"
+version = "0.32.0"
+
+[[patch.unused]]
+name = "hephaestus-wgpu"
+version = "0.32.0"
+
+[[patch.unused]]
+name = "leto"
+version = "0.52.2"
+
+[[patch.unused]]
+name = "gaia-mesh"
+version = "0.8.3"
+
+[[patch.unused]]
+name = "metis-ui-lang"
+version = "0.5.0"
+
+[[patch.unused]]
+name = "metis-web"
+version = "0.5.0"
+
+[[patch.unused]]
+name = "coeus-autograd"
+version = "0.16.0"
+
+[[patch.unused]]
+name = "coeus-core"
+version = "0.16.0"
+
+[[patch.unused]]
+name = "coeus-ops"
+version = "0.16.0"
+
+[[patch.unused]]
+name = "coeus-tensor"
+version = "0.16.0"
+
+[[patch.unused]]
+name = "hermes-simd"
+version = "0.10.0"
+
+[[patch.unused]]
+name = "apollo-dctdst-core"
+version = "0.17.2"
+
+[[patch.unused]]
+name = "apollo-fft"
+version = "0.31.0"
+
+[[patch.unused]]
+name = "horae-civil-time"
+version = "0.1.0"
+
+[[patch.unused]]
+name = "melinoe"
+version = "0.10.2"
+
+[[patch.unused]]
+name = "themis-topology"
+version = "0.11.6"
