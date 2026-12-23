@@ -120,7 +120,8 @@ packages together).
 
 | Version | Change | Exit |
 | --- | --- | --- |
-| 0.14.0 | Real sealing for `AllocPolicy`, `HasSegmentPool`, local selector/TLS traits; `MemoryBackend` becomes an `unsafe trait`. | No downstream impl compiles except through `unsafe impl MemoryBackend`. |
+| 0.14.0 | Align the public byte quantities with Aequitas 0.14 (#408). | A fresh registry consumer resolves one Aequitas version and passes exact byte conversions. |
+| Future minor, version pending | Real sealing for `AllocPolicy`, `HasSegmentPool`, local selector/TLS traits; `MemoryBackend` becomes an `unsafe trait`. | No downstream impl compiles except through `unsafe impl MemoryBackend`. |
 | 0.14.1 | Benchmarks on `criterion` 0.8 and `tikv-jemallocator` 0.8; quiet-host comparison and retained-memory report (AR-4, MNEM-TAGGED-POOL-PACK-1). | Repeatable rows with no regression against 0.12.0. |
 | 0.15.0 | `#[non_exhaustive]` on stats, options and growth-prone enums, with constructors or builders where callers build them. | Consumers build through constructors. |
 | 0.15.1 | Stability policy for `memory_stats_json`. | Documented format and a golden test. |
