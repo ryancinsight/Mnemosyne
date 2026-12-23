@@ -1,6 +1,6 @@
 # Changelog
 
-## Mnemosyne 0.13.6 - Unreleased
+## Mnemosyne 0.13.6 - 2026-12-23
 
 `mnemosyne-memory` 0.13.6, `mnemosyne-backend` 0.7.3, `mnemosyne-arena`
 0.10.5, `mnemosyne-local` 0.10.3, `mnemosyne-prof` 0.4.4 and
@@ -51,6 +51,11 @@ wrapper (function, constant or type alias) in its place.
 - [patch] C shim: the Rust item `mnemosyne_reset_profiler_for_testing` is
   deprecated; the exported C symbol and its header declaration are unchanged
   in this release.
+- [patch] facade: new optional `allocation-attempts` feature with
+  `counting::AttemptAllocator` and `counting::measure_attempts`, which count every `alloc`,
+  zeroed `alloc` and `realloc` attempt, failed ones included, with the full
+  requested bytes of each (#411). Off by default; the existing
+  `CountingAllocator` measurements are unchanged.
 - [patch] facade: without the `cuda` feature, the `Cuda*Backend` names and
   `is_cuda_available` are deprecated (they cannot back an allocator without
   it; enable `cuda` or use `mnemosyne_backend::...`), and `LEMIRE_DIV_SHIFT`
