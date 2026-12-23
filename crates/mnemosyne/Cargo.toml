@@ -30,6 +30,8 @@ mnemosyne-prof = { path = "../mnemosyne-prof", version = "0.4.4", features = ["t
 
 [features]
 default = ["mnemosyne-memory", "std_tls"]
+## Test-only request telemetry, independent of successful allocation accounting.
+allocation-attempts = []
 mnemosyne-memory = ["branded"]
 branded = ["dep:mnemosyne-heap"]
 nightly_tls = ["mnemosyne-local/nightly_tls", "mnemosyne-prof/nightly_tls"]

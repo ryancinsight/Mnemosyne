@@ -309,3 +309,7 @@ fn refused_realloc_is_not_counted_and_leaves_the_block_valid() {
     assert!(grown.is_null());
     assert_eq!(delta, AllocationDelta::default());
 }
+
+#[cfg(feature = "allocation-attempts")]
+#[path = "counting_allocator/attempts.rs"]
+mod attempts;

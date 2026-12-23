@@ -36,6 +36,10 @@ static ALLOCATOR: Mnemosyne = Mnemosyne;
   allocations, reallocations, deallocations, and bytes per thread, and
   `measure`, which returns a closure's value with the counts its thread
   produced, for allocation-budget tests that must not see other threads.
+  Enable `allocation-attempts` and wrap the test allocator in
+  `counting::AttemptAllocator` to use `counting::measure_attempts`. This counts
+  failed requests too and charges every resize its full target size. Nest
+  the wrappers to collect both measurements independently.
 - Branded heap re-exports (`branded_scope`, `BrandedBox`, `BrandedVec`,
   `BrandedCell`) behind the `branded` feature.
 - Opt-in CUDA runtime state behind the default-OFF `cuda` feature (enables CUDA

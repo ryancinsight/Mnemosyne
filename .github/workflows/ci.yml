@@ -176,6 +176,13 @@ jobs:
       - name: Lint all affected targets
         run: cargo clippy --locked --workspace --all-targets -- -D warnings
 
+      - name: Qualify opt-in allocation attempts
+        run: |
+          cargo clippy --locked -p mnemosyne-memory --features allocation-attempts --all-targets -- -D warnings
+          cargo test --locked -p mnemosyne-memory --features allocation-attempts --lib --test counting_allocator
+          cargo test --locked -p mnemosyne-memory --features allocation-attempts --doc
+          cargo test --locked -p mnemosyne-memory --no-default-features --features allocation-attempts --lib --test counting_allocator
+
       # The segment guard features are opt-in, so the workspace lint above never
       # compiles their cfg-gated code or tests; an import expectation that only
       # held without them reached main unseen. Each combination is linted, and
@@ -568,7 +575,7 @@ jobs:
           MIRIFLAGS: -Zmiri-disable-isolation
         run: >-
           cargo +nightly miri nextest run -p mnemosyne-memory --locked
-          --profile miri -E 'binary(counting_allocator)'
+          --features allocation-attempts --profile miri -E 'binary(counting_allocator)'
 
       - name: Miri — counting allocator (Tree Borrows)
         if: matrix.shard == 'facade' && (github.event_name != 'pull_request' || contains(steps.scope.outputs.groups, 'facade'))
@@ -576,7 +583,7 @@ jobs:
           MIRIFLAGS: -Zmiri-disable-isolation -Zmiri-tree-borrows
         run: >-
           cargo +nightly miri nextest run -p mnemosyne-memory --locked
-          --profile miri -E 'binary(counting_allocator)'
+          --features allocation-attempts --profile miri -E 'binary(counting_allocator)'
 
       # `global_alloc_tests` runs a program on `Mnemosyne` as its global
       # allocator, so std itself frees through `Box`-narrowed pointers. Tree
