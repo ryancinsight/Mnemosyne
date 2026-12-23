@@ -1,6 +1,6 @@
 # Changelog
 
-## Mnemosyne 0.14.0 cohort - Unreleased
+## Mnemosyne 0.14.0 cohort - 2026-12-23
 
 Aligns `mnemosyne-memory-core` (`0.6.0`) and dependent cohort crates
 (`mnemosyne-memory` `0.14.0`, `mnemosyne-backend` `0.8.0`, `mnemosyne-arena`
@@ -12,8 +12,10 @@ Aligns `mnemosyne-memory-core` (`0.6.0`) and dependent cohort crates
 - [minor] Raise `aequitas` from `0.12.0` to `0.14.0` in
   `mnemosyne-memory-core` (`0.5.3` → `0.6.0`), since `Information`, `Byte`,
   and `IntegerUnitError` are publicly re-exported. All dependent cohort crates
-  raise their `mnemosyne-core` floor to `0.6.0`. `cohort-json` stays disarmed
-  until publication approval.
+  raise their `mnemosyne-core` floor to `0.6.0`. Consumers passing typed
+  quantities across this boundary should upgrade their direct Aequitas
+  dependency to 0.14 in the same change. The byte-role types and checked
+  conversion rules are unchanged.
 
 ## Mnemosyne 0.13.6 - 2026-12-23
 
