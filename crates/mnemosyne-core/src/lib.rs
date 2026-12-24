@@ -62,6 +62,41 @@ pub trait MemoryBackend: Send + Sync + 'static {
     /// The size must be greater than zero and page-aligned.
     unsafe fn allocate(size: usize) -> *mut u8;
 
+    /// Allocates like [`allocate`](Self::allocate), without huge-page advice.
+    ///
+    /// `allocate` may advise the OS to back the whole mapping with huge pages.
+    /// A caller that knows which part of the mapping it will fill maps it here
+    /// and names that part through [`advise_huge_pages`](Self::advise_huge_pages),
+    /// so a barely used huge page is not faulted in. The mapping is released
+    /// through [`deallocate`](Self::deallocate) like any other.
+    ///
+    /// The default forwards to `allocate`, for backends that give no advice.
+    ///
+    /// # Safety
+    ///
+    /// As [`allocate`](Self::allocate).
+    #[inline]
+    unsafe fn allocate_unadvised(size: usize) -> *mut u8 {
+        // SAFETY: forwarded; both methods share one contract.
+        unsafe { Self::allocate(size) }
+    }
+
+    /// Advises the OS to back a mapped range with huge pages.
+    ///
+    /// Returns `true` when the advice was issued. It is a hint only: the
+    /// mapping is valid whatever the OS makes of it, and contents never change.
+    /// The default returns `false` for backends without such advice.
+    ///
+    /// # Safety
+    ///
+    /// `ptr` must be a system-page-aligned address, `size` a non-zero multiple
+    /// of the system page size, and `[ptr, ptr + size)` must lie inside a
+    /// single live allocation from this backend.
+    #[expect(unused_variables)]
+    unsafe fn advise_huge_pages(ptr: *mut u8, size: usize) -> bool {
+        false
+    }
+
     /// Releases page-aligned memory back to the OS.
     ///
     /// Returns `true` when the OS confirmed the release, `false` when the

@@ -1,5 +1,29 @@
 # Changelog
 
+## Unreleased
+
+- [patch] arena: a large/huge allocation (above 16 KiB) advises huge pages only
+  for the 2 MiB chunks its payload fills at least halfway. The whole mapping was
+  advised before, so on Linux with transparent huge pages in `madvise` mode each
+  such allocation faulted in, zeroed and kept a full 2 MiB page per touched
+  chunk. 32 live, written buffers now hold 1.5 MiB instead of 62.3 MiB resident
+  at 20 KiB each, 16.4 instead of 64.2 MiB at 512 KiB, and 66.2 instead of
+  128.2 MiB at 2 MiB. A payload that ends in a sparse chunk, such as 2 MiB,
+  splits its mapping in two, which counts against Linux's `vm.max_map_count`
+  (65,530 by default). A cached mapping keeps the advice of the payload it was
+  made for.
+- [patch] arena: a cached large/huge mapping is reused for any payload that fits
+  its actual base address. The size test compared mapping lengths, which include
+  2 MiB of worst-case alignment room, so a mapping whose base needed none of it
+  was passed over, a new one was mapped, and the cache filled with blocks every
+  request walked and rejected. 11000 allocations of 20 to 900 KiB with 100 live
+  make 156 `mmap` and 80 `munmap` calls instead of 971 and 891.
+- [minor] core: `MemoryBackend` gains the provided methods `allocate_unadvised`
+  (defaults to `allocate`) and `advise_huge_pages` (defaults to no advice);
+  existing backends compile and behave as before. The Unix `DefaultBackend` and
+  `MemoryBackendWrapper` implement both. The arena calls them, so its release
+  needs the core and backend releases that carry them as dependency floors.
+
 ## Mnemosyne 0.14.0 cohort - 2026-12-23
 
 Aligns `mnemosyne-memory-core` (`0.6.0`) and dependent cohort crates

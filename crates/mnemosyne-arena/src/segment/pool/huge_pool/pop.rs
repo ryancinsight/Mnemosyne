@@ -7,6 +7,7 @@ use super::super::node_huge_bucket::{HugeBucketBand, NodeHugeBucket};
 use super::super::numa_bucket::{bucket_index as numa_bucket, bucket_slot, steal_from};
 use super::GlobalHugePool;
 use super::bucket::{HUGE_POP_FIT_CAP, HUGE_SIZE_BUCKETS, huge_bucket_band, huge_bucket_index};
+use mnemosyne_core::constants::SEGMENT_ALIGN;
 use mnemosyne_core::types::Segment;
 use themis::NumaNodeId;
 
@@ -24,6 +25,42 @@ impl GlobalHugePool {
     /// The returned segment is exclusively owned by the caller.
     #[inline]
     pub unsafe fn pop(&self, size: usize, numa_node: NumaNodeId) -> Option<*mut Segment> {
+        // SAFETY: forwarded; the predicate reads a segment this walk owns.
+        unsafe {
+            self.pop_fitting(size, numa_node, &|segment: *mut Segment| {
+                (*segment).huge_mapping_bytes.get() >= size
+            })
+        }
+    }
+
+    /// As [`pop`](Self::pop), with the caller deciding whether a block from
+    /// the request's own bucket fits.
+    ///
+    /// `size` is the mapping length a fresh allocation would need and selects
+    /// the bucket. That length reserves room for the worst alignment, so a
+    /// block that is shorter can still hold the payload; only the caller knows
+    /// the payload. Blocks from higher buckets are at least `size` long and
+    /// are taken without asking.
+    ///
+    /// # Safety
+    ///
+    /// The returned segment is exclusively owned by the caller. `fits` is
+    /// called with a live, initialized segment this walk owns exclusively. It
+    /// must accept every segment of at least `size` mapped bytes and none that
+    /// is more than `SEGMENT_ALIGN` short of it.
+    #[inline]
+    pub(crate) unsafe fn pop_fitting(
+        &self,
+        size: usize,
+        numa_node: NumaNodeId,
+        fits: &impl Fn(*mut Segment) -> bool,
+    ) -> Option<*mut Segment> {
+        // No cached block is longer than `MAX_CACHED_HUGE_SIZE`, and alignment
+        // room lets a block fall short of `size` by at most `SEGMENT_ALIGN`.
+        // Without this a larger request would walk the whole last bucket.
+        if size > Self::MAX_CACHED_HUGE_SIZE + SEGMENT_ALIGN {
+            return None;
+        }
         let start_node = numa_bucket(numa_node);
         let bucket_idx = huge_bucket_index(size);
 
@@ -32,14 +69,14 @@ impl GlobalHugePool {
         // re-read the same atomic. Call it directly: local node first, then steal.
         // SAFETY: `pop_from_node` returns an exclusively-owned segment on
         // success, matching this function's ownership contract.
-        if let Some(res) = unsafe { self.pop_from_node(size, start_node, bucket_idx) } {
+        if let Some(res) = unsafe { self.pop_from_node(size, start_node, bucket_idx, fits) } {
             return Some(res);
         }
 
         steal_from(start_node, |other_node| {
             // SAFETY: `pop_from_node` returns an exclusively-owned segment on
             // success; this closure only chooses the NUMA node traversal order.
-            unsafe { self.pop_from_node(size, other_node, bucket_idx) }
+            unsafe { self.pop_from_node(size, other_node, bucket_idx, fits) }
         })
     }
 
@@ -49,6 +86,7 @@ impl GlobalHugePool {
         size: usize,
         node: usize,
         start_bucket: usize,
+        fits: &impl Fn(*mut Segment) -> bool,
     ) -> Option<*mut Segment> {
         let pool_node = &self.nodes[bucket_slot(node)];
         if pool_node
@@ -59,8 +97,6 @@ impl GlobalHugePool {
         {
             return None;
         }
-
-        let requested_band = huge_bucket_band(size, start_bucket);
 
         for bucket_idx in start_bucket..HUGE_SIZE_BUCKETS {
             // Fit cap: stop scanning once the bucket's smallest possible block
@@ -82,35 +118,19 @@ impl GlobalHugePool {
             }
 
             let popped = if bucket_idx == start_bucket {
-                // SAFETY: this method owns each temporarily detached segment
-                // until it either returns a fit or restores the rejected chain.
-                match requested_band {
-                    HugeBucketBand::Lower => {
-                        let lower = unsafe {
-                            Self::pop_fitting_from_exact_bucket(bucket, size, HugeBucketBand::Lower)
-                        };
-                        match lower {
-                            Some(segment) => Some(segment),
-                            // SAFETY: `bucket` is a live pool bucket and the
-                            // helper transfers exclusive ownership only when
-                            // it finds a fitting retained segment.
-                            None => unsafe {
-                                Self::pop_fitting_from_exact_bucket(
-                                    bucket,
-                                    size,
-                                    HugeBucketBand::Upper,
-                                )
-                            },
-                        }
-                    }
-                    // SAFETY: same ownership window as the Lower-band call
-                    // above — this method still owns the temporarily detached
-                    // chain (the Lower pop returned None and restored it), so
-                    // popping an Upper-band fit from the detached bucket is
-                    // valid; a rejected walk is restored before return.
-                    HugeBucketBand::Upper => unsafe {
-                        Self::pop_fitting_from_exact_bucket(bucket, size, HugeBucketBand::Upper)
-                    },
+                // The request's own band first, as the closer length match. The
+                // other band is worth the walk because a miss costs a mapping
+                // and its page faults.
+                let (own, other) = match huge_bucket_band(size, start_bucket) {
+                    HugeBucketBand::Lower => (HugeBucketBand::Lower, HugeBucketBand::Upper),
+                    HugeBucketBand::Upper => (HugeBucketBand::Upper, HugeBucketBand::Lower),
+                };
+                // SAFETY: the helper owns each segment it detaches until it
+                // returns the fit or restores the rejected chain.
+                match unsafe { Self::pop_fitting_from_exact_bucket(bucket, own, fits) } {
+                    Some(segment) => Some(segment),
+                    // SAFETY: as above; the first walk restored its rejects.
+                    None => unsafe { Self::pop_fitting_from_exact_bucket(bucket, other, fits) },
                 }
             } else {
                 // Higher bucket: every retained block is at least `size`.
@@ -152,8 +172,8 @@ impl GlobalHugePool {
     #[inline]
     unsafe fn pop_fitting_from_exact_bucket(
         bucket: &NodeHugeBucket,
-        size: usize,
         band: HugeBucketBand,
+        fits: &impl Fn(*mut Segment) -> bool,
     ) -> Option<*mut Segment> {
         let mut rejected_head: *mut Segment = core::ptr::null_mut();
         let mut rejected_tail: *mut Segment = core::ptr::null_mut();
@@ -162,12 +182,12 @@ impl GlobalHugePool {
 
         let mut fit = None;
         while let Some(segment) = bucket.pop_head(band) {
-            // SAFETY: `pop_head` transfers exclusive ownership of `segment`.
-            let block_size = unsafe { (*segment).huge_mapping_bytes.get() };
-            if block_size >= size {
+            if fits(segment) {
                 fit = Some(segment);
                 break;
             }
+            // SAFETY: `pop_head` transfers exclusive ownership of `segment`.
+            let block_size = unsafe { (*segment).huge_mapping_bytes.get() };
 
             rejected_bytes += block_size;
             // Append the reject at the private chain's tail, preserving walk

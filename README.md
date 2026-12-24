@@ -54,6 +54,7 @@ Its design incorporates core lessons from modern allocator research (specificall
 
 ### 9. Transparent Huge Page Hint (Linux)
 *   The Unix `DefaultBackend::allocate` issues `madvise(MADV_HUGEPAGE)` on Linux for every mapping that is at least one full `SEGMENT_SIZE` (2 MiB); the size need not be a multiple of `SEGMENT_SIZE` — see [`hint_hugepage`](crates/mnemosyne-backend/src/backends/unix.rs) and the `large_non_multiple_allocation_receives_hugepage_hint` guard. The hint is additionally gated on the `MNEMOSYNE_ENABLE_HUGEPAGE_HINT` / `MnemosyneOptions::enable_hugepage_hint` runtime knob. The kernel can then back each segment with a single 2 MiB transparent huge page, halving TLB pressure on hot segment-metadata access.
+*   Large/huge allocations map through `allocate_unadvised` and advise only the 2 MiB chunks their payload fills at least halfway. A sparsely filled chunk would otherwise fault in, zero and keep a whole huge page: 32 live 20 KiB buffers held 62 MiB resident instead of 1.5 MiB. Pinned by `sparse_huge_mappings_receive_no_huge_page_advice` and the `huge_page_range_*` tests.
 *   The advice is purely advisory and ignored on kernels without THP support; the mapping itself is never invalidated by a hint failure. Non-Linux Unix targets compile a no-op stub.
 
 ### 10. Page-Level OS Reclaim (`page_reset` and `reset()`)
@@ -113,7 +114,7 @@ derives from, so the codebase can be read against its sources.
 | 2 MiB segments sliced into 64 KiB pages; segment header recovered by address rounding (no side table) | mimalloc segment/page geometry | `mnemosyne-arena::segment`, `thread_free` classifier |
 | Orphaned-segment adoption on thread exit instead of eager OS release | snmalloc abandoned-slab adoption / mimalloc abandoned pages | `GLOBAL_ORPHAN_POOL`, `ThreadAllocator::Drop` |
 | Decay-style RSS reduction without surrendering the address space (`reset()` → `page_reset`) | jemalloc decay purging; mimalloc page reset | `mnemosyne::reset`, `reset_segment_pool`, `MemoryBackend::page_reset` |
-| Transparent Huge Page hint for segment-aligned mappings | jemalloc THP, mimalloc large-page | Unix `DefaultBackend::allocate` (`MADV_HUGEPAGE`) |
+| Transparent Huge Page hint for segment-aligned mappings | jemalloc THP, mimalloc large-page | Unix `DefaultBackend::allocate` and `advise_huge_pages` (`MADV_HUGEPAGE`) |
 | Guard regions (`PROT_NONE` / `PAGE_NOACCESS`) for OOB-write trapping | hardened_malloc, Scudo, PartitionAlloc | `MemoryBackend::make_guard`, segment-tail guard |
 | Compile-time policy ZSTs for zero-cost secure-vs-standard selection | mimalloc-secure build flag, lifted to the Rust type system | `AllocPolicy`, `SecurePolicy`, `StandardPolicy` |
 
