@@ -95,6 +95,29 @@ impl MemoryBackend for MemoryBackendWrapper {
         do_allocate::<DefaultBackend>(size)
     }
 
+    /// Allocates memory from the OS without huge-page advice.
+    ///
+    /// # Safety
+    ///
+    /// Size must be greater than zero and page-aligned.
+    #[inline(always)]
+    unsafe fn allocate_unadvised(size: usize) -> *mut u8 {
+        // SAFETY: forwarded to `DefaultBackend` with the same contract.
+        let ptr = unsafe { DefaultBackend::allocate_unadvised(size) };
+        account_mapping(ptr, size)
+    }
+
+    /// Advises the OS to back a subrange of a live mapping with huge pages.
+    ///
+    /// # Safety
+    ///
+    /// `ptr`/`size` must describe a page-aligned subrange of a live mapping.
+    #[inline(always)]
+    unsafe fn advise_huge_pages(ptr: *mut u8, size: usize) -> bool {
+        // SAFETY: forwarded to `DefaultBackend` with the same contract.
+        unsafe { DefaultBackend::advise_huge_pages(ptr, size) }
+    }
+
     /// Releases memory to the OS.
     ///
     /// # Safety

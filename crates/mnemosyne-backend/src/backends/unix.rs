@@ -79,8 +79,8 @@ unsafe fn try_linux_madv_free(ptr: *mut u8, size: usize) -> bool {
     false
 }
 
-/// Issues a Linux `MADV_HUGEPAGE` hint for a freshly mapped segment-sized
-/// region. The advice is purely advisory: kernels without THP support or
+/// Issues a Linux `MADV_HUGEPAGE` hint for a segment-sized range of a mapping
+/// and reports whether it was issued. The advice is purely advisory: kernels without THP support or
 /// userspace-disabled-THP simply ignore it, so a failure return is dropped
 /// silently and does not affect mapping validity.
 ///
@@ -89,10 +89,10 @@ unsafe fn try_linux_madv_free(ptr: *mut u8, size: usize) -> bool {
 ///
 /// # Safety
 ///
-/// `ptr` must be the base of a mapping of at least `length` bytes, and
-/// `length` must be the exact mapped length.
+/// `ptr` must be system-page-aligned and `[ptr, ptr + length)` must lie inside
+/// one live mapping.
 #[inline]
-unsafe fn hint_hugepage(ptr: *mut u8, length: usize) {
+unsafe fn hint_hugepage(ptr: *mut u8, length: usize) -> bool {
     // Miri only emulates MADV_NORMAL/RANDOM/SEQUENTIAL/WILLNEED, not
     // MADV_HUGEPAGE ("unsupported operation"). This hint is best-effort and
     // already discards its result on real Linux, so skipping the actual
@@ -111,6 +111,7 @@ unsafe fn hint_hugepage(ptr: *mut u8, length: usize) {
             // observable the hint has, and the only thing a test can assert
             // the decision by.
             crate::recorders::record_hugepage_hint();
+            return true;
         }
     }
     #[cfg(not(all(target_os = "linux", not(miri))))]
@@ -120,6 +121,7 @@ unsafe fn hint_hugepage(ptr: *mut u8, length: usize) {
         let _ = ptr;
         let _ = length;
     }
+    false
 }
 
 /// Unix virtual memory backend using `mmap`/`munmap`.
@@ -130,7 +132,7 @@ unsafe fn hint_hugepage(ptr: *mut u8, length: usize) {
 pub struct DefaultBackend;
 
 impl DefaultBackend {
-    /// Map anonymous private pages and apply the advisory huge-page hint.
+    /// Map anonymous private pages, without any huge-page advice.
     ///
     /// # Safety
     ///
@@ -151,11 +153,7 @@ impl DefaultBackend {
         if ptr == MAP_FAILED {
             return core::ptr::null_mut();
         }
-        let ptr = ptr as *mut u8;
-        // SAFETY: ptr is a valid mapping of `size` bytes. The hint is advisory
-        // and may be ignored by the kernel without affecting the mapping.
-        unsafe { hint_hugepage(ptr, size) };
-        ptr
+        ptr as *mut u8
     }
 }
 
@@ -179,7 +177,34 @@ impl mnemosyne_core::MemoryBackend for DefaultBackend {
     /// The size must be a multiple of the system page size (usually 4KB).
     unsafe fn allocate(size: usize) -> *mut u8 {
         // SAFETY: the caller supplies a nonzero, page-aligned length.
+        let ptr = unsafe { Self::map_pages(size) };
+        if !ptr.is_null() {
+            // SAFETY: ptr is a valid mapping of `size` bytes. The hint is
+            // advisory and may be ignored without affecting the mapping.
+            let _hinted = unsafe { hint_hugepage(ptr, size) };
+        }
+        ptr
+    }
+
+    /// Maps pages of the given size without `MADV_HUGEPAGE`.
+    ///
+    /// # Safety
+    ///
+    /// As `allocate`.
+    unsafe fn allocate_unadvised(size: usize) -> *mut u8 {
+        // SAFETY: the caller supplies a nonzero, page-aligned length.
         unsafe { Self::map_pages(size) }
+    }
+
+    /// Issues `MADV_HUGEPAGE` for a range of at least `SEGMENT_SIZE` on Linux,
+    /// subject to the `enable_hugepage_hint` option.
+    ///
+    /// # Safety
+    ///
+    /// `[ptr, ptr + size)` must be a page-aligned range of one live mapping.
+    unsafe fn advise_huge_pages(ptr: *mut u8, size: usize) -> bool {
+        // SAFETY: forwarded; `madvise` never invalidates or alters the range.
+        unsafe { hint_hugepage(ptr, size) }
     }
 
     /// Releases virtual memory pages previously allocated with `allocate`.
