@@ -429,3 +429,175 @@ fn test_huge_allocation_caching_and_purging() {
         crate::segment::purge_segment_pool::<MemoryBackendWrapper>();
     }
 }
+
+/// The advised range for a mapping laid out as `allocate_large_or_huge` does.
+fn advised_range(raw_addr: usize, size: usize, align: usize) -> Option<(usize, usize)> {
+    let (mapping_size, align) =
+        derive_large_or_huge_layout(size, align).expect("test request must be valid");
+    let user_addr = payload_address(raw_addr, align).expect("test address must not overflow");
+    huge_page_range(
+        raw_addr,
+        user_addr,
+        user_addr + size,
+        raw_addr + mapping_size,
+    )
+}
+
+#[test]
+fn huge_page_range_covers_only_chunks_the_payload_fills() {
+    const KIB: usize = 1024;
+    const BASE: usize = 64 * SEGMENT_SIZE;
+
+    // Payloads under half a chunk get no huge page.
+    assert_eq!(advised_range(BASE, 20 * KIB, 64), None);
+    assert_eq!(advised_range(BASE, 768 * KIB, 64), None);
+    // Half a chunk or more takes the whole mapping, so it joins its neighbours.
+    let end = |raw: usize, size, align| {
+        raw + derive_large_or_huge_layout(size, align)
+            .expect("test request must be valid")
+            .0
+    };
+    let half = SEGMENT_SIZE / 2;
+    assert_eq!(
+        advised_range(BASE, half, 64),
+        Some((BASE, end(BASE, half, 64)))
+    );
+    // The 64 KiB a 2 MiB payload spills past the first chunk stays on base pages.
+    assert_eq!(
+        advised_range(BASE, SEGMENT_SIZE, 64),
+        Some((BASE, BASE + SEGMENT_SIZE))
+    );
+    // A last chunk that is half filled joins the full ones.
+    let size = SEGMENT_SIZE + half;
+    assert_eq!(
+        advised_range(BASE, size, 64),
+        Some((BASE, end(BASE, size, 64)))
+    );
+    // Head slack below the first aligned chunk belongs to the range.
+    let raw = BASE + 16 * KIB;
+    assert_eq!(
+        advised_range(raw, SEGMENT_SIZE, 64),
+        Some((raw, BASE + 2 * SEGMENT_SIZE))
+    );
+    // Segment-aligned payloads leave the header's own chunk on base pages.
+    assert_eq!(
+        advised_range(BASE, SEGMENT_SIZE, SEGMENT_SIZE),
+        Some((BASE + SEGMENT_SIZE, BASE + 2 * SEGMENT_SIZE))
+    );
+}
+
+#[test]
+fn huge_page_range_stays_inside_the_mapping_and_bounds_sparse_chunks() {
+    const OS_PAGE: usize = mnemosyne_core::OS_PAGE_BYTES;
+    for raw_offset in [0, OS_PAGE, SEGMENT_SIZE / 2, SEGMENT_SIZE - OS_PAGE] {
+        for align in [16, 4096, ALLOC_PAGE_BYTES, SEGMENT_SIZE / 2, SEGMENT_SIZE] {
+            for eighths in 1..40 {
+                let raw_addr = 64 * SEGMENT_SIZE + raw_offset;
+                let size = eighths * SEGMENT_SIZE / 8;
+                let Some((start, end)) = advised_range(raw_addr, size, align) else {
+                    continue;
+                };
+                let (mapping_size, _) =
+                    derive_large_or_huge_layout(size, align).expect("valid request");
+                let user_addr = payload_address(raw_addr, align).expect("no overflow");
+                assert!(raw_addr <= start && end <= raw_addr + mapping_size);
+                assert!(end - start >= SEGMENT_SIZE);
+                assert!(end.is_multiple_of(SEGMENT_SIZE) || end == raw_addr + mapping_size);
+                // Every advised chunk the allocator touches is half payload.
+                let mut chunk = user_addr & !(SEGMENT_SIZE - 1);
+                while chunk < end.min(user_addr + size) {
+                    let filled =
+                        (user_addr + size).min(chunk + SEGMENT_SIZE) - user_addr.max(chunk);
+                    assert!(
+                        filled >= HUGE_PAGE_MIN_FILL,
+                        "chunk {chunk:#x} holds {filled} payload bytes (size {size}, align {align})"
+                    );
+                    chunk += SEGMENT_SIZE;
+                }
+            }
+        }
+    }
+}
+
+#[cfg(all(target_os = "linux", not(miri)))]
+#[test]
+fn sparse_huge_mappings_receive_no_huge_page_advice() {
+    use mnemosyne_backend::{MemoryBackendWrapper, backend_memory_stats};
+    let _guard = TEST_LOCK.lock().expect("arena test lock was poisoned");
+
+    for (size, expected_hints) in [(20 * 1024, 0), (SEGMENT_SIZE, 1)] {
+        // A cached mapping would skip the fresh path under test.
+        unsafe { crate::segment::purge_segment_pool::<MemoryBackendWrapper>() };
+        let before = backend_memory_stats();
+        let ptr = unsafe { allocate_large_or_huge::<MemoryBackendWrapper>(size, 64, false) };
+        assert!(!ptr.is_null());
+        let after = backend_memory_stats();
+        assert_eq!(after.map_calls, before.map_calls + 1);
+        assert_eq!(
+            after.hugepage_hint_calls,
+            before.hugepage_hint_calls + expected_hints,
+            "payload of {size} bytes"
+        );
+        assert!(unsafe {
+            deallocate_large_or_huge::<MemoryBackendWrapper>(ptr, core::ptr::null_mut())
+        });
+    }
+    unsafe { crate::segment::purge_segment_pool::<MemoryBackendWrapper>() };
+}
+
+/// A cached mapping serves any payload that fits its real base address, not
+/// only one no larger than the payload it was mapped for.
+#[test]
+fn cached_mapping_is_reused_up_to_its_actual_capacity() {
+    use mnemosyne_backend::{MemoryBackendWrapper, backend_memory_stats};
+    let _guard = TEST_LOCK.lock().expect("arena test lock was poisoned");
+    let purge = || unsafe { crate::segment::purge_segment_pool::<MemoryBackendWrapper>() };
+    let size = 20 * 1024;
+
+    // `true` decommits the slack first, so reuse has to commit it again.
+    for decommit_slack in [false, true] {
+        purge();
+        let first =
+            unsafe { allocate_large_or_huge::<MemoryBackendWrapper>(size, 64, decommit_slack) };
+        assert!(!first.is_null());
+        let segment = unsafe { *(first.cast::<*mut Segment>().sub(1)) };
+        let (raw_addr, mapping_size) = unsafe {
+            (
+                (*segment).raw_alloc_ptr.addr(),
+                (*segment).huge_mapping_bytes.get(),
+            )
+        };
+        let capacity = raw_addr + mapping_size - first.addr();
+        assert!(capacity >= size);
+        assert!(unsafe { huge_segment_holds(segment, capacity, 64) });
+        assert!(!unsafe { huge_segment_holds(segment, capacity + 1, 64) });
+        assert!(unsafe { deallocate_large_or_huge::<MemoryBackendWrapper>(first, segment) });
+        let mapped = backend_memory_stats().map_calls;
+
+        let full =
+            unsafe { allocate_large_or_huge::<MemoryBackendWrapper>(capacity, 64, decommit_slack) };
+        assert_eq!(full, first, "the cached mapping holds {capacity} bytes");
+        assert_eq!(backend_memory_stats().map_calls, mapped);
+        // SAFETY: `full` is a live allocation of `capacity` bytes.
+        unsafe {
+            full.write_bytes(0xA5, capacity);
+            assert_eq!(full.add(capacity - 1).read(), 0xA5);
+        }
+        assert!(unsafe { deallocate_large_or_huge::<MemoryBackendWrapper>(full, segment) });
+
+        // One byte more no longer fits, and the rejected block stays cached.
+        let larger = unsafe {
+            allocate_large_or_huge::<MemoryBackendWrapper>(capacity + 1, 64, decommit_slack)
+        };
+        assert!(!larger.is_null() && larger != first);
+        assert_eq!(backend_memory_stats().map_calls, mapped + 1);
+        assert_eq!(
+            MemoryBackendWrapper::global_huge_pool().retained_blocks(),
+            1
+        );
+        assert!(unsafe {
+            deallocate_large_or_huge::<MemoryBackendWrapper>(larger, core::ptr::null_mut())
+        });
+    }
+    purge();
+}

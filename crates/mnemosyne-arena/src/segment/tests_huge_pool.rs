@@ -395,3 +395,48 @@ fn test_arena_stats_track_huge_pool_blocks_and_bytes() {
         let _ = Box::from_raw(block);
     }
 }
+
+#[test]
+fn test_huge_pool_pop_fitting_takes_short_blocks_the_caller_accepts() {
+    const MIB: usize = 1024 * 1024;
+    let pool = GlobalHugePool::new();
+    // Lower and upper band of the bucket a 3.5 MiB request selects.
+    let lower = boxed_huge_segment(0x20000, 2 * MIB + 64 * 1024);
+    let upper = boxed_huge_segment(0x30000, 3 * MIB + 64 * 1024);
+    let request = 3 * MIB + MIB / 2;
+    // SAFETY: both segments are live Box allocations this test owns until the
+    // pushes, and again after the pops; the predicate only reads a segment the
+    // walk owns.
+    unsafe {
+        assert!(pool.try_push(lower, NumaNodeId::ZERO));
+        assert!(pool.try_push(upper, NumaNodeId::ZERO));
+        // By length alone neither fits, and both survive the walk.
+        assert!(pool.pop(request, NumaNodeId::ZERO).is_none());
+        assert_eq!(pool.retained_blocks(), 2);
+        assert_eq!(pool.retained_bytes(), 5 * MIB + 128 * 1024);
+        // The caller can accept a block from either band.
+        for (accepted, left) in [(lower, 1), (upper, 0)] {
+            let popped =
+                pool.pop_fitting(request, NumaNodeId::ZERO, &|segment| segment == accepted);
+            assert_eq!(popped, Some(accepted));
+            assert_eq!(pool.retained_blocks(), left);
+        }
+        assert_eq!(pool.retained_bytes(), 0);
+
+        // A request no cached block can come within `SEGMENT_ALIGN` of misses
+        // without walking the last bucket.
+        let max = GlobalHugePool::MAX_CACHED_HUGE_SIZE;
+        (*upper).huge_mapping_bytes = mnemosyne_core::HugeMappingBytes::new(max);
+        assert!(pool.try_push(upper, NumaNodeId::ZERO));
+        let beyond = max + mnemosyne_core::constants::SEGMENT_ALIGN + 1;
+        assert!(
+            pool.pop_fitting(beyond, NumaNodeId::ZERO, &|_| panic!(
+                "no block may be offered"
+            ))
+            .is_none()
+        );
+        assert_eq!(pool.pop(max, NumaNodeId::ZERO), Some(upper));
+        drop(Box::from_raw(lower));
+        drop(Box::from_raw(upper));
+    }
+}

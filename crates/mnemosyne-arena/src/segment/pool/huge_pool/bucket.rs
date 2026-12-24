@@ -47,9 +47,10 @@ pub(crate) const fn huge_bucket_index(size: usize) -> usize {
 
 /// Selects the ordered half of a logarithmic bucket for `size`.
 ///
-/// The lower band ends at the bucket midpoint. A request in the upper band
-/// cannot be satisfied by any lower-band mapping, so exact-bucket lookup can
-/// skip that stack instead of walking and restoring known-undersized blocks.
+/// The lower band ends at the bucket midpoint. By length, no lower-band mapping
+/// satisfies an upper-band request, so exact-bucket lookup walks the request's
+/// own band first; a shorter mapping can still hold the payload when its base
+/// address needed little alignment room.
 #[inline(always)]
 pub(super) const fn huge_bucket_band(size: usize, bucket_idx: usize) -> HugeBucketBand {
     let lower_bound = 1usize << (bucket_idx + 13);

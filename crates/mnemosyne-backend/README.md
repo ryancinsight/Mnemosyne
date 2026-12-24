@@ -39,6 +39,7 @@ so the counter cannot under-count still-mapped bytes. `page_reset` and
 drops.
 
 On Linux, segment-sized mappings receive a `madvise(MADV_HUGEPAGE)` hint. The
-hint is advisory; failure never invalidates the mapping.
+hint is advisory; failure never invalidates the mapping. `allocate_unadvised`
+maps without the hint and `advise_huge_pages` applies it to a chosen range.
 
 Licensed under MIT OR Apache-2.0.

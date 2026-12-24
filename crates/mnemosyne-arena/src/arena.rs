@@ -2,8 +2,9 @@
 
 use crate::segment::alloc::decommit_mapping_slack;
 use crate::segment::{HasSegmentPool, deallocate_segment};
+use mnemosyne_core::OS_PAGE_BYTES;
 use mnemosyne_core::align::checked_align_up;
-use mnemosyne_core::constants::{ALLOC_PAGE_BYTES, MAX_ALLOC_SIZE, SEGMENT_ALIGN};
+use mnemosyne_core::constants::{ALLOC_PAGE_BYTES, MAX_ALLOC_SIZE, SEGMENT_ALIGN, SEGMENT_SIZE};
 use mnemosyne_core::quantity::{HugeMappingBytes, RequestedBytes};
 use mnemosyne_core::types::Segment;
 use mnemosyne_core::validation::is_valid_alloc_request;
@@ -31,6 +32,125 @@ fn derive_large_or_huge_layout(size: usize, align: usize) -> Option<(usize, usiz
     }
 }
 
+/// Payload bytes a `SEGMENT_SIZE` chunk must hold before it is worth a huge page.
+///
+/// A huge page is zeroed and resident whole, so a 20 KiB payload on one costs
+/// 2 MiB of memory and about 65 us of zeroing against 4 us for its base pages.
+/// First touch breaks even near a sixth of the chunk; at half it is 2.6 times
+/// faster on the huge page (79 us against 207 us for 1 MiB) and a column walk
+/// gains 7 %. Half also bounds resident memory at twice the payload.
+const HUGE_PAGE_MIN_FILL: usize = SEGMENT_SIZE / 2;
+
+/// The `[start, end)` range of a fresh large/huge mapping worth backing with
+/// huge pages, or `None` when no chunk is at least half payload.
+///
+/// `raw_addr`/`mapping_end` bound the mapping and `[user_addr, payload_end)` is
+/// the payload; chunks are `SEGMENT_SIZE`-aligned. Only the last chunk can be
+/// sparsely filled: the prefix before `user_addr` is at most half a chunk, or a
+/// whole one that holds no payload (alignment `SEGMENT_SIZE`). When the payload
+/// starts in the mapping's first aligned chunk the range is extended down to
+/// `raw_addr`, and when the last chunk is advised it is extended up to
+/// `mapping_end`. That slack is never touched, and a mapping advised whole joins
+/// its neighbours in one kernel mapping. A payload whose last chunk is sparse,
+/// such as 2 MiB plus its header page, still splits: many tens of thousands of
+/// those can reach Linux's default limit of 65,530 mappings per process.
+fn huge_page_range(
+    raw_addr: usize,
+    user_addr: usize,
+    payload_end: usize,
+    mapping_end: usize,
+) -> Option<(usize, usize)> {
+    let first_chunk = user_addr & !(SEGMENT_SIZE - 1);
+    let last_chunk = payload_end & !(SEGMENT_SIZE - 1);
+    // The kernel cannot back a chunk that runs past the mapping.
+    let last_fits = mapping_end - last_chunk >= SEGMENT_SIZE;
+    let last_fill = payload_end - core::cmp::max(last_chunk, user_addr);
+    let end = if last_fits && last_fill >= HUGE_PAGE_MIN_FILL {
+        mapping_end
+    } else {
+        last_chunk
+    };
+    if end <= first_chunk {
+        return None;
+    }
+    let head_is_slack = first_chunk - raw_addr < SEGMENT_SIZE;
+    Some((if head_is_slack { raw_addr } else { first_chunk }, end))
+}
+
+/// Advises huge pages for the part of a fresh large/huge mapping that its
+/// payload fills (see [`huge_page_range`]).
+///
+/// This must run before the segment header is written: that write faults the
+/// first chunk in, on a base page if the advice is not in place yet.
+///
+/// # Safety
+///
+/// `raw_ptr` must be the base of a live `mapping_size`-byte mapping from `B`
+/// derived for a `size`-byte payload at `alignment`.
+#[inline]
+unsafe fn advise_payload_huge_pages<B: HasSegmentPool>(
+    raw_ptr: *mut u8,
+    mapping_size: usize,
+    alignment: usize,
+    size: usize,
+) {
+    let raw_addr = raw_ptr.addr();
+    // `None` only on address overflow, which initialization then reports.
+    let Some(user_addr) = payload_address(raw_addr, alignment) else {
+        return;
+    };
+    // The OS maps whole pages, so the last partial page belongs to the mapping.
+    let (Some(payload_end), Some(mapping_end)) = (
+        user_addr.checked_add(size),
+        raw_addr
+            .checked_add(mapping_size)
+            .and_then(|end| checked_align_up(end, OS_PAGE_BYTES)),
+    ) else {
+        return;
+    };
+    if let Some((start, end)) = huge_page_range(raw_addr, user_addr, payload_end, mapping_end) {
+        // SAFETY: `start` is the page-aligned mapping base or a
+        // `SEGMENT_SIZE`-aligned address above it, and `end` is a
+        // `SEGMENT_SIZE`-aligned address no greater than `mapping_end` or
+        // the page-aligned `mapping_end`, so the range lies inside the live mapping.
+        let _advised = unsafe { B::advise_huge_pages(raw_ptr.map_addr(|_| start), end - start) };
+    }
+}
+
+/// Whether the cached huge mapping behind `segment` can hold `size` bytes at
+/// `alignment`.
+///
+/// `derive_large_or_huge_layout` reserves `SEGMENT_ALIGN` of rounding room for
+/// a base address it cannot know yet. A cached mapping has its base, so what it
+/// did not need for rounding (1 MiB on average) is payload room. Every mapping
+/// at least as long as the derived layout satisfies this.
+///
+/// # Safety
+///
+/// `segment` must be a live, initialized huge segment the caller owns.
+#[inline]
+unsafe fn huge_segment_holds(segment: *mut Segment, size: usize, alignment: usize) -> bool {
+    // SAFETY: per this function's contract the header is live and unaliased.
+    let (raw_addr, mapping_size) = unsafe {
+        (
+            (*segment).raw_alloc_ptr.addr(),
+            (*segment).huge_mapping_bytes.get(),
+        )
+    };
+    payload_address(raw_addr, alignment)
+        .and_then(|user_addr| user_addr.checked_add(size))
+        .zip(raw_addr.checked_add(mapping_size))
+        .is_some_and(|(payload_end, mapping_end)| payload_end <= mapping_end)
+}
+
+/// The payload address of a large/huge mapping at `raw_addr`: past the
+/// `SEGMENT_ALIGN`-aligned header page, rounded up to `alignment`.
+#[inline(always)]
+fn payload_address(raw_addr: usize, alignment: usize) -> Option<usize> {
+    let aligned_addr = checked_align_up(raw_addr, SEGMENT_ALIGN)?;
+    checked_align_up(aligned_addr.checked_add(ALLOC_PAGE_BYTES)?, alignment)
+}
+
 /// Performs the metadata initialization common to **both** fresh allocations and
 /// cache-hit segments: computes the aligned user pointer, re-commits any
 /// needed tail slack on cache hits, writes the metadata slot, and returns the
@@ -49,8 +169,7 @@ unsafe fn init_segment_layout<B: HasSegmentPool>(
     let raw_addr = raw_ptr.addr();
     let aligned_addr = checked_align_up(raw_addr, SEGMENT_ALIGN)?;
     let aligned_ptr = raw_ptr.map_addr(|_| aligned_addr).cast::<Segment>();
-    let reserved_prefix_end = aligned_addr.checked_add(ALLOC_PAGE_BYTES)?;
-    let user_addr = checked_align_up(reserved_prefix_end, alignment)?;
+    let user_addr = payload_address(raw_addr, alignment)?;
     let user_ptr = raw_ptr.map_addr(|_| user_addr);
     let metadata_addr = user_addr - core::mem::size_of::<*mut Segment>();
     let payload_end = user_addr.checked_add(size)?;
@@ -196,7 +315,13 @@ pub unsafe fn allocate_large_or_huge<B: HasSegmentPool>(
     let numa_node = crate::numa::current_numa_node();
     // SAFETY: `B: HasSegmentPool` exposes a valid global huge pool; `pop`
     // returns either `None` or a segment it exclusively transfers to this caller.
-    let cached = unsafe { B::global_huge_pool().pop(total_alloc_size, numa_node) };
+    let cached = unsafe {
+        B::global_huge_pool().pop_fitting(total_alloc_size, numa_node, &|segment| {
+            // SAFETY: the pool hands over a live segment it owns exclusively.
+            (*segment).huge_mapping_bytes.get() >= total_alloc_size
+                || huge_segment_holds(segment, size, alignment)
+        })
+    };
     let is_cache_hit = cached.is_some();
 
     let (raw_ptr, block_size) = match cached {
@@ -215,10 +340,13 @@ pub unsafe fn allocate_large_or_huge<B: HasSegmentPool>(
             // SAFETY: `total_alloc_size <= MAX_ALLOC_SIZE` is non-zero (validated
             // by `derive_large_or_huge_layout`); `B::allocate` is the backend's
             // raw mapping primitive and the null result is handled below.
-            let ptr = unsafe { crate::mapping::map::<B>(total_alloc_size) };
+            let ptr = unsafe { crate::mapping::map_unadvised::<B>(total_alloc_size) };
             if ptr.is_null() {
                 return core::ptr::null_mut();
             }
+            // SAFETY: `ptr` is the fresh `total_alloc_size`-byte mapping
+            // `derive_large_or_huge_layout` sized for this payload.
+            unsafe { advise_payload_huge_pages::<B>(ptr, total_alloc_size, alignment, size) };
             (ptr, total_alloc_size)
         }
     };

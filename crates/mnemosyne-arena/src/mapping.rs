@@ -16,7 +16,27 @@ use mnemosyne_core::types::segment::registry::{self, LEAF_BYTES, RegistrationErr
 /// As `B::allocate`; the result must be released only through [`unmap`].
 pub(crate) unsafe fn map<B: MemoryBackend>(len: usize) -> *mut u8 {
     // SAFETY: forwarded — the caller upholds `B::allocate`'s contract.
-    let mapping = unsafe { B::allocate(len) };
+    unsafe { register_fresh::<B>(B::allocate(len), len) }
+}
+
+/// As [`map`], through `B::allocate_unadvised`: the caller names the range
+/// worth backing with huge pages itself.
+///
+/// # Safety
+///
+/// As [`map`].
+pub(crate) unsafe fn map_unadvised<B: MemoryBackend>(len: usize) -> *mut u8 {
+    // SAFETY: forwarded — the caller upholds `B::allocate`'s contract.
+    unsafe { register_fresh::<B>(B::allocate_unadvised(len), len) }
+}
+
+/// Registers a fresh mapping, releasing it again when registration fails.
+///
+/// # Safety
+///
+/// `mapping` must be null or a `len`-byte mapping just returned by `B`, unused
+/// and unregistered.
+unsafe fn register_fresh<B: MemoryBackend>(mapping: *mut u8, len: usize) -> *mut u8 {
     if mapping.is_null() {
         return mapping;
     }
@@ -24,7 +44,7 @@ pub(crate) unsafe fn map<B: MemoryBackend>(len: usize) -> *mut u8 {
     match unsafe { register(mapping, len) } {
         Ok(()) => mapping,
         Err(_) => {
-            // SAFETY: `mapping` came from `B::allocate(len)` and was never used.
+            // SAFETY: `mapping` is `B`'s `len`-byte mapping and was never used.
             // If `B` refuses rollback release, the unused unregistered mapping
             // leaks with no live block handed out and no further recovery path.
             let _released = unsafe { B::deallocate(mapping, len) };
