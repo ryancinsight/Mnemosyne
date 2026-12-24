@@ -206,83 +206,60 @@ fn linux_map_anon_matches_kernel_abi() {
     assert_eq!(core::mem::size_of::<libc::off_t>(), 8);
 }
 
-#[cfg(not(miri))]
+/// A failing backend call must leave the caller's `errno` alone.
+///
+/// Only a failure writes `errno`, so each call here is made to fail: advice on
+/// a page that is never mapped (`ENOMEM`), and `mprotect` at an unaligned address
+/// (`EINVAL`). `page_reset` and `decommit` take the unmapped page, not an
+/// unaligned one, because `EINVAL` from `MADV_FREE` would switch it off for the
+/// whole process. A failed `munmap` trips `deallocate`'s debug assertion, so that
+/// call is made to succeed.
+#[cfg(all(target_os = "linux", not(miri)))]
 #[test]
-fn backend_operations_preserve_caller_errno() {
+fn failing_backend_calls_preserve_caller_errno() {
     use mnemosyne_core::os::{errno, set_errno};
+
+    #[track_caller]
+    fn preserved(call: impl FnOnce() -> bool) -> bool {
+        const SENTINEL: c_int = libc::EPIPE;
+        set_errno(SENTINEL);
+        let succeeded = call();
+        assert_eq!(errno(), SENTINEL, "the caller's errno was replaced");
+        succeeded
+    }
 
     let _guard = HINT_COUNTER_LOCK
         .lock()
         .expect("hugepage hint counter lock was poisoned");
-    const SENTINEL: c_int = libc::EPIPE;
     let saved = errno();
+    // The second page of the address space lies below `vm.mmap_min_addr`.
+    let unmapped = core::ptr::without_provenance_mut::<u8>(PAGE_SIZE_FALLBACK);
 
-    // Segment-sized mapping exercises hint_hugepage (MADV_HUGEPAGE) on allocate
-    // and full-segment MADV_DONTNEED on page_reset.
-    let size = SEGMENT_SIZE;
-    set_errno(SENTINEL);
-    // SAFETY: SEGMENT_SIZE is a non-zero multiple of the system page size.
-    let ptr = unsafe { DefaultBackend::allocate(size) };
-    assert!(!ptr.is_null());
-    assert_eq!(
-        errno(),
-        SENTINEL,
-        "allocate + hint_hugepage must preserve caller errno"
-    );
+    // SAFETY: the kernel checks that the range is mapped before acting on it,
+    // and nothing is mapped there, so each call only reports failure.
+    unsafe {
+        for size in [PAGE_SIZE_FALLBACK, SEGMENT_SIZE] {
+            assert!(!preserved(|| DefaultBackend::page_reset(unmapped, size)));
+        }
+        assert!(!preserved(|| {
+            DefaultBackend::decommit(unmapped, PAGE_SIZE_FALLBACK)
+        }));
+        // The hint reports that it was issued, not whether the kernel took it.
+        preserved(|| DefaultBackend::advise_huge_pages(unmapped, SEGMENT_SIZE));
+    }
 
-    // Sub-segment page_reset (exercises try_linux_madv_free / MADV_DONTNEED).
-    set_errno(SENTINEL);
-    // SAFETY: ptr covers [0, size) and holds no live data.
-    assert!(unsafe { DefaultBackend::page_reset(ptr, PAGE_SIZE_FALLBACK) });
-    assert_eq!(
-        errno(),
-        SENTINEL,
-        "sub-segment page_reset must preserve caller errno"
-    );
-
-    // Full-segment page_reset (exercises MADV_DONTNEED).
-    set_errno(SENTINEL);
-    // SAFETY: ptr covers [0, size) and is SEGMENT_SIZE-aligned.
-    assert!(unsafe { DefaultBackend::page_reset(ptr, size) });
-    assert_eq!(
-        errno(),
-        SENTINEL,
-        "full-segment page_reset must preserve caller errno"
-    );
-
-    // decommit (exercises try_linux_madv_free / MADV_DONTNEED).
-    set_errno(SENTINEL);
-    // SAFETY: ptr covers [0, PAGE_SIZE_FALLBACK) and holds no live data.
-    assert!(unsafe { DefaultBackend::decommit(ptr, PAGE_SIZE_FALLBACK) });
-    assert_eq!(errno(), SENTINEL, "decommit must preserve caller errno");
-
-    // Failing mprotect (unaligned address produces EINVAL from the kernel),
-    // proving ErrnoGuard actively restores errno when a syscall sets it.
-    set_errno(SENTINEL);
-    // SAFETY: kernel validates alignment before modifying protections and
-    // returns EINVAL without invalidating the mapping.
-    assert!(!unsafe { DefaultBackend::make_guard(ptr.add(1), PAGE_SIZE_FALLBACK) });
-    assert_eq!(
-        errno(),
-        SENTINEL,
-        "failing make_guard (EINVAL) must preserve caller errno"
-    );
-
-    // Succeeding make_guard.
-    set_errno(SENTINEL);
-    // SAFETY: ptr is page-aligned inside the active mapping.
-    assert!(unsafe { DefaultBackend::make_guard(ptr, PAGE_SIZE_FALLBACK) });
-    assert_eq!(
-        errno(),
-        SENTINEL,
-        "succeeding make_guard must preserve caller errno"
-    );
-
-    // deallocate (munmap).
-    set_errno(SENTINEL);
-    // SAFETY: ptr is the exact base of the size-byte mapping.
-    assert!(unsafe { DefaultBackend::deallocate(ptr, size) });
-    assert_eq!(errno(), SENTINEL, "deallocate must preserve caller errno");
-
+    // SAFETY: a non-zero multiple of the page size. The unaligned call is
+    // refused before it touches the mapping, which is then released once.
+    unsafe {
+        let ptr = DefaultBackend::allocate(PAGE_SIZE_FALLBACK);
+        assert!(!ptr.is_null());
+        assert!(!preserved(|| {
+            DefaultBackend::make_guard(ptr.add(1), PAGE_SIZE_FALLBACK)
+        }));
+        assert!(preserved(|| DefaultBackend::deallocate(
+            ptr,
+            PAGE_SIZE_FALLBACK
+        )));
+    }
     set_errno(saved);
 }

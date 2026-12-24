@@ -51,6 +51,8 @@ fn is_permanent_madv_free_rejection(err: c_int) -> bool {
 /// `EINVAL`, so transient errors such as `EAGAIN`/`ENOMEM` fall back to
 /// `MADV_DONTNEED` for this call without permanently disabling `MADV_FREE`.
 ///
+/// Reads and replaces `errno`; both callers hold an `ErrnoGuard` across it.
+///
 /// # Safety
 ///
 /// Same contract as `page_reset`: `ptr` is page-aligned inside an active
@@ -62,7 +64,6 @@ unsafe fn try_linux_madv_free(ptr: *mut u8, size: usize) -> bool {
     if cached == 0 {
         return false;
     }
-    let _errno = mnemosyne_core::os::ErrnoGuard::save();
     // SAFETY: caller guarantees `ptr`/`size` describe a page-aligned range
     // inside an active mapping; `madvise` never invalidates it.
     let res = unsafe { madvise(ptr.cast::<c_void>(), size, MADV_FREE) };
