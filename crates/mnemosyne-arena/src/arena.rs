@@ -2,6 +2,7 @@
 
 use crate::segment::alloc::decommit_mapping_slack;
 use crate::segment::{HasSegmentPool, deallocate_segment};
+use mnemosyne_core::OS_PAGE_BYTES;
 use mnemosyne_core::align::checked_align_up;
 use mnemosyne_core::constants::{ALLOC_PAGE_BYTES, MAX_ALLOC_SIZE, SEGMENT_ALIGN, SEGMENT_SIZE};
 use mnemosyne_core::quantity::{HugeMappingBytes, RequestedBytes};
@@ -48,8 +49,11 @@ const HUGE_PAGE_MIN_FILL: usize = SEGMENT_SIZE / 2;
 /// sparsely filled: the prefix before `user_addr` is at most half a chunk, or a
 /// whole one that holds no payload (alignment `SEGMENT_SIZE`). When the payload
 /// starts in the mapping's first aligned chunk the range is extended down to
-/// `raw_addr`; that head slack is never touched, and including it leaves the
-/// kernel one VMA boundary to track instead of two.
+/// `raw_addr`, and when the last chunk is advised it is extended up to
+/// `mapping_end`. That slack is never touched, and a mapping advised whole joins
+/// its neighbours in one kernel mapping. A payload whose last chunk is sparse,
+/// such as 2 MiB plus its header page, still splits: many tens of thousands of
+/// those can reach Linux's default limit of 65,530 mappings per process.
 fn huge_page_range(
     raw_addr: usize,
     user_addr: usize,
@@ -62,7 +66,7 @@ fn huge_page_range(
     let last_fits = mapping_end - last_chunk >= SEGMENT_SIZE;
     let last_fill = payload_end - core::cmp::max(last_chunk, user_addr);
     let end = if last_fits && last_fill >= HUGE_PAGE_MIN_FILL {
-        last_chunk + SEGMENT_SIZE
+        mapping_end
     } else {
         last_chunk
     };
@@ -95,17 +99,20 @@ unsafe fn advise_payload_huge_pages<B: HasSegmentPool>(
     let Some(user_addr) = payload_address(raw_addr, alignment) else {
         return;
     };
+    // The OS maps whole pages, so the last partial page belongs to the mapping.
     let (Some(payload_end), Some(mapping_end)) = (
         user_addr.checked_add(size),
-        raw_addr.checked_add(mapping_size),
+        raw_addr
+            .checked_add(mapping_size)
+            .and_then(|end| checked_align_up(end, OS_PAGE_BYTES)),
     ) else {
         return;
     };
     if let Some((start, end)) = huge_page_range(raw_addr, user_addr, payload_end, mapping_end) {
         // SAFETY: `start` is the page-aligned mapping base or a
         // `SEGMENT_SIZE`-aligned address above it, and `end` is a
-        // `SEGMENT_SIZE`-aligned address no greater than `mapping_end`, so the
-        // range lies inside the live mapping.
+        // `SEGMENT_SIZE`-aligned address no greater than `mapping_end` or
+        // the page-aligned `mapping_end`, so the range lies inside the live mapping.
         let _advised = unsafe { B::advise_huge_pages(raw_ptr.map_addr(|_| start), end - start) };
     }
 }

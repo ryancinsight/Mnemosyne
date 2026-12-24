@@ -451,15 +451,27 @@ fn huge_page_range_covers_only_chunks_the_payload_fills() {
     // Payloads under half a chunk get no huge page.
     assert_eq!(advised_range(BASE, 20 * KIB, 64), None);
     assert_eq!(advised_range(BASE, 768 * KIB, 64), None);
-    // Half a chunk or more takes its one chunk.
-    let one_chunk = Some((BASE, BASE + SEGMENT_SIZE));
-    assert_eq!(advised_range(BASE, SEGMENT_SIZE / 2, 64), one_chunk);
-    // The 64 KiB a 2 MiB payload spills past the first chunk stays on base pages.
-    assert_eq!(advised_range(BASE, SEGMENT_SIZE, 64), one_chunk);
-    // A last chunk that is half filled joins the full ones.
+    // Half a chunk or more takes the whole mapping, so it joins its neighbours.
+    let end = |raw: usize, size, align| {
+        raw + derive_large_or_huge_layout(size, align)
+            .expect("test request must be valid")
+            .0
+    };
+    let half = SEGMENT_SIZE / 2;
     assert_eq!(
-        advised_range(BASE, SEGMENT_SIZE + SEGMENT_SIZE / 2, 64),
-        Some((BASE, BASE + 2 * SEGMENT_SIZE))
+        advised_range(BASE, half, 64),
+        Some((BASE, end(BASE, half, 64)))
+    );
+    // The 64 KiB a 2 MiB payload spills past the first chunk stays on base pages.
+    assert_eq!(
+        advised_range(BASE, SEGMENT_SIZE, 64),
+        Some((BASE, BASE + SEGMENT_SIZE))
+    );
+    // A last chunk that is half filled joins the full ones.
+    let size = SEGMENT_SIZE + half;
+    assert_eq!(
+        advised_range(BASE, size, 64),
+        Some((BASE, end(BASE, size, 64)))
     );
     // Head slack below the first aligned chunk belongs to the range.
     let raw = BASE + 16 * KIB;
@@ -489,10 +501,11 @@ fn huge_page_range_stays_inside_the_mapping_and_bounds_sparse_chunks() {
                     derive_large_or_huge_layout(size, align).expect("valid request");
                 let user_addr = payload_address(raw_addr, align).expect("no overflow");
                 assert!(raw_addr <= start && end <= raw_addr + mapping_size);
-                assert!(end.is_multiple_of(SEGMENT_SIZE) && end - start >= SEGMENT_SIZE);
+                assert!(end - start >= SEGMENT_SIZE);
+                assert!(end.is_multiple_of(SEGMENT_SIZE) || end == raw_addr + mapping_size);
                 // Every advised chunk the allocator touches is half payload.
                 let mut chunk = user_addr & !(SEGMENT_SIZE - 1);
-                while chunk < end {
+                while chunk < end.min(user_addr + size) {
                     let filled =
                         (user_addr + size).min(chunk + SEGMENT_SIZE) - user_addr.max(chunk);
                     assert!(

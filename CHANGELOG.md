@@ -8,7 +8,10 @@
   such allocation faulted in, zeroed and kept a full 2 MiB page per touched
   chunk. 32 live, written buffers now hold 1.5 MiB instead of 62.3 MiB resident
   at 20 KiB each, 16.4 instead of 64.2 MiB at 512 KiB, and 66.2 instead of
-  128.2 MiB at 2 MiB.
+  128.2 MiB at 2 MiB. A payload that ends in a sparse chunk, such as 2 MiB,
+  splits its mapping in two, which counts against Linux's `vm.max_map_count`
+  (65,530 by default). A cached mapping keeps the advice of the payload it was
+  made for.
 - [patch] arena: a cached large/huge mapping is reused for any payload that fits
   its actual base address. The size test compared mapping lengths, which include
   2 MiB of worst-case alignment room, so a mapping whose base needed none of it
