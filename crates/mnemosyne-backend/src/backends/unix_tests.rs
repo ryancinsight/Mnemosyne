@@ -205,3 +205,61 @@ fn linux_map_anon_matches_kernel_abi() {
     #[cfg(any(target_pointer_width = "64", target_env = "musl"))]
     assert_eq!(core::mem::size_of::<libc::off_t>(), 8);
 }
+
+/// A failing backend call must leave the caller's `errno` alone.
+///
+/// Only a failure writes `errno`, so each call here is made to fail: advice on
+/// a page that is never mapped (`ENOMEM`), and `mprotect` at an unaligned address
+/// (`EINVAL`). `page_reset` and `decommit` take the unmapped page, not an
+/// unaligned one, because `EINVAL` from `MADV_FREE` would switch it off for the
+/// whole process. A failed `munmap` trips `deallocate`'s debug assertion, so that
+/// call is made to succeed.
+#[cfg(all(target_os = "linux", not(miri)))]
+#[test]
+fn failing_backend_calls_preserve_caller_errno() {
+    use mnemosyne_core::os::{errno, set_errno};
+
+    #[track_caller]
+    fn preserved(call: impl FnOnce() -> bool) -> bool {
+        const SENTINEL: c_int = libc::EPIPE;
+        set_errno(SENTINEL);
+        let succeeded = call();
+        assert_eq!(errno(), SENTINEL, "the caller's errno was replaced");
+        succeeded
+    }
+
+    let _guard = HINT_COUNTER_LOCK
+        .lock()
+        .expect("hugepage hint counter lock was poisoned");
+    let saved = errno();
+    // The second page of the address space lies below `vm.mmap_min_addr`.
+    let unmapped = core::ptr::without_provenance_mut::<u8>(PAGE_SIZE_FALLBACK);
+
+    // SAFETY: the kernel checks that the range is mapped before acting on it,
+    // and nothing is mapped there, so each call only reports failure.
+    unsafe {
+        for size in [PAGE_SIZE_FALLBACK, SEGMENT_SIZE] {
+            assert!(!preserved(|| DefaultBackend::page_reset(unmapped, size)));
+        }
+        assert!(!preserved(|| {
+            DefaultBackend::decommit(unmapped, PAGE_SIZE_FALLBACK)
+        }));
+        // The hint reports that it was issued, not whether the kernel took it.
+        preserved(|| DefaultBackend::advise_huge_pages(unmapped, SEGMENT_SIZE));
+    }
+
+    // SAFETY: a non-zero multiple of the page size. The unaligned call is
+    // refused before it touches the mapping, which is then released once.
+    unsafe {
+        let ptr = DefaultBackend::allocate(PAGE_SIZE_FALLBACK);
+        assert!(!ptr.is_null());
+        assert!(!preserved(|| {
+            DefaultBackend::make_guard(ptr.add(1), PAGE_SIZE_FALLBACK)
+        }));
+        assert!(preserved(|| DefaultBackend::deallocate(
+            ptr,
+            PAGE_SIZE_FALLBACK
+        )));
+    }
+    set_errno(saved);
+}

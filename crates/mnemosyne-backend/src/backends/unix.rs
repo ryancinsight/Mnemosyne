@@ -51,6 +51,8 @@ fn is_permanent_madv_free_rejection(err: c_int) -> bool {
 /// `EINVAL`, so transient errors such as `EAGAIN`/`ENOMEM` fall back to
 /// `MADV_DONTNEED` for this call without permanently disabling `MADV_FREE`.
 ///
+/// Reads and replaces `errno`; both callers hold an `ErrnoGuard` across it.
+///
 /// # Safety
 ///
 /// Same contract as `page_reset`: `ptr` is page-aligned inside an active
@@ -104,6 +106,7 @@ unsafe fn hint_hugepage(ptr: *mut u8, length: usize) -> bool {
             && mnemosyne_core::options::ENABLE_HUGEPAGE_HINT
                 .load(core::sync::atomic::Ordering::Relaxed)
         {
+            let _errno = mnemosyne_core::os::ErrnoGuard::save();
             // SAFETY: caller guarantees the mapping covers `length` bytes; madvise
             // is advisory and never invalidates the mapping on failure.
             let _ = unsafe { madvise(ptr as *mut c_void, length, MADV_HUGEPAGE) };
@@ -217,6 +220,7 @@ impl mnemosyne_core::MemoryBackend for DefaultBackend {
         if ptr.is_null() {
             return false;
         }
+        let _errno = mnemosyne_core::os::ErrnoGuard::save();
         // SAFETY: Raw system call to munmap. The ptr must point to a valid mapped region
         // of the specified size.
         let res = unsafe { munmap(ptr as *mut c_void, size) };
@@ -254,6 +258,7 @@ impl mnemosyne_core::MemoryBackend for DefaultBackend {
         // Miri's situation for this syscall.
         #[cfg(all(target_os = "linux", not(miri)))]
         {
+            let _errno = mnemosyne_core::os::ErrnoGuard::save();
             // THP guard: prefer MADV_FREE for sub-THP-unit ranges so the kernel
             // does not need to split a 2MB huge page.  Full-segment resets
             // (size >= SEGMENT_SIZE, SEGMENT_ALIGN-aligned base) are always
@@ -273,6 +278,7 @@ impl mnemosyne_core::MemoryBackend for DefaultBackend {
         }
         #[cfg(all(any(target_os = "macos", target_os = "freebsd"), not(miri)))]
         {
+            let _errno = mnemosyne_core::os::ErrnoGuard::save();
             // SAFETY: same contract as the Linux branch; macOS/FreeBSD
             // MADV_FREE has identical "do not invalidate the mapping"
             // semantics.
@@ -297,6 +303,7 @@ impl mnemosyne_core::MemoryBackend for DefaultBackend {
         if ptr.is_null() || size == 0 {
             return false;
         }
+        let _errno = mnemosyne_core::os::ErrnoGuard::save();
         // SAFETY: caller guarantees `ptr` is page-aligned inside an active
         // mapping and `size` is a non-zero multiple of the system page
         // size. `mprotect` does not invalidate the mapping; it only
@@ -327,6 +334,7 @@ impl mnemosyne_core::MemoryBackend for DefaultBackend {
         // so it takes the same "unsupported target" `false` fallback.
         #[cfg(all(target_os = "linux", not(miri)))]
         {
+            let _errno = mnemosyne_core::os::ErrnoGuard::save();
             // Prefer MADV_FREE (kernel >= 4.5) to avoid IPI broadcast storms;
             // fall back to MADV_DONTNEED when unavailable or rejected.
             // SAFETY: see `page_reset`; madvise never invalidates the mapping.
@@ -338,6 +346,7 @@ impl mnemosyne_core::MemoryBackend for DefaultBackend {
         }
         #[cfg(all(any(target_os = "macos", target_os = "freebsd"), not(miri)))]
         {
+            let _errno = mnemosyne_core::os::ErrnoGuard::save();
             // SAFETY: see `page_reset`.
             let res = unsafe { madvise(ptr as *mut c_void, size, MADV_FREE) };
             res == 0

@@ -23,6 +23,10 @@
   existing backends compile and behave as before. The Unix `DefaultBackend` and
   `MemoryBackendWrapper` implement both. The arena calls them, so its release
   needs the core and backend releases that carry them as dependency floors.
+- [patch] backend: the Unix `munmap`, `madvise` and `mprotect` calls behind
+  `deallocate`, `page_reset`, `decommit`, `make_guard` and the huge-page hint
+  keep the caller's `errno`. A failed call inside a Rust deallocation could
+  replace the value a program was about to read.
 
 ## Mnemosyne 0.14.0 cohort - 2026-12-23
 
