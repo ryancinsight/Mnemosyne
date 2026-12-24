@@ -66,7 +66,8 @@ contention overshoot is permitted to keep the cache lock-free on the hot path.
 `GlobalHugePool` caches direct allocations that cannot use a small size class:
 requests above `MAX_SMALL_ALLOC_SIZE` (16 KiB), or requests whose alignment
 cannot be satisfied by a size-class stride. Its buckets are logarithmic and
-NUMA-partitioned. Cached blocks are limited to a 16 MiB mapping-size class and
+NUMA-partitioned. A cached block serves any payload that fits its actual base
+address, which can be larger than the one it was mapped for. Cached blocks are limited to a 16 MiB mapping-size class and
 to a per-bucket byte budget; requests that would be over-provisioned beyond the
 fit cap miss the cache and use a fresh mapping. This keeps reuse from pinning a
 large resident range for a small request.

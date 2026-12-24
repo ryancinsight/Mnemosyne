@@ -531,3 +531,60 @@ fn sparse_huge_mappings_receive_no_huge_page_advice() {
     }
     unsafe { crate::segment::purge_segment_pool::<MemoryBackendWrapper>() };
 }
+
+/// A cached mapping serves any payload that fits its real base address, not
+/// only one no larger than the payload it was mapped for.
+#[test]
+fn cached_mapping_is_reused_up_to_its_actual_capacity() {
+    use mnemosyne_backend::{MemoryBackendWrapper, backend_memory_stats};
+    let _guard = TEST_LOCK.lock().expect("arena test lock was poisoned");
+    let purge = || unsafe { crate::segment::purge_segment_pool::<MemoryBackendWrapper>() };
+    let size = 20 * 1024;
+
+    // `true` decommits the slack first, so reuse has to commit it again.
+    for decommit_slack in [false, true] {
+        purge();
+        let first =
+            unsafe { allocate_large_or_huge::<MemoryBackendWrapper>(size, 64, decommit_slack) };
+        assert!(!first.is_null());
+        let segment = unsafe { *(first.cast::<*mut Segment>().sub(1)) };
+        let (raw_addr, mapping_size) = unsafe {
+            (
+                (*segment).raw_alloc_ptr.addr(),
+                (*segment).huge_mapping_bytes.get(),
+            )
+        };
+        let capacity = raw_addr + mapping_size - first.addr();
+        assert!(capacity >= size);
+        assert!(unsafe { huge_segment_holds(segment, capacity, 64) });
+        assert!(!unsafe { huge_segment_holds(segment, capacity + 1, 64) });
+        assert!(unsafe { deallocate_large_or_huge::<MemoryBackendWrapper>(first, segment) });
+        let mapped = backend_memory_stats().map_calls;
+
+        let full =
+            unsafe { allocate_large_or_huge::<MemoryBackendWrapper>(capacity, 64, decommit_slack) };
+        assert_eq!(full, first, "the cached mapping holds {capacity} bytes");
+        assert_eq!(backend_memory_stats().map_calls, mapped);
+        // SAFETY: `full` is a live allocation of `capacity` bytes.
+        unsafe {
+            full.write_bytes(0xA5, capacity);
+            assert_eq!(full.add(capacity - 1).read(), 0xA5);
+        }
+        assert!(unsafe { deallocate_large_or_huge::<MemoryBackendWrapper>(full, segment) });
+
+        // One byte more no longer fits, and the rejected block stays cached.
+        let larger = unsafe {
+            allocate_large_or_huge::<MemoryBackendWrapper>(capacity + 1, 64, decommit_slack)
+        };
+        assert!(!larger.is_null() && larger != first);
+        assert_eq!(backend_memory_stats().map_calls, mapped + 1);
+        assert_eq!(
+            MemoryBackendWrapper::global_huge_pool().retained_blocks(),
+            1
+        );
+        assert!(unsafe {
+            deallocate_large_or_huge::<MemoryBackendWrapper>(larger, core::ptr::null_mut())
+        });
+    }
+    purge();
+}
