@@ -103,13 +103,25 @@ the cohort numbers in the table above and take a patch only when they change.
 | 0.13.1 | #393 `AlignedVec::reserve` ZST overflow and #394 profiler reset race (left to the in-flight series that filed them; taken here only if no PR appears). | Regression tests; Miri on the touched paths. |
 | 0.13.2 | No panic on allocation paths: route the listed `expect`s through `abort_on_corruption`, return errors where a caller can recover without changing a public signature (signature changes go to 0.20.0), deny `clippy::expect_used` in library code. | Clippy deny passes; fault-injection test for each former panic site. |
 | 0.13.3 | Backend Unix syscalls from `libc` (`MAP_ANON`, `MAP_PRIVATE`, `off_t`, `mmap`) instead of hand-written cfg tables, fixing Hurd, QNX, VxWorks and riscv32 glibc; ABI tests assert against `libc`. | Cross-target `cargo check` matrix; constant tests compare with `libc`. |
-| 0.13.4 | One errno helper and one cached `os_page_size` in core (errno in backend, arena and c-shim; page size in arena and c-shim; arena keeps `os_page_size` as a re-export); the shim's page size is cached. Dropping the shim `free` path's `ErrnoGuard` moves to 0.13.7: it needs every call `free` can reach (backend `madvise`/`munmap`, TLS, decay start-up) shown to preserve `errno` first. | errno and page-size tests; `valloc` no longer calls `sysconf` per request. |
+| 0.13.4 | One errno helper and one cached `os_page_size` in core (errno in backend, arena and c-shim; page size in arena and c-shim; arena keeps `os_page_size` as a re-export); the shim's page size is cached. Dropping the shim `free` path's `ErrnoGuard` moves to 0.14.1: it needs every call `free` can reach (backend `madvise`/`munmap`, TLS, decay start-up) shown to preserve `errno` first. | errno and page-size tests; `valloc` no longer calls `sysconf` per request. |
 | 0.13.5 | One cold `abort_on_corruption` sink for the eleven inline `abort()` blocks; `Mnemosyne` forwards to `MnemosyneAllocator<StandardPolicy>` instead of repeating the `GlobalAlloc` body. | Code-size and allocation benchmarks no worse; tests pass. |
 | 0.13.6 | Deprecate everything 0.16.0 and 0.19.0 remove (arena `checked_align_up`, local compatibility re-exports, slice-duplicate `AlignedVec`/`AlignedBuf` methods, facade `Cuda*` and `LEMIRE_DIV_SHIFT` re-exports, test hooks outside a `test-hooks` feature), with replacements named. Re-exports are deprecated through deprecated wrapper items (const, fn, type alias), since `#[deprecated]` on `pub use` warns no one. As shipped: the `tls_slot` trait re-exports get a doc notice only (no stable trait alias, and a wrapper trait would break existing `impl`s); no `AlignedBuf` method repeats a slice method exactly, so none is deprecated; `test-hooks` features land in prof and local now, so 0.16.0 only drops the ungated paths; the local `internal` module stays (heap and the facade build on it; 0.17.0 curates it), and prof's `on_alloc`/`on_free`/`has_free_work` are allocator call-ins, not test hooks. | `cargo doc` shows every replacement; consumers warned one release ahead. |
-| 0.13.7 | Apollo worker scratch retention (MN-SCRATCH-RELEASE-2026-09-03), the Miri stress bound (MN-MIRI-STRESS-BOUND), and the shim `free` errno audit: preserve `errno` in the backend's `madvise`/`munmap` and drop the shim guard only if every reachable call is shown not to change it. | Second pass allocation-free; paired retention probe; `free` benchmark before/after and an errno test per reachable syscall. |
-| 0.13.8 | Close the rescue items (MN-RESCUE-QUEUE, -REFS, -PRS) and retire the stale backlog sprint table. | Each rescue hunk ported or rejected with a reason. |
 
-### 0.14 to 0.21 — one breaking change per minor
+### 0.14.x — patches on the 0.14 line
+
+0.14.0 (#408, #414, #415) moved the public byte quantities to Aequitas 0.14
+ahead of the planned sealing minor, so the patches planned as 0.13.7 and 0.13.8
+ship on the 0.14 line and sealing takes the last breaking minor.
+
+| Version | Change | Exit |
+| --- | --- | --- |
+| 0.14.0 | Align the public byte quantities with Aequitas 0.14 (#408). | A fresh registry consumer resolves one Aequitas version and passes exact byte conversions. |
+| 0.14.1 | Ship what is on `main`: backend `munmap`/`madvise`/`mprotect` keep the caller's `errno` (#416); arena huge-page advice only for filled chunks and cached mappings reused by what they can hold, with core's provided `MemoryBackend::allocate_unadvised`/`advise_huge_pages` (#417). Close the shim `free` errno audit: the guard stays, because `free` runs any profiler free hook the program registers and can wait on the profiler's sample lock (a contended futex wait sets `errno`), and neither promises to keep it; POSIX.1-2024 requires `free` to keep it. The guard is one `errno` load and compare per owned `free`. | Cohort published; semver gate green; a shim test shows `free`, `free_sized` and `free_aligned_sized` keep `errno`. |
+| 0.14.2 | Apollo worker scratch retention (MN-SCRATCH-RELEASE-2026-09-03) and the Miri stress bound (MN-MIRI-STRESS-BOUND). | Second pass allocation-free; paired retention probe. |
+| 0.14.3 | Close the rescue items (MN-RESCUE-QUEUE, -REFS, -PRS) and retire the stale backlog sprint table. | Each rescue hunk ported or rejected with a reason. |
+| 0.14.4 | Benchmarks on `criterion` 0.8 and `tikv-jemallocator` 0.8; quiet-host comparison and retained-memory report (AR-4, MNEM-TAGGED-POOL-PACK-1). | Repeatable rows with no regression against 0.12.0. |
+
+### 0.15 to 0.22 — one breaking change per minor
 
 Each breaking change ships as its own minor, published on its own, so
 consumers move one small step at a time; the patches after each minor carry
@@ -120,9 +132,6 @@ packages together).
 
 | Version | Change | Exit |
 | --- | --- | --- |
-| 0.14.0 | Align the public byte quantities with Aequitas 0.14 (#408). | A fresh registry consumer resolves one Aequitas version and passes exact byte conversions. |
-| Future minor, version pending | Real sealing for `AllocPolicy`, `HasSegmentPool`, local selector/TLS traits; `MemoryBackend` becomes an `unsafe trait`. | No downstream impl compiles except through `unsafe impl MemoryBackend`. |
-| 0.14.1 | Benchmarks on `criterion` 0.8 and `tikv-jemallocator` 0.8; quiet-host comparison and retained-memory report (AR-4, MNEM-TAGGED-POOL-PACK-1). | Repeatable rows with no regression against 0.12.0. |
 | 0.15.0 | `#[non_exhaustive]` on stats, options and growth-prone enums, with constructors or builders where callers build them. | Consumers build through constructors. |
 | 0.15.1 | Stability policy for `memory_stats_json`. | Documented format and a golden test. |
 | 0.16.0 | Test hooks behind a `test-hooks` feature (no C export of the profiler reset); `cuda` modules behind the feature; private option statics. | Default build exports no test hook. |
@@ -135,7 +144,8 @@ packages together).
 | 0.20.0 | API shape: `BrandedVec::reserve` returns a real error type; `dump_profile` takes `impl AsRef<Path>`; the same public API on stable and nightly (`nightly_tls`); `kernel_budget` settled with Moirai. | Public API shape reviewed. |
 | 0.20.1 | Migration guide 0.12 → 1.0, README/book refresh, `# Errors`/`# Panics` docs enforced. | `missing_errors_doc`/`missing_panics_doc` pass. |
 | 0.21.0 | `mnemosyne-hardened`: keep it as a thin policy crate with its own contract, or fold it into the facade and stop publishing it, decided with semver-checks evidence. | Public API inventory complete. |
-| 0.21.1 | Fresh-consumer receipts on the final 0.x line. | Consumer builds recorded per repo. |
+| 0.22.0 | Real sealing for `AllocPolicy`, `HasSegmentPool`, local selector/TLS traits; `MemoryBackend` becomes an `unsafe trait`. | No downstream impl compiles except through `unsafe impl MemoryBackend`. |
+| 0.22.1 | Fresh-consumer receipts on the final 0.x line. | Consumer builds recorded per repo. |
 
 ### 1.0 prereleases and stable (each on explicit approval)
 
