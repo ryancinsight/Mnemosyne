@@ -1,6 +1,11 @@
 # Changelog
 
-## Unreleased
+## Mnemosyne 0.14.1 cohort - 2026-12-25
+
+Publishes `mnemosyne-memory-core` `0.6.1`, `mnemosyne-backend` `0.8.1`,
+`mnemosyne-arena` `0.11.1` and `mnemosyne-memory` `0.14.1`, which raise their
+floors to each other. The other cohort crates are unchanged at their 0.14.0
+versions.
 
 - [patch] arena: a large/huge allocation (above 16 KiB) advises huge pages only
   for the 2 MiB chunks its payload fills at least halfway. The whole mapping was
