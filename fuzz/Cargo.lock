@@ -160,7 +160,7 @@ dependencies = [
 
 [[package]]
 name = "mnemosyne-arena"
-version = "0.11.0"
+version = "0.11.1"
 dependencies = [
  "libc",
  "mnemosyne-backend",
@@ -170,7 +170,7 @@ dependencies = [
 
 [[package]]
 name = "mnemosyne-backend"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "libc",
  "mnemosyne-memory-core",
@@ -226,7 +226,7 @@ dependencies = [
 
 [[package]]
 name = "mnemosyne-memory-core"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "aequitas",
  "libc",
