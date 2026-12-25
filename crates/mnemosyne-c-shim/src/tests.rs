@@ -498,3 +498,63 @@ fn is_owned_ptr_rejects_trailing_slack_of_non_segment_multiple_mapping() {
     // SAFETY: `mapping`/`len` were registered above with no concurrent frees.
     unsafe { unregister_mapping(mapping, len) };
 }
+
+/// POSIX.1-2024 requires `free` to leave `errno` unchanged. Covers small,
+/// large and huge blocks, whose release paths reach different backend calls,
+/// through every C free entry point.
+#[test]
+fn free_entry_points_keep_errno() {
+    const SENTINEL: i32 = 0x4d4e;
+    let _guard = SHIM_LOCK.lock().expect("shim test lock poisoned");
+    type Release = fn(*mut c_void, usize);
+    let frees: [(&str, Release); 3] = [
+        // SAFETY (all three): the loop passes a live shim allocation of `size` bytes.
+        ("free", |ptr, _| unsafe { free(ptr) }),
+        ("free_sized", |ptr, size| unsafe { free_sized(ptr, size) }),
+        ("free_aligned_sized", |ptr, size| unsafe {
+            free_aligned_sized(ptr, 16, size)
+        }),
+    ];
+    for size in [24, 64 * 1024, 4 * 1024 * 1024] {
+        for (name, release) in frees {
+            // SAFETY: plain allocation through the shim.
+            let ptr = unsafe { malloc(size) };
+            assert!(!ptr.is_null(), "{name}: malloc({size}) failed");
+            // SAFETY: `ptr` holds `size` writable bytes.
+            unsafe { ptr.cast::<u8>().write_bytes(0xa5, size) };
+            errno::set_errno(SENTINEL);
+            release(ptr, size);
+            assert_eq!(
+                errno::get_errno(),
+                SENTINEL,
+                "{name} of {size} bytes changed errno"
+            );
+        }
+    }
+}
+
+unsafe extern "C" fn errno_clobbering_free_hook(_ptr: *mut c_void, _size: usize) {
+    errno::set_errno(0x7e57);
+}
+
+/// A registered free hook is program code that may change `errno` (a hook
+/// that logs through `write` does); `free` still returns with the caller's
+/// value. This is why the `free` path keeps its guard after the backend
+/// learned to keep `errno` itself.
+#[test]
+fn free_keeps_errno_across_a_free_hook_that_changes_it() {
+    const SENTINEL: i32 = 0x4d4e;
+    let _guard = SHIM_LOCK.lock().expect("shim test lock poisoned");
+    // SAFETY: plain allocation through the shim; hook registration is
+    // serialized by `SHIM_LOCK` and undone before the lock drops.
+    unsafe {
+        let ptr = malloc(core::hint::black_box(48));
+        assert!(!ptr.is_null());
+        mnemosyne_register_free_hook(Some(errno_clobbering_free_hook));
+        errno::set_errno(SENTINEL);
+        free(core::hint::black_box(ptr));
+        let after = errno::get_errno();
+        mnemosyne_register_free_hook(None);
+        assert_eq!(after, SENTINEL, "free returned the hook's errno");
+    }
+}
