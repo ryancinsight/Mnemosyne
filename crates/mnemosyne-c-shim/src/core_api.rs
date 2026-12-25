@@ -62,9 +62,9 @@ pub unsafe extern "C" fn free(ptr: *mut c_void) {
         return;
     }
     // POSIX.1-2024: `free` leaves `errno` unchanged. The backend keeps it
-    // (#416), but `free` can also reach option start-up (`getenv`, the decay
-    // worker's `pthread_create`), first-use TLS destructor registration and a
-    // registered profiler free hook, none of which promises to keep it.
+    // (#416), but `free` also runs a registered profiler free hook, which is
+    // program code, and can wait on the profiler's sample lock, whose futex
+    // wait sets `errno` when contended; neither promises to keep it.
     let _errno = crate::errno::ErrnoGuard::save();
     // SAFETY: `is_owned_ptr` confirmed `ptr` falls inside a live registered
     // Mnemosyne mapping; the caller guarantees it has not yet been freed.

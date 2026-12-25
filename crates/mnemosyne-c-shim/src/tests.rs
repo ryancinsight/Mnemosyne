@@ -501,25 +501,39 @@ fn is_owned_ptr_rejects_trailing_slack_of_non_segment_multiple_mapping() {
 
 /// POSIX.1-2024 requires `free` to leave `errno` unchanged. Covers small,
 /// large and huge blocks, whose release paths reach different backend calls,
-/// through every C free entry point.
+/// through every C free entry point, each given a pointer from the allocator
+/// its contract names.
 #[test]
 fn free_entry_points_keep_errno() {
     const SENTINEL: i32 = 0x4d4e;
-    let _guard = SHIM_LOCK.lock().expect("shim test lock poisoned");
+    const ALIGN: usize = 16;
+    type Allocate = fn(usize) -> *mut c_void;
     type Release = fn(*mut c_void, usize);
-    let frees: [(&str, Release); 3] = [
-        // SAFETY (all three): the loop passes a live shim allocation of `size` bytes.
-        ("free", |ptr, _| unsafe { free(ptr) }),
-        ("free_sized", |ptr, size| unsafe { free_sized(ptr, size) }),
-        ("free_aligned_sized", |ptr, size| unsafe {
-            free_aligned_sized(ptr, 16, size)
-        }),
+    let _guard = SHIM_LOCK.lock().expect("shim test lock poisoned");
+    // SAFETY (all): `malloc`/`aligned_alloc` take any size, and the loop passes
+    // each release a live block of `size` bytes from the paired allocator.
+    let pairs: [(&str, Allocate, Release); 3] = [
+        (
+            "free",
+            |size| unsafe { malloc(size) },
+            |ptr, _| unsafe { free(ptr) },
+        ),
+        (
+            "free_sized",
+            |size| unsafe { malloc(size) },
+            |ptr, size| unsafe { free_sized(ptr, size) },
+        ),
+        (
+            "free_aligned_sized",
+            |size| unsafe { aligned_alloc(ALIGN, size) },
+            |ptr, size| unsafe { free_aligned_sized(ptr, ALIGN, size) },
+        ),
     ];
-    for size in [24, 64 * 1024, 4 * 1024 * 1024] {
-        for (name, release) in frees {
-            // SAFETY: plain allocation through the shim.
-            let ptr = unsafe { malloc(size) };
-            assert!(!ptr.is_null(), "{name}: malloc({size}) failed");
+    // Multiples of `ALIGN`, so every size is valid for `aligned_alloc` too.
+    for size in [32, 64 * 1024, 4 * 1024 * 1024] {
+        for (name, allocate, release) in pairs {
+            let ptr = allocate(size);
+            assert!(!ptr.is_null(), "{name}: allocation of {size} bytes failed");
             // SAFETY: `ptr` holds `size` writable bytes.
             unsafe { ptr.cast::<u8>().write_bytes(0xa5, size) };
             errno::set_errno(SENTINEL);
