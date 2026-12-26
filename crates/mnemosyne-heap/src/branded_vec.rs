@@ -215,7 +215,7 @@ impl<'brand, 'heap, T, P: AllocPolicy, B: HasSegmentPool + LocalAllocatorSelecto
         for<'token> &'token mut Permit: WritePermit<'brand>,
     {
         if core::mem::size_of::<T>() == 0 {
-            return Ok(());
+            return self.len.checked_add(additional).map(|_| ()).ok_or(());
         }
         let needed = match self.len.checked_add(additional) {
             Some(n) => n,

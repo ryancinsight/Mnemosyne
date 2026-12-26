@@ -313,3 +313,317 @@ fn test_branded_vec_frees_buffer_when_element_destructor_panics() {
         );
     });
 }
+
+#[test]
+fn test_branded_vec_resize_moves_final_element_and_handles_zst_and_clone_panic() {
+    use core::sync::atomic::{AtomicUsize, Ordering};
+
+    struct CountClone<'a> {
+        id: usize,
+        clones: &'a AtomicUsize,
+        drops: &'a AtomicUsize,
+        panic_on_clone: Option<usize>,
+    }
+
+    impl Clone for CountClone<'_> {
+        fn clone(&self) -> Self {
+            let count = self.clones.fetch_add(1, Ordering::Relaxed) + 1;
+            assert!(self.panic_on_clone != Some(count), "clone failure");
+            Self {
+                id: self.id,
+                clones: self.clones,
+                drops: self.drops,
+                panic_on_clone: self.panic_on_clone,
+            }
+        }
+    }
+
+    impl Drop for CountClone<'_> {
+        fn drop(&mut self) {
+            self.drops.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    static Z_CLONES: AtomicUsize = AtomicUsize::new(0);
+    static Z_DROPS: AtomicUsize = AtomicUsize::new(0);
+
+    struct ZstCount;
+
+    const _: () = assert!(core::mem::size_of::<ZstCount>() == 0);
+
+    impl Clone for ZstCount {
+        fn clone(&self) -> Self {
+            Z_CLONES.fetch_add(1, Ordering::Relaxed);
+            Self
+        }
+    }
+
+    impl Drop for ZstCount {
+        fn drop(&mut self) {
+            Z_DROPS.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    scope::<StandardPolicy, MemoryBackendWrapper, _, _>(|heap, mut token| {
+        // Resize by 1 should move `value` with zero clones.
+        let clones = AtomicUsize::new(0);
+        let drops = AtomicUsize::new(0);
+        {
+            let mut vec = BrandedVec::new(&heap);
+            vec.resize(
+                &mut token,
+                1,
+                CountClone {
+                    id: 7,
+                    clones: &clones,
+                    drops: &drops,
+                    panic_on_clone: None,
+                },
+            )
+            .expect("resize by 1");
+            assert_eq!(vec.len(), 1);
+            assert_eq!(vec[0].id, 7);
+            assert_eq!(clones.load(Ordering::Relaxed), 0);
+
+            // Resize by 3 more clones twice and moves once.
+            vec.resize(
+                &mut token,
+                4,
+                CountClone {
+                    id: 9,
+                    clones: &clones,
+                    drops: &drops,
+                    panic_on_clone: None,
+                },
+            )
+            .expect("resize by 3");
+            assert_eq!(vec.len(), 4);
+            assert_eq!(clones.load(Ordering::Relaxed), 2);
+
+            let duplicate = vec.clone_in(&mut token).expect("clone_in");
+            assert_eq!(duplicate.len(), 4);
+            assert_eq!(clones.load(Ordering::Relaxed), 6);
+        }
+        assert_eq!(drops.load(Ordering::Relaxed), 8);
+
+        // Panic mid-extend_from_slice leaves initialized prefix intact with no leak/double-drop.
+        let p_clones = AtomicUsize::new(0);
+        let p_drops = AtomicUsize::new(0);
+        {
+            let src = [
+                CountClone {
+                    id: 1,
+                    clones: &p_clones,
+                    drops: &p_drops,
+                    panic_on_clone: Some(2),
+                },
+                CountClone {
+                    id: 2,
+                    clones: &p_clones,
+                    drops: &p_drops,
+                    panic_on_clone: Some(2),
+                },
+            ];
+            let mut vec = BrandedVec::new(&heap);
+            let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let _ = vec.extend_from_slice(&mut token, &src);
+            }))
+            .is_err();
+            assert!(panicked);
+            assert_eq!(vec.len(), 1);
+            assert_eq!(vec[0].id, 1);
+        }
+        // 2 src items + 1 cloned item before panic.
+        assert_eq!(p_drops.load(Ordering::Relaxed), 3);
+
+        // ZST extend_from_slice, resize, and clone_in preserve clone/drop accounting.
+        Z_CLONES.store(0, Ordering::Relaxed);
+        Z_DROPS.store(0, Ordering::Relaxed);
+        let mut zvec = BrandedVec::new(&heap);
+        let zsrc = [ZstCount, ZstCount];
+        zvec.extend_from_slice(&mut token, &zsrc)
+            .expect("zst extend_from_slice");
+        zvec.resize(&mut token, 5, ZstCount).expect("zst resize");
+        let zcloned = zvec.clone_in(&mut token).expect("zst clone_in");
+        assert_eq!(zvec.len(), 5);
+        assert_eq!(zcloned.len(), 5);
+        assert_eq!(Z_CLONES.load(Ordering::Relaxed), 2 + 2 + 5);
+        drop(zvec);
+        drop(zcloned);
+        drop(zsrc);
+        assert_eq!(Z_DROPS.load(Ordering::Relaxed), 12);
+    });
+}
+
+#[test]
+fn test_branded_vec_resize_and_clone_in_panic_and_zst_overflow() {
+    use core::sync::atomic::{AtomicUsize, Ordering};
+
+    struct CountClone<'a> {
+        id: usize,
+        clones: &'a AtomicUsize,
+        drops: &'a AtomicUsize,
+        panic_on_clone: Option<usize>,
+    }
+
+    impl Clone for CountClone<'_> {
+        fn clone(&self) -> Self {
+            let count = self.clones.fetch_add(1, Ordering::Relaxed) + 1;
+            assert!(self.panic_on_clone != Some(count), "clone failure");
+            Self {
+                id: self.id,
+                clones: self.clones,
+                drops: self.drops,
+                panic_on_clone: self.panic_on_clone,
+            }
+        }
+    }
+
+    impl Drop for CountClone<'_> {
+        fn drop(&mut self) {
+            self.drops.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    static Z_CLONES: AtomicUsize = AtomicUsize::new(0);
+    static Z_DROPS: AtomicUsize = AtomicUsize::new(0);
+    static Z_PANIC_AT: AtomicUsize = AtomicUsize::new(usize::MAX);
+
+    struct ZstPanic;
+
+    const _: () = assert!(core::mem::size_of::<ZstPanic>() == 0);
+
+    impl Clone for ZstPanic {
+        fn clone(&self) -> Self {
+            let count = Z_CLONES.fetch_add(1, Ordering::Relaxed) + 1;
+            assert!(
+                Z_PANIC_AT.load(Ordering::Relaxed) != count,
+                "zst clone failure"
+            );
+            Self
+        }
+    }
+
+    impl Drop for ZstPanic {
+        fn drop(&mut self) {
+            Z_DROPS.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    scope::<StandardPolicy, MemoryBackendWrapper, _, _>(|heap, mut token| {
+        // Non-ZST resize panic leaves already-written prefix valid and drops `value`.
+        let r_clones = AtomicUsize::new(0);
+        let r_drops = AtomicUsize::new(0);
+        {
+            let mut vec = BrandedVec::new(&heap);
+            let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let _ = vec.resize(
+                    &mut token,
+                    4,
+                    CountClone {
+                        id: 5,
+                        clones: &r_clones,
+                        drops: &r_drops,
+                        panic_on_clone: Some(2),
+                    },
+                );
+            }))
+            .is_err();
+            assert!(panicked);
+            assert_eq!(vec.len(), 1);
+            assert_eq!(vec[0].id, 5);
+        }
+        // 1 completed clone + 1 moved-and-dropped `value` on unwind.
+        assert_eq!(r_drops.load(Ordering::Relaxed), 2);
+
+        // Non-ZST clone_in panic drops partial `new_vec` cleanly.
+        let c_clones = AtomicUsize::new(0);
+        let c_drops = AtomicUsize::new(0);
+        {
+            let mut src = BrandedVec::new(&heap);
+            for id in 0..3 {
+                assert!(
+                    src.push(
+                        &mut token,
+                        CountClone {
+                            id,
+                            clones: &c_clones,
+                            drops: &c_drops,
+                            panic_on_clone: Some(2),
+                        },
+                    )
+                    .is_ok(),
+                    "src push"
+                );
+            }
+            let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let _ = src.clone_in(&mut token);
+            }))
+            .is_err();
+            assert!(panicked);
+            assert_eq!(c_drops.load(Ordering::Relaxed), 1);
+            assert_eq!(src.len(), 3);
+        }
+        assert_eq!(c_drops.load(Ordering::Relaxed), 4);
+
+        // ZST extend_from_slice / resize / clone_in panic-on-clone accounting.
+        Z_CLONES.store(0, Ordering::Relaxed);
+        Z_DROPS.store(0, Ordering::Relaxed);
+        Z_PANIC_AT.store(2, Ordering::Relaxed);
+        {
+            let mut zvec = BrandedVec::new(&heap);
+            let zsrc = [ZstPanic, ZstPanic];
+            let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let _ = zvec.extend_from_slice(&mut token, &zsrc);
+            }))
+            .is_err();
+            assert!(panicked);
+            assert_eq!(zvec.len(), 1);
+            drop(zsrc);
+        }
+        // 2 src + 1 completed clone.
+        assert_eq!(Z_DROPS.load(Ordering::Relaxed), 3);
+
+        Z_CLONES.store(0, Ordering::Relaxed);
+        Z_DROPS.store(0, Ordering::Relaxed);
+        Z_PANIC_AT.store(2, Ordering::Relaxed);
+        {
+            let mut zvec = BrandedVec::new(&heap);
+            let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let _ = zvec.resize(&mut token, 4, ZstPanic);
+            }))
+            .is_err();
+            assert!(panicked);
+            assert_eq!(zvec.len(), 1);
+        }
+        // 1 completed clone + 1 original `value` dropped on unwind.
+        assert_eq!(Z_DROPS.load(Ordering::Relaxed), 2);
+
+        Z_CLONES.store(0, Ordering::Relaxed);
+        Z_DROPS.store(0, Ordering::Relaxed);
+        Z_PANIC_AT.store(usize::MAX, Ordering::Relaxed);
+        {
+            let mut zsrc = BrandedVec::new(&heap);
+            zsrc.resize(&mut token, 3, ZstPanic).expect("zst seed");
+            Z_CLONES.store(0, Ordering::Relaxed);
+            Z_PANIC_AT.store(2, Ordering::Relaxed);
+            let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let _ = zsrc.clone_in(&mut token);
+            }))
+            .is_err();
+            assert!(panicked);
+            assert_eq!(Z_DROPS.load(Ordering::Relaxed), 1);
+        }
+        assert_eq!(Z_DROPS.load(Ordering::Relaxed), 4);
+
+        // ZST overflow at len == usize::MAX: reserve(0) succeeds, reserve(1)/insert/extend_from_slice fail.
+        let mut zfull: BrandedVec<'_, '_, (), StandardPolicy, MemoryBackendWrapper> =
+            BrandedVec::new(&heap);
+        zfull.len = usize::MAX;
+        assert!(zfull.reserve(&mut token, 0).is_ok());
+        assert!(zfull.reserve(&mut token, 1).is_err());
+        assert!(zfull.insert(&mut token, 0, ()).is_err());
+        assert!(zfull.extend_from_slice(&mut token, &[()]).is_err());
+        zfull.len = 0;
+    });
+}
