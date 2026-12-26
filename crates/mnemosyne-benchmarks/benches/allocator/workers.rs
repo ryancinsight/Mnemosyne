@@ -1,6 +1,6 @@
 use core::alloc::{GlobalAlloc, Layout};
-use criterion::black_box;
 use std::cell::UnsafeCell;
+use std::hint::black_box;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 use std::thread;

@@ -1,5 +1,6 @@
 use core::alloc::GlobalAlloc;
-use criterion::{Criterion, Throughput, black_box};
+use criterion::{Criterion, Throughput};
+use std::hint::black_box;
 
 use super::allocation::alloc_usable_dealloc;
 #[cfg(jemalloc_available)]

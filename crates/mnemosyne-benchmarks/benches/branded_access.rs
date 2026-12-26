@@ -10,8 +10,9 @@
     reason = "benchmark harness: a closed channel or failed setup allocation aborts the run"
 )]
 
-use criterion::{Criterion, black_box, criterion_group};
+use criterion::{Criterion, criterion_group};
 use mnemosyne::{BrandedCell, MemoryBackendWrapper, StandardPolicy, branded_scope, sync_scope};
+use std::hint::black_box;
 
 #[path = "allocator/host.rs"]
 mod host;

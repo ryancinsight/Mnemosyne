@@ -1,5 +1,6 @@
-use criterion::{Criterion, Throughput, black_box};
+use criterion::{Criterion, Throughput};
 use std::alloc::System;
+use std::hint::black_box;
 
 #[cfg(jemalloc_available)]
 use super::compat::bench_jemalloc;

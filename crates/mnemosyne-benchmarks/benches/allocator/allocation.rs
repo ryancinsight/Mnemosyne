@@ -1,5 +1,5 @@
 use core::alloc::{GlobalAlloc, Layout};
-use criterion::black_box;
+use std::hint::black_box;
 
 use super::constants::BATCH_ALLOCS;
 use super::failure::{benchmark_failure, require_allocated};
