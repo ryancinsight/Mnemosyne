@@ -34,14 +34,24 @@ use std::process::Command;
 /// correct on every toolchain — this is capability detection, not an error
 /// fallback.
 pub fn emit_nightly_tls_cfg() {
-    println!("cargo::rustc-check-cfg=cfg(nightly_tls_active)");
+    let feature_enabled = env::var_os("CARGO_FEATURE_NIGHTLY_TLS").is_some();
+    for directive in nightly_tls_directives(feature_enabled, rustc_is_nightly) {
+        println!("{directive}");
+    }
+}
 
-    if env::var_os("CARGO_FEATURE_NIGHTLY_TLS").is_none() {
-        return;
+/// The directives [`emit_nightly_tls_cfg`] prints, in order. `rustc_is_nightly`
+/// runs only when the feature is enabled, so a build without the feature never
+/// spawns `rustc`.
+fn nightly_tls_directives(
+    feature_enabled: bool,
+    rustc_is_nightly: impl FnOnce() -> bool,
+) -> Vec<&'static str> {
+    let mut directives = vec!["cargo::rustc-check-cfg=cfg(nightly_tls_active)"];
+    if feature_enabled && rustc_is_nightly() {
+        directives.push("cargo::rustc-cfg=nightly_tls_active");
     }
-    if rustc_is_nightly() {
-        println!("cargo::rustc-cfg=nightly_tls_active");
-    }
+    directives
 }
 
 /// Runs `$RUSTC -vV` (falling back to `rustc` when the env var is unset, as
@@ -68,42 +78,4 @@ fn release_is_nightly(version_output: &str) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::release_is_nightly;
-
-    #[test]
-    fn nightly_release_line_is_detected() {
-        let out = "rustc 1.90.0-nightly (abcdef123 2026-06-30)\n\
-                   binary: rustc\n\
-                   commit-hash: abcdef123\n\
-                   release: 1.90.0-nightly\n\
-                   host: x86_64-pc-windows-gnu\n";
-        assert!(release_is_nightly(out));
-    }
-
-    #[test]
-    fn stable_release_line_is_not_nightly() {
-        let out = "rustc 1.88.0 (deadbeef 2026-05-01)\nrelease: 1.88.0\n";
-        assert!(!release_is_nightly(out));
-    }
-
-    #[test]
-    fn beta_release_line_is_not_nightly() {
-        let out = "release: 1.89.0-beta.3\n";
-        assert!(!release_is_nightly(out));
-    }
-
-    #[test]
-    fn nightly_outside_release_line_is_ignored() {
-        // `nightly` appearing in another line (e.g. commit description) must
-        // not trigger detection; only the `release:` channel counts.
-        let out = "rustc 1.88.0 (nightly-fix backport)\nrelease: 1.88.0\n";
-        assert!(!release_is_nightly(out));
-    }
-
-    #[test]
-    fn missing_release_line_is_not_nightly() {
-        assert!(!release_is_nightly("binary: rustc\n"));
-        assert!(!release_is_nightly(""));
-    }
-}
+mod tests;

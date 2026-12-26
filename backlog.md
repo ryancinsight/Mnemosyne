@@ -3,130 +3,28 @@
 [Atlas v1 dependency backlog and release checklist](docs/atlas-v1-handoffs.md)
 
 <a id="mnemosyne-stable-qualification"></a>
-## MNEMOSYNE-STABLE-QUALIFICATION — mnemosyne stable-release qualification [patch] — todo
+## MNEMOSYNE-STABLE-QUALIFICATION — the version ladder
 
-- Priority: correctness and verification. Milestones: [M-core-allocation, M-policies-backends and M-1.0](backlog/milestones.md), per [ADR 0014](docs/adr/0014-release-scope-1-0.md).
-- Review basis: [default `b7efed9`](https://github.com/ryancinsight/Mnemosyne/tree/b7efed9ccb1d0046354fbe688c9cccf85f592ca2). The registry baseline for Memory 0.10.2 and Arena 0.7.2 is [published source `b81d685`](https://github.com/ryancinsight/Mnemosyne/releases/tag/crate-mnemosyne-memory-v0.10.2). The [Atlas handoff](docs/atlas-v1-handoffs.md) records the separate audited pin `789168ac`. Use all three references when comparing candidate source, published packages and Atlas integration.
-- Next slice: qualify the 0.10.2/0.7.2 archives, compare each remaining rescue hunk against default and the affected released package, and pick the first reproduced caller defect. Record its intended package and version before implementation. Coordinate the ownership of overlapping hunks with [#287](https://github.com/ryancinsight/Mnemosyne/pull/287), [#288](https://github.com/ryancinsight/Mnemosyne/pull/288) and [#291](https://github.com/ryancinsight/Mnemosyne/pull/291).
-- Arena 0.7.3 candidate: correct scratch alignment for wide POD records and empty borrows, and reuse compatible allocations at owned conversion boundaries. The wide-record regression reproduces at `e84201ee`. Qualify the archived package and run the exact-version Eunomia consumer before promotion.
-
-### Repository sprint backlog
-
-> **Superseded 2026-12-21:** the current version ladder is [docs/roadmap-1.0.md](docs/roadmap-1.0.md).
-> The sprint and per-crate tables below planned from Memory 0.10.2 and are kept
-> only until 0.14.2 retires them.
-
-Sprint versions are `mnemosyne-memory` targets. Components have their own version
-sequences below. A patch sprint can qualify an existing artifact or ship a
-compatible correction. Reserve a new patch only for a releasable change, including
-a dependency-floor fix needed by fresh consumers. Move a breaking 0.x change
-to the affected package's next minor, with an API diff and migration note. When
-a candidate is dropped, retarget any dependent version floor to a real artifact
-and record the next unused patch on that line. Finish each sprint with its
-[release handoffs and evidence](docs/atlas-v1-handoffs.md).
-Close known correctness defects before the milestone they affect. Patch slots
-after a milestone carry follow-on hardening or defects discovered after it closes.
-
-| Sprint | Work in dependency order | Exit |
-| --- | --- | --- |
-| **0.10.2** [baseline] | Recover the Memory and Arena publication receipts, check the normalized package graph and rerun the exact-version Eunomia scratch consumer. Classify [MNEM-PROVIDER-PUBLISH-1](#mnem-provider-publish-1) against the actual archives. | Published source SHA, checksum, non-yanked status, archive API baseline and fresh graph are recorded. Open work is assigned to the package that owns the defect. |
-| **0.10.3** [patch, if needed] | Classify [MN-RESCUE-QUEUE](#MN-RESCUE-QUEUE), [MN-RESCUE-REFS](#MN-RESCUE-REFS) and [MN-RESCUE-PRS](#MN-RESCUE-PRS) hunk by hunk. Take reproduced, compatible layout, provenance or reclamation fixes first. Resolve the Loom test-graph and benchmark naming changes through #291 if accepted. | Each hunk has a regression, landed-source receipt or retirement rationale. A compatible fix passes the focused native and applicable safety tests and preserves the public API. |
-| **0.11.0** [minor] | Close **M-core-allocation**. Specify valid layout, zero-size handling by API, allocation failure, alignment, ownership and realloc rollback across core, arena, local, explicit/branded heap and the facade. Plan a compatible allocator cohort across decay and the C shim so pool owners resolve together. (`MN-LOCAL-MIRI-TREE` and `MN-PROF-MIRI-FRAMES` closed under ADR 0012 / M1b / M1d.) Classify [MN-LOCAL-MIRI-UB](#MN-LOCAL-MIRI-UB) against current tooling. | Small/large/huge and over-aligned paths, remote frees and thread exit pass conservation and failure-oracle checks. The real Moirai task workload returns allocations to baseline after drain. |
-| **0.11.1** [patch] | Harden scratch growth/reset/release, queued frees, decay and telemetry. Finish the [Apollo scratch item](#MN-SCRATCH-RELEASE-2026-09-03) and profiler accounting across TLS teardown. | Scratch warm reuse allocates zero additional bytes, explicit reclamation meets the documented provision, and before/after ownership and profiler accounting agree. |
-| **0.11.2** [patch] | Stabilize the 0.11 consumer closure. Qualify one resolved or public type identity per scenario, including registry-normalized Themis/Melinoe and the Eunomia 0.10/0.11/0.12 boundary. Verify build helpers and the build-util release route, plus C-shim dependency fixes where needed. | Fresh registry facade and direct-component consumers pass. Replay Apollo, Coeus, Moirai, Kwavers and RITK paths on the locked closure. Route any public type break to the component minor sprint. |
-| **0.12.0** [minor] | Close **M-policies-backends**. Review policy, backend, TLS, guard, placement, profiling, decay and C ABI contracts. Assign an owner and support level per platform/feature. Approve migration for any API break, including a possible build-util TLS helper change. | A common allocation trace checks alignment, failure, reclamation and peak live bytes under each supported policy/backend. Publish a capability matrix and the proposed per-crate stable surface. |
-| **0.12.1** [patch] | Correct native guard-page geometry, placement/fallback, profiling/decay accounting and hardening behavior if qualification finds regressions. Record a real wasm link probe (compilation coverage is wired in CI `verify`). | Native Linux, Windows and macOS evidence covers the declared support matrix and real page sizes. WASM compile/link evidence is labeled separately from runtime evidence. Device claims have real runs or an explicit unsupported/preview disposition. |
-| **0.12.2** [patch] | Rehearse release packaging, TLS helper and C ABI consumers. Finish quiet-host performance and retained-memory comparisons. Qualify direct Atlas package consumers and the facade's full optional/default dependency closure. | Packaged consumers resolve cleanly, C callers validate ABI behavior, toolchains match declarations, and selected Criterion rows pass with complete, repeatable data. |
-| **1.0.0-beta.1** [major prerelease] | Freeze supported Rust API, C ABI where retained, features, MSRV, tier matrix, unsafe contracts, ownership/rollback behavior and migration notes. Confirm independent release or pre-1.0 disposition for each publishable component. | API/ABI inventory, exception owners and compatibility decisions are reviewed. Prerelease packages use an explicit prerelease dependency graph where needed. |
-| **1.0.0-rc.1** [major prerelease] | Rehearse the provider-first publish graph and rerun native, applicable safety, benchmark and Atlas consumer exits against exact candidate artifacts on a clean checkout. Increment RC on a code or contract change. | Unskipped required gates, independent review and all applicable Atlas evidence are attached to the candidate. Review any version-only tree delta required for stable packaging. |
-| **1.0.0** [major] | Close **M-1.0** under ADR 0014, publish approved components upstream first and then Memory, and verify receipts in fresh consumers. Offer the release artifacts and lock evidence to Atlas consumers before their pin updates. | Stable registry archives, source tags, resolved feature graphs, installation, execution and release notes agree. |
-| **1.0.1** [maintenance, conditional] | Triage stable installation, allocation and ABI regressions with the exact 1.0.0 artifact. Release a compatible patch only for a confirmed change. | The original regression and an unchanged 1.0.0 consumer pass on the patched graph. Follow-on breaking work needs a major version. |
-
-### Per-crate version targets
-
-The versions below are candidates tied to the sprint scopes above, in release
-order where packages share a sprint. Publish each changed package only after its
-declared dependency path is available. The proposed 1.0.0 dispositions require
-review at beta, including packages used as implementation dependencies. A
-pre-1.0 exception must name the owner, compatibility commitment and next exit.
-
-| Package | Reviewed version | Planned patch and minor candidates | Proposed 1.0 disposition and owner scope |
-| --- | --- | --- | --- |
-| `mnemosyne-memory-core` | 0.3.0 | 0.3.1 in 0.10.3 → 0.4.0 in 0.12.0 | 1.0.0 candidate for layout, size classes, unsafe primitives and sealed policy contracts. Inventory public representation commitments. |
-| `mnemosyne-build-util` | 0.2.1 | 0.2.2 in 0.11.2 → 0.3.0 in 0.12.0 if the ADR approves a breaking API → 0.3.1 in 0.12.2 | 1.0.0 candidate for the build-script directive contract. Exercise stable and nightly callers of the TLS probe and keep a compatibility entry point where viable. |
-| `mnemosyne-backend` | 0.6.0 | 0.6.1 in 0.10.3 → 0.7.0 in 0.12.0 → 0.7.1 in 0.12.1 | 1.0.0 candidate for host mapping, alignment, reset, guard and capability reporting. Verify CUDA support independently on hardware before declaring it stable. |
-| `mnemosyne-prof` | 0.2.1 | 0.2.2 in 0.11.0 → 0.2.3 in 0.11.1 → 0.3.0 in 0.12.0 → 0.3.1 in 0.12.1 | 1.0.0 candidate for sampled allocation/leak reporting, recursion and TLS teardown. Establish bounded overhead and frame provenance. |
-| `mnemosyne-hardened` | 0.2.1 | 0.2.2 in 0.11.2 → 0.3.0 in 0.12.0 → 0.3.1 in 0.12.1 | 1.0.0 candidate for the published policy surface. Compare its guarantees and type identities with the core/facade policies before freezing its API. |
-| `mnemosyne-arena` | 0.7.2 | 0.7.3 in 0.10.3 → 0.8.0 in 0.11.0 → 0.8.1 in 0.11.1 → 0.8.2 in 0.11.2 → 0.9.0 in 0.12.0 → 0.9.1 in 0.12.1 | 1.0.0 candidate for segment ownership, orphan/huge pools, scratch capacity and typed buffer behavior, including direct Atlas consumers. |
-| `mnemosyne-decay` | 0.3.3 | 0.4.0 in 0.11.0 → 0.4.1 in 0.11.1 → 0.5.0 in 0.12.0 → 0.5.1 in 0.12.1 | 1.0.0 candidate for reset/decommit timing, accounting and eventual reclaim, including outstanding-memory safety. |
-| `mnemosyne-local` | 0.7.0 | 0.7.1 in 0.10.3 → 0.8.0 in 0.11.0 → 0.8.1 in 0.11.1 → 0.8.2 in 0.11.2 → 0.9.0 in 0.12.0 → 0.9.1 in 0.12.1 | 1.0.0 candidate for TLS lifecycle, local and remote free, reentrancy and handoff under contention. |
-| `mnemosyne-heap` | 0.7.0 | 0.7.1 in 0.10.3 → 0.8.0 in 0.11.0 → 0.8.1 in 0.11.1 → 0.9.0 in 0.12.0 → 0.9.1 in 0.12.2 | 1.0.0 candidate for explicit, branded and tiered heap ownership, orphan/drop cleanup and realloc rollback. |
-| `mnemosyne-c-shim` | 0.3.3 | 0.4.0 in 0.11.0 → 0.4.1 in 0.11.2 → 0.5.0 in 0.12.0 → 0.5.1 in 0.12.2 | 1.0.0 candidate for documented C symbols, layout/errno semantics and supported interposition modes. Gate per C runtime and platform. |
-| `mnemosyne-memory` (Rust `mnemosyne`) | 0.10.2 | 0.10.3 → 0.11.0 → 0.11.1 → 0.11.2 → 0.12.0 → 0.12.1 → 0.12.2 | Required 1.0.0 facade. Own global allocation, warmup, options, public re-exports and the installed consumer contract. |
-| `mnemosyne-benchmarks` | 0.2.0 | 0.10.3 row collection → 0.11.1 allocator/scratch baselines → 0.12.2 release comparisons | Private harness on the repository train. Own selected row completeness, repeatability, comparator linkage and memory reports. |
-| `mnemosyne-fuzz` | 0.0.0 | 0.11.0 allocation/layout corpus → 0.12.2 C ABI and regression replay | Private workspace on the repository train. Own frozen corpus, exact lockfile and repeatable campaign results. |
-| Loom models (in core/arena on reviewed main) | Embedded | 0.10.3 review [#291](https://github.com/ryancinsight/Mnemosyne/pull/291) → 0.11.0 run model exits | Private verification. If #291 lands, track `mnemosyne-loom-models` at 0.0.0 with its independent lock and preserved coverage. |
-
-Keep the feature-aware normal/build graph topological. Start with core and
-build-util, then backend/prof/hardened, arena, decay, local, and heap/C shim.
-Memory follows its required closure, including the optional heap edge activated
-by default. The other packages can release as their own providers become
-available. Move an ownership or type-identity change as a cohort when older
-compatible requirements would otherwise combine distinct allocator state or
-public types. Test the prior supported consumer graph and the candidate graph.
-Verify the actual graph from normalized archives because published dependencies
-can differ from workspace Git/path resolution. Match the Melinoe
-brand and Themis topology types across any public seam. Keep RITK's wasm
-link test and native device evidence scoped to the support matrix.
-
-**Release blockers.** Known allocator correctness defects and unexplained required
-safety failures block promotion. Track the upstream Stacked Borrows limit in
-[MN-LOCAL-MIRI-UB](#MN-LOCAL-MIRI-UB) and distinguish any proved tooling limit
-from allocator behavior through reviewed, independently applicable coverage.
-Keep packed pool state and asynchronous branded device work in their existing
-blocked items until the corresponding hardware or provider seam exists. Resolve
-any interaction between their missing evidence and the declared Atlas exit
-before freezing scope. Classify a quiet-host benchmark failure before changing
-thresholds or publishing. The [explicit release SemVer allowlist](.github/workflows/rust-release.yml)
-omits `mnemosyne-build-util` at the review basis. Prove its SemVer and publishing
-route before its first candidate bump in 0.11.2 and repeat the check in 0.12.2.
+The version ladder, its exits and the 1.0 gates live in
+[docs/roadmap-1.0.md](docs/roadmap-1.0.md). The sprint and per-crate tables that
+planned from Memory 0.10.2 were retired on 2026-12-26; they stay in git history
+(`git show 9c48444:backlog.md`).
 
 ## Ready
 
 <a id="MN-RESCUE-QUEUE"></a>
-- [ ] [correctness] **MN-RESCUE-QUEUE — port rescue PR #190 onto main in slices.**
-  priority: correctness; milestone: M-core-allocation; status: todo; needs: none; scope: the work at
-  `refs/pull/190/head` (released 2026-11-10).
-  **Outcome:** each #190 hunk is ported or proven obsolete; then delete `rescue/mnemosyne-audit-20260928`.
-  **Acceptance:** after `git fetch origin pull/190/head`, each path of `git diff --name-status
-  FETCH_HEAD~1 FETCH_HEAD` is ported to main or rejected with its reason in the closing PR.
-  **Next step:** one slice per PR, at most 400 changed lines; move main's files, never copy #190's older bodies.
-  Unported: build-util tests split
-  with `emit_nightly_tls_cfg()` -> `nightly_tls_directives() -> Vec<&'static str>` and its three `build.rs` callers (public
-  break of published `mnemosyne-build-util` 0.2.1: [major] ADR first). Root `checklist.md` is retired with its open entries folded into `MN-SCRATCH-RELEASE-2026-09-03`, `MN-436-CLOSEOUT` (closed), and existing `MNEM-TAGGED-POOL-PACK-1`.
-  Obsolete, reject with this reason: #190's rustfmt-only hunks, already on main or in files main removed or rewrote (`tls/os_helpers.rs`, `tls/native.rs`).
-  basis: origin/main d9ddf96d.
+- [x] [correctness] **MN-RESCUE-QUEUE — port rescue PR #190 onto main in slices.** done 2026-12-26 (tests and docs; no release).
+  Of #190's hunks, 84 are on main in equivalent form and 9 are obsolete: rustfmt-only hunks, and `tls/os_helpers.rs` and `tls/native.rs`, which main removed or rewrote. The build-util test split is ported, and the directive logic it tested is now a private `nightly_tls_directives(feature_enabled, rustc_is_nightly)` with three tests of its own. #190's public `nightly_tls_directives() -> Vec<..>` replacing `emit_nightly_tls_cfg` is rejected, since it breaks the published 0.2.1 API for a gain the private helper already gives. Its `rerun-if-env-changed=RUSTC` line stays out, as main dropped it on purpose. Classification: `.task-notes` rescue-classification (thread cmsg_01EtkXtugebXbAiJDRhcvt9mDk7HGBxW9e4AnbpS1C2H2Z).
 
 <a id="MN-RESCUE-REFS"></a>
 - [ ] [correctness] **MN-RESCUE-REFS — dispose of rescue refs that have no open PR or item.**
-  priority: correctness; milestone: M-core-allocation; status: todo; needs: none; scope: the refs below.
-  **Outcome:** each ref is ported to main, shown landed (`git merge-tree --write-tree origin/main <head>` prints main's tree),
-  or released with its branch deleted.
-  **Acceptance:** none of `rescue/mnemosyne-audit-round2-extension`, `rescue/mnemosyne-219-whole-block-frees` and
-  `rescue/mnemosyne-book-closure` remains on origin, and main or a pull ref reaches each; PR #240 is ported
-  or rejected with a reason (PR #250's benchmark budgets are ported).
-  **Next step:** diff each against main: `rescue/mnemosyne-audit-round2-extension` (sibling commit of #190 on the same parent;
-  3 files differ from it), `rescue/mnemosyne-219-whole-block-frees` (28 files, +728/-121 since its merge-base with main),
-  `rescue/mnemosyne-book-closure` (#240).
-  basis: origin/main d8480efd.
+  status: classified 2026-12-26, branch deletion pending the owner's approval.
+  Every hunk unique to `rescue/mnemosyne-audit-round2-extension` and `rescue/mnemosyne-219-whole-block-frees` is obsolete: an older form of the registry, leaf-byte accounting that main's design replaced, and one rustfmt change. `rescue/mnemosyne-audit-20260928` is #190's head. `rescue/mnemosyne-book-closure` (#240) adds only a `gap_audit.md` note that the `page_reset` and `make_guard` seams lack an arena consumer. That file is an append-only history whose next entries record both consumers (`reset_segment_pool`, the `segment-tail-guards` feature), so the note is rejected. PR #250's benchmark budgets are on main (b8eff53).
+  **Next step:** delete the four `rescue/*` branches; #190 and #240 stay reachable through their pull refs.
 
 <a id="MN-RESCUE-PRS"></a>
-- [ ] [correctness] **MN-RESCUE-PRS — classify released PRs #216, #218, #219, #220, #222 and #223.**
-  priority: correctness; milestone: M-core-allocation; status: todo; needs: none; scope: `refs/pull/<N>/head` of each listed PR.
-  **Outcome:** each pull ref is shown landed on main, ported, or rejected with a reason; no released PR lacks a citing item.
-  **Acceptance:** for each head, `git merge-tree --write-tree origin/main <head>` prints main's tree, or the closing PR cites its port or rejection.
-  **Next step:** compare `rescue/mnemosyne-219-whole-block-frees` with #218 and #219 (it holds a commit titled like #219 whose head is not its ancestor), then the rest.
-  basis: origin/main 75ee517b.
+- [x] [correctness] **MN-RESCUE-PRS — classify released PRs #216, #218, #219, #220, #222 and #223.** done 2026-12-26.
+  The #220→#216 stack landed again on 2026-12-19 as 72edd9e, 728b516, a54e508, 4e2ec59 and a1b652b: 97 hunks are on main and 2 are a CI exclusion the stack itself removed. Main has regression tests for the registry, unmap and whole-block-free fixes. #223's path-length script and its paths file are not ported: they need a Windows MSVC host, and their fingerprints match only the builds ADR 0012 measured. ADR 0012 now cites them on PR #223's head.
 
 <a id="MN-MIRI-STRESS-BOUND"></a>
 - [x] [verification] **MN-MIRI-STRESS-BOUND — state the miss rate the Miri stress size supports.** done 2026-12-26 (tests and docs; no release).

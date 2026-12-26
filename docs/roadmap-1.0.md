@@ -2,9 +2,8 @@
 
 - Date: 2026-12-21
 - Basis: `main` at [`34b4442`](https://github.com/ryancinsight/mnemosyne/commit/34b4442) (#395)
-- Supersedes the sprint table in [`backlog.md`](../backlog.md#mnemosyne-stable-qualification),
-  which planned from Memory 0.10.2 and no longer matches the published or
-  in-tree lines. [ADR 0014](adr/0014-release-scope-1-0.md) keeps the milestone
+- Supersedes the retired sprint table in [`backlog.md`](../backlog.md#mnemosyne-stable-qualification),
+  which planned from Memory 0.10.2. [ADR 0014](adr/0014-release-scope-1-0.md) keeps the milestone
   names; this file carries the version ladder.
 
 ## Where Mnemosyne stands
@@ -118,8 +117,8 @@ ship on the 0.14 line and sealing takes the last breaking minor.
 | 0.14.0 | Align the public byte quantities with Aequitas 0.14 (#408). | A fresh registry consumer resolves one Aequitas version and passes exact byte conversions. |
 | 0.14.1 | Ship what is on `main`: backend `munmap`/`madvise`/`mprotect` keep the caller's `errno` (#416); arena huge-page advice only for filled chunks and cached mappings reused by what they can hold, with core's provided `MemoryBackend::allocate_unadvised`/`advise_huge_pages` (#417). Close the shim `free` errno audit: the guard stays, because `free` runs any profiler free hook the program registers and can wait on the profiler's sample lock (a contended futex wait sets `errno`), and neither promises to keep it; POSIX.1-2024 requires `free` to keep it. The guard is one `errno` load and compare per owned `free`. | Cohort published; semver gate green; a shim test shows `free`, `free_sized` and `free_aligned_sized` keep `errno`. |
 | 0.14.1 qualification (no release) | Apollo worker scratch retention (MN-SCRATCH-RELEASE-2026-09-03) and the Miri stress bound (MN-MIRI-STRESS-BOUND). | Second pass allocation-free; paired retention probe. Done 2026-12-26 in tests and docs only, so nothing is published and the next release keeps 0.14.2. |
-| 0.14.2 | Close the rescue items (MN-RESCUE-QUEUE, -REFS, -PRS) and retire the stale backlog sprint table. | Each rescue hunk ported or rejected with a reason. |
-| 0.14.3 | Benchmarks on `criterion` 0.8 and `tikv-jemallocator` 0.8; quiet-host comparison and retained-memory report (AR-4, MNEM-TAGGED-POOL-PACK-1). | Repeatable rows with no regression against 0.12.0. |
+| 0.14.1 qualification (no release) | Close the rescue items (MN-RESCUE-QUEUE, -REFS, -PRS) and retire the stale backlog sprint table. | Each rescue hunk ported or rejected with a reason. Done 2026-12-26 in tests and docs only (the build-util directive tests, ADR 0012's citation of #223), so nothing is published; deleting the four `rescue/*` branches waits for the owner. |
+| 0.14.2 | Benchmarks on `criterion` 0.8 and `tikv-jemallocator` 0.8; quiet-host comparison and retained-memory report (AR-4, MNEM-TAGGED-POOL-PACK-1). | Repeatable rows with no regression against 0.12.0. |
 
 ### 0.15 to 0.22 — one breaking change per minor
 
