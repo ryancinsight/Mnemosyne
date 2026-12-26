@@ -310,6 +310,9 @@ impl fmt::Debug for ReclaimedBytes {
 /// The allocation hook takes [`RequestedBytes`]. A free reports either the
 /// small-page stride or the direct-mapping suffix, so a requested length
 /// cannot be passed where a freed extent is required.
+///
+/// Closed by design, not `#[non_exhaustive]`: a free releases either a block
+/// or a whole mapping, and no third kind exists.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum FreedExtent {
     /// A small-page block stride.

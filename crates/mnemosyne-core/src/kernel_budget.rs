@@ -37,6 +37,7 @@ pub struct KernelResourceBudget {
 /// the kernel uses none of it, or the capacity is unreported (zero) and the
 /// caller must decide policy rather than have a fabricated bound.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct OccupancyLimits {
     /// Blocks per unit limited by the register file.
     pub by_registers: u32,

@@ -7,10 +7,9 @@ use mnemosyne_decay::{
 use std::time::Duration;
 
 fn tune(purge_cadence_ms: u64) {
-    configure(MnemosyneOptions {
-        purge_cadence: Duration::from_millis(purge_cadence_ms),
-        ..MnemosyneOptions::default()
-    });
+    configure(
+        MnemosyneOptions::default().with_purge_cadence(Duration::from_millis(purge_cadence_ms)),
+    );
 }
 
 #[test]

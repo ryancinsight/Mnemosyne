@@ -72,6 +72,7 @@ pub fn store_purge_cadence(cadence: Duration) {
 
 /// Runtime configuration options for the Mnemosyne allocator.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[non_exhaustive]
 pub struct MnemosyneOptions {
     /// Free segments the pool keeps for reuse before purging the rest back to
     /// the OS; clamped at set time to `MAX_RETAINED_SEGMENTS_LIMIT`.
@@ -85,6 +86,34 @@ pub struct MnemosyneOptions {
     /// Whether segment mappings advise the kernel to back them with huge
     /// pages (`MADV_HUGEPAGE`); a hint only, honored on Linux.
     pub enable_hugepage_hint: bool,
+}
+
+impl MnemosyneOptions {
+    /// Returns `self` with [`Self::max_retained_segments`] set to `segments`.
+    ///
+    /// The value is clamped when [`set_options`] applies it, not here.
+    #[must_use]
+    #[inline]
+    pub const fn with_max_retained_segments(mut self, segments: usize) -> Self {
+        self.max_retained_segments = segments;
+        self
+    }
+
+    /// Returns `self` with [`Self::purge_cadence`] set to `cadence`.
+    #[must_use]
+    #[inline]
+    pub const fn with_purge_cadence(mut self, cadence: Duration) -> Self {
+        self.purge_cadence = cadence;
+        self
+    }
+
+    /// Returns `self` with [`Self::enable_hugepage_hint`] set to `enabled`.
+    #[must_use]
+    #[inline]
+    pub const fn with_hugepage_hint(mut self, enabled: bool) -> Self {
+        self.enable_hugepage_hint = enabled;
+        self
+    }
 }
 
 impl Default for MnemosyneOptions {

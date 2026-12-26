@@ -6,6 +6,7 @@ use core::cell::Cell;
 /// Requests made by one thread, including failures. A deallocation contributes
 /// nothing. Requested bytes do not measure retained or peak memory.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub struct AllocationAttempts {
     /// Calls to `alloc`.
     pub alloc: usize,
@@ -16,6 +17,13 @@ pub struct AllocationAttempts {
     /// Sum of allocation sizes and full realloc target sizes.
     pub requested_bytes: usize,
 }
+
+super::with_setters!(AllocationAttempts {
+    alloc => with_alloc,
+    alloc_zeroed => with_alloc_zeroed,
+    realloc => with_realloc,
+    requested_bytes => with_requested_bytes,
+});
 
 impl AllocationAttempts {
     /// Total attempted operations. Saturates for manually constructed values.

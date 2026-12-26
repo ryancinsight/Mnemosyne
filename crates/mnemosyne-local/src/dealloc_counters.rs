@@ -73,6 +73,7 @@ use core::sync::atomic::{AtomicU64, Ordering};
 /// the condition that selects it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[repr(u8)]
+#[non_exhaustive]
 pub enum DeallocPath {
     /// `page.block_size == 0` branch reached (large/huge unwrap).
     /// Rare on small/free-list `large_8192` rows.

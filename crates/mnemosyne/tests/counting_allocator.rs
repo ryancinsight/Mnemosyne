@@ -118,11 +118,9 @@ fn one_extra_allocation_reads_exactly_one() {
     assert_eq!(block.len(), 24);
     assert_eq!(
         delta,
-        AllocationDelta {
-            allocations: 1,
-            bytes_allocated: 24,
-            ..AllocationDelta::default()
-        }
+        AllocationDelta::default()
+            .with_allocations(1)
+            .with_bytes_allocated(24)
     );
 }
 
@@ -150,11 +148,9 @@ fn growing_realloc_is_counted_and_retained_bytes_stay_exact() {
     assert_eq!(buffer.capacity(), 64);
     assert_eq!(
         delta,
-        AllocationDelta {
-            reallocations: 1,
-            bytes_allocated: 48,
-            ..AllocationDelta::default()
-        }
+        AllocationDelta::default()
+            .with_reallocations(1)
+            .with_bytes_allocated(48)
     );
     assert_eq!(delta.bytes_retained(), 48);
 }
@@ -172,11 +168,9 @@ fn shrinking_realloc_is_counted_as_released_bytes() {
     assert_eq!(buffer.capacity(), 16);
     assert_eq!(
         delta,
-        AllocationDelta {
-            reallocations: 1,
-            bytes_deallocated: 48,
-            ..AllocationDelta::default()
-        }
+        AllocationDelta::default()
+            .with_reallocations(1)
+            .with_bytes_deallocated(48)
     );
     assert_eq!(delta.bytes_retained(), -48);
 }
@@ -190,11 +184,9 @@ fn deallocation_is_counted() {
 
     assert_eq!(
         delta,
-        AllocationDelta {
-            deallocations: 1,
-            bytes_deallocated: 40,
-            ..AllocationDelta::default()
-        }
+        AllocationDelta::default()
+            .with_deallocations(1)
+            .with_bytes_deallocated(40)
     );
     assert_eq!(delta.bytes_retained(), -40);
 }
@@ -244,13 +236,11 @@ fn allocations_on_another_thread_are_not_counted() {
     assert_eq!(observed, AllocationDelta::default());
     assert_eq!(
         worker_delta,
-        AllocationDelta {
-            allocations: 1,
-            deallocations: 1,
-            bytes_allocated: 1024,
-            bytes_deallocated: 1024,
-            ..AllocationDelta::default()
-        }
+        AllocationDelta::default()
+            .with_allocations(1)
+            .with_deallocations(1)
+            .with_bytes_allocated(1024)
+            .with_bytes_deallocated(1024)
     );
 }
 

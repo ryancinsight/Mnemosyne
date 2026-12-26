@@ -8,6 +8,7 @@ use crate::SizeClassOccupancy;
 
 /// Snapshot of Mnemosyne memory mapping and segment cache state.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[non_exhaustive]
 pub struct MemoryStats {
     /// Address space currently mapped from the OS, in bytes. Reserved
     /// space, not resident: a range stays counted after its physical

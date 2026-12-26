@@ -15,16 +15,7 @@ impl RetentionGuard {
         if prior.max_retained_segments >= 1 {
             return Self(None);
         }
-        let MnemosyneOptions {
-            max_retained_segments: _,
-            purge_cadence,
-            enable_hugepage_hint,
-        } = prior;
-        configure(MnemosyneOptions {
-            max_retained_segments: 1,
-            purge_cadence,
-            enable_hugepage_hint,
-        });
+        configure(prior.with_max_retained_segments(1));
         Self(Some(prior))
     }
 }
