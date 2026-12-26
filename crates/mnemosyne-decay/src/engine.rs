@@ -31,6 +31,7 @@ use crate::state::SPAWNED;
 /// let _ = next_decay_interval(interval, interval, ReclaimedBytes::new(0));
 /// ```
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[non_exhaustive]
 pub struct DecayInterval {
     /// The wait the worker just slept.
     pub current: Duration,

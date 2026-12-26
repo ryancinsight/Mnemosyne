@@ -335,10 +335,7 @@ fn test_arena_stats_report_runtime_retained_cap() {
     // Lower the runtime cap below the compile-time limit: the stat must track
     // the enforced runtime value (what `try_push_retained` reads), not the
     // compile-time `MAX_RETAINED_SEGMENTS_LIMIT`.
-    set_options(MnemosyneOptions {
-        max_retained_segments: 7,
-        ..Default::default()
-    });
+    set_options(MnemosyneOptions::default().with_max_retained_segments(7));
     let stats = arena_memory_stats::<FailingReleaseBackend>();
     assert_eq!(stats.max_retained_free_segments, 7);
 

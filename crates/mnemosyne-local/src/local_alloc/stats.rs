@@ -7,6 +7,7 @@ use mnemosyne_core::types::Page;
 
 /// Occupancy counters for a single size class in the current thread allocator.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[non_exhaustive]
 pub struct SizeClassOccupancy {
     /// Pages holding at least one live allocation.
     pub active_pages: usize,
@@ -25,6 +26,7 @@ pub struct SizeClassOccupancy {
 
 /// Snapshot of the current thread-local allocator state.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[non_exhaustive]
 pub struct ThreadAllocatorStats {
     /// Allocations currently handed out by this thread across every size
     /// class.

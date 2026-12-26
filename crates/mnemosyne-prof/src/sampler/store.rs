@@ -11,6 +11,7 @@ use crate::control::Generation;
 
 /// Representation of a sampled memory allocation.
 #[derive(Clone, Copy)]
+#[non_exhaustive]
 pub struct Sample {
     /// Byte weight of the sample. A profile folds these weights; it does not
     /// count samples.

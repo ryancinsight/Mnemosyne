@@ -78,6 +78,7 @@ pub use attempts::{AllocationAttempts, AttemptAllocator, measure_attempts};
 /// `Default` is the empty delta, the value a window that never touched the
 /// heap reads.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub struct AllocationDelta {
     /// Successful `alloc` and `alloc_zeroed` calls.
     pub allocations: usize,
@@ -92,6 +93,34 @@ pub struct AllocationDelta {
     /// of every successful `realloc` to a smaller size.
     pub bytes_deallocated: usize,
 }
+
+/// Generates `const fn with_<field>(self, value) -> Self` setters, so callers
+/// outside the crate can build an expected value of a `#[non_exhaustive]`
+/// counter struct from `Default`.
+macro_rules! with_setters {
+    ($ty:ident { $($field:ident => $setter:ident),+ $(,)? }) => {
+        impl $ty {
+            $(
+                #[doc = concat!("Returns `self` with [`Self::", stringify!($field), "`] set to `value`.")]
+                #[must_use]
+                #[inline]
+                pub const fn $setter(mut self, value: usize) -> Self {
+                    self.$field = value;
+                    self
+                }
+            )+
+        }
+    };
+}
+pub(crate) use with_setters;
+
+with_setters!(AllocationDelta {
+    allocations => with_allocations,
+    deallocations => with_deallocations,
+    reallocations => with_reallocations,
+    bytes_allocated => with_bytes_allocated,
+    bytes_deallocated => with_bytes_deallocated,
+});
 
 impl AllocationDelta {
     /// Net heap growth over the window: [`Self::bytes_allocated`] minus

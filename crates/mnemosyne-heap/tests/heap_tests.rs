@@ -121,11 +121,12 @@ fn multi_heap_release_does_not_touch_other_heaps() {
     // Reset options for testing
     mnemosyne_local::test_hooks::reset_options_for_testing();
     // Allow up to 10 retained segments so dropping the heap caches its segment
-    mnemosyne_core::options::set_options(mnemosyne_core::options::MnemosyneOptions {
-        max_retained_segments: 10,
-        purge_cadence: core::time::Duration::ZERO,
-        enable_hugepage_hint: true,
-    });
+    mnemosyne_core::options::set_options(
+        mnemosyne_core::options::MnemosyneOptions::default()
+            .with_max_retained_segments(10)
+            .with_purge_cadence(core::time::Duration::ZERO)
+            .with_hugepage_hint(true),
+    );
     mnemosyne_local::internal::mark_options_initialized();
 
     let pool = <MemoryBackendWrapper as HasSegmentPool>::global_segment_pool();
@@ -182,10 +183,7 @@ fn test_programmatic_options_configure() {
     assert_eq!(default_options.max_retained_segments, 1024);
 
     // Set retained segment limit to 0
-    mnemosyne_core::options::set_options(mnemosyne_core::options::MnemosyneOptions {
-        max_retained_segments: 0,
-        ..default_options
-    });
+    mnemosyne_core::options::set_options(default_options.with_max_retained_segments(0));
     mnemosyne_local::internal::mark_options_initialized();
 
     let active_options = mnemosyne_core::options::get_options();

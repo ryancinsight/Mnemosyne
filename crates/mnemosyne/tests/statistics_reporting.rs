@@ -59,12 +59,10 @@ fn json_reads_the_selected_policy_slot_and_serializes_stored_backend_counters() 
         );
     }
 
-    let snapshot = MemoryStats {
-        decommit_bytes: 12_345,
-        guard_install_calls: 7,
-        guard_install_bytes: 98_765,
-        ..MemoryStats::default()
-    };
+    let mut snapshot = MemoryStats::default();
+    snapshot.decommit_bytes = 12_345;
+    snapshot.guard_install_calls = 7;
+    snapshot.guard_install_bytes = 98_765;
     let json = snapshot.to_json_with_bins(&[]);
     assert!(json.contains("\"decommit_bytes\":12345,"));
     assert!(json.contains("\"guard_install_calls\":7,"));

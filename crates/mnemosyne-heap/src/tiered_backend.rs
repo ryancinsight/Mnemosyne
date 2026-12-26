@@ -49,6 +49,7 @@ use crate::tier::MemoryTier;
 /// backends in [`mnemosyne_backend`]; runtime payloads are zero-sized
 /// unit types so the enum is also `Eq`/`Hash`/etc.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum TierSelection {
     /// Host memory: standard `Dram` or persistent.
     Host,

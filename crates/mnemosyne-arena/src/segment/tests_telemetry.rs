@@ -172,10 +172,10 @@ fn test_reset_segment_pool_propagates_correct_bounds() {
     // (options.rs suppresses retention to keep leak evidence focused), which
     // would leave nothing for `reset_segment_pool` to reset and fail the
     // call-count assertion without any defect being present.
-    set_options(MnemosyneOptions {
-        max_retained_segments: mnemosyne_core::constants::MAX_RETAINED_SEGMENTS_LIMIT,
-        ..Default::default()
-    });
+    set_options(
+        MnemosyneOptions::default()
+            .with_max_retained_segments(mnemosyne_core::constants::MAX_RETAINED_SEGMENTS_LIMIT),
+    );
 
     while ResetRecordingBackend::global_segment_pool().pop().is_some() {}
     RESET_CALLS.store(0, Ordering::Relaxed);

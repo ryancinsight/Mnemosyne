@@ -12,6 +12,7 @@ use crate::constants::{MAX_SMALL_ALLOC_SIZE, NUM_SIZE_CLASSES};
 /// individual lookup functions — convenient when a consumer needs multiple
 /// fields for the same class without repeated calls.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[non_exhaustive]
 pub struct SizeClassInfo {
     /// Block size in bytes for this class.
     pub block_size: usize,

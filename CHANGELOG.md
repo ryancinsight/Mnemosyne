@@ -1,5 +1,25 @@
 # Changelog
 
+## Unreleased
+
+### Breaking
+- [minor] `#[non_exhaustive]` on the stats, options and result types that can
+  grow, so a later field or variant is a compatible change: core
+  `MnemosyneOptions`, `OccupancyLimits`, `SizeClassInfo`; backend
+  `BackendMemoryStats`; arena `HugePoolStats`, `SegmentRelease`; local
+  `SizeClassOccupancy`, `ThreadAllocatorStats`, `DeallocPath`; heap
+  `TierSelection`; decay `DecayInterval`; prof `Sample`; facade `MemoryStats`,
+  `AllocationDelta`, `AllocationAttempts`. Fields stay public to read and
+  assign; only struct literals, `..base` updates and exhaustive matches outside
+  the defining crate stop compiling. Migrate with `Default` plus the new
+  `with_*` setters, or with a wildcard match arm.
+- [minor] core `MnemosyneOptions` gains `const fn` setters
+  `with_max_retained_segments`, `with_purge_cadence` and `with_hugepage_hint`;
+  facade `AllocationDelta` and `AllocationAttempts` gain one `with_*` setter per
+  field.
+- [patch] core `Route`, `FreedExtent` and arena `AcquiredSegment` stay closed,
+  and their docs now say why.
+
 ## Mnemosyne 0.14.1 cohort - 2026-12-25
 
 Publishes `mnemosyne-memory-core` `0.6.1`, `mnemosyne-backend` `0.8.1`,

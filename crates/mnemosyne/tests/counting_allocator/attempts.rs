@@ -43,12 +43,13 @@ fn failed_requests_leave_success_counts_and_original_block_intact() {
         assert_eq!(successes, AllocationDelta::default());
         assert_eq!(
             attempts,
-            Some(AllocationAttempts {
-                alloc: 1,
-                alloc_zeroed: 1,
-                realloc: 1,
-                requested_bytes: 47,
-            })
+            Some(
+                AllocationAttempts::default()
+                    .with_alloc(1)
+                    .with_alloc_zeroed(1)
+                    .with_realloc(1)
+                    .with_requested_bytes(47)
+            )
         );
     }
 }
@@ -83,22 +84,20 @@ fn full_targets_are_independent_of_net_growth_and_releases() {
     assert_eq!(counts.operations(), 5);
     assert_eq!(
         counts,
-        AllocationAttempts {
-            alloc: 1,
-            alloc_zeroed: 1,
-            realloc: 3,
-            requested_bytes: 105
-        }
+        AllocationAttempts::default()
+            .with_alloc(1)
+            .with_alloc_zeroed(1)
+            .with_realloc(3)
+            .with_requested_bytes(105)
     );
     assert_eq!(
         successes,
-        AllocationDelta {
-            allocations: 2,
-            deallocations: 2,
-            reallocations: 3,
-            bytes_allocated: 73,
-            bytes_deallocated: 73
-        }
+        AllocationDelta::default()
+            .with_allocations(2)
+            .with_deallocations(2)
+            .with_reallocations(3)
+            .with_bytes_allocated(73)
+            .with_bytes_deallocated(73)
     );
     assert_eq!(successes.bytes_retained(), 0);
 }

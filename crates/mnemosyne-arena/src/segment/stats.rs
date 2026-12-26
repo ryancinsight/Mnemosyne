@@ -51,6 +51,7 @@ pub struct ArenaMemoryStats {
 
 /// Outcome of attempting to release a segment mapping.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[non_exhaustive]
 pub enum SegmentRelease {
     /// The backend confirmed release of the OS mapping.
     Released,

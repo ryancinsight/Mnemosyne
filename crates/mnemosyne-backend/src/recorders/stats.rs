@@ -24,6 +24,7 @@ static HUGEPAGE_HINT_CALLS: AtomicUsize = AtomicUsize::new(0);
 
 /// Snapshot of OS mappings requested by Mnemosyne.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[non_exhaustive]
 pub struct BackendMemoryStats {
     /// Address space currently mapped from the OS, in bytes.
     ///

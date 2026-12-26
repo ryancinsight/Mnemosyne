@@ -7,6 +7,7 @@ use super::{GlobalHugePool, GlobalSegmentPool};
 ///
 /// All fields are individually relaxed reads; not jointly consistent.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[non_exhaustive]
 pub struct HugePoolStats {
     /// Huge blocks currently held in the warm cache.
     pub retained_blocks: usize,

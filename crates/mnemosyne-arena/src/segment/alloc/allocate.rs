@@ -155,6 +155,9 @@ pub(crate) unsafe fn decommit_mapping_slack<B: mnemosyne_core::MemoryBackend>(
 /// other threads may still read, write, or free, so it may be adopted but
 /// never returned to the free pool or the OS until every one of its pages is
 /// empty.
+///
+/// Closed by design, not `#[non_exhaustive]`: callers match it exhaustively so
+/// that every orphan is adopted, and a wildcard arm would let one be freed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AcquiredSegment {
     /// A freshly mapped or pool-reinitialized segment with no live allocation.

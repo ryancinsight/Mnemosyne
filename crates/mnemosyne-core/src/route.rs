@@ -74,6 +74,9 @@ impl Default for SizeClass {
 }
 
 /// Where a validated request is served from.
+///
+/// Closed by design, not `#[non_exhaustive]`: the three routes partition every
+/// request size.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Route {
     /// A small size class. The block stride is [`SizeClass::block_size`].
