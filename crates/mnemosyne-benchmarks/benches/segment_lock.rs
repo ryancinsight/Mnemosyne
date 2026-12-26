@@ -21,7 +21,8 @@ use std::thread::{self, JoinHandle};
 use cache_aligned::{
     CacheAlignedAtomicUsize, CacheAlignedSegmentLock, TaggedHead, TaggedStackState,
 };
-use criterion::{Criterion, Throughput, black_box, criterion_group, criterion_main};
+use criterion::{Criterion, Throughput, criterion_group, criterion_main};
+use std::hint::black_box;
 
 const WORKERS: usize = 4;
 const OPERATIONS: usize = 1_000;

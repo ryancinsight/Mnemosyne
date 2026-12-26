@@ -1,12 +1,13 @@
 #![cfg_attr(nightly_tls_active, feature(thread_local))]
 
-use criterion::{Criterion, black_box, criterion_group, criterion_main};
+use criterion::{Criterion, criterion_group, criterion_main};
 use mnemosyne_backend::MemoryBackendWrapper;
 use mnemosyne_core::os_tls::{AtomicOsTlsKey, NO_KEY};
 use mnemosyne_local::LocalAllocatorSlot;
 use mnemosyne_local::tls::{
     AsmTls, CachedCellTls, NativeOsTls, StandardTls, TlsProvider, TlsSlotAccess,
 };
+use std::hint::black_box;
 
 std::thread_local! {
     static DUMMY_SLOT: LocalAllocatorSlot<MemoryBackendWrapper> = const { LocalAllocatorSlot::new() };
