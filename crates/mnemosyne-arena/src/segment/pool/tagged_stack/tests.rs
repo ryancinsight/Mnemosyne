@@ -178,9 +178,12 @@ fn take_all_detaches_chain_and_count() {
 /// pairs and 4 workers the run takes 2,012 lock acquisitions, about 45% of
 /// which found the lock held (850 to 947 over seeds 0 to 3). A stack with the
 /// lock and the head tag removed fails the conservation assertion on 12 of 12
-/// seeds at 100 pairs and at 250, but on 1 of 12 at 5 pairs, so 250 sits 2.5x
-/// above the point where detection saturates. Four workers stay: two detect
-/// it on 9 of 12 seeds at 250. Exhaustive interleavings are
+/// seeds at 100 pairs, but on 1 of 12 at 5 pairs. At 250 pairs it fails a
+/// conservation assertion on every one of `k = 299` seeds (`-Zmiri-seed=0` to
+/// `298`; 297 lose a segment, 2 drain one twice), so
+/// with confidence `1 - α = 0.95` the chance that one Miri seed misses that
+/// mutant is below `1 - α^(1/k) ≈ 0.010` (MN-MIRI-STRESS-BOUND). Four workers
+/// stay: two detect it on 9 of 12 seeds at 250. Exhaustive interleavings are
 /// `verification/loom/tests/loom_tagged_stack.rs`'s job, not this test's.
 const STRESS_PAIRS_PER_WORKER: usize = if cfg!(miri) { 250 } else { 20_000 };
 
