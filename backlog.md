@@ -14,7 +14,7 @@ planned from Memory 0.10.2 were retired on 2026-12-26; they stay in git history
 
 <a id="MN-RESCUE-QUEUE"></a>
 - [x] [correctness] **MN-RESCUE-QUEUE — port rescue PR #190 onto main in slices.** done 2026-12-26 (tests and docs; no release).
-  Of #190's hunks, 84 are on main in equivalent form and 9 are obsolete: rustfmt-only hunks, and `tls/os_helpers.rs` and `tls/native.rs`, which main removed or rewrote. The build-util test split is ported, and the directive logic it tested is now a private `nightly_tls_directives(feature_enabled, rustc_is_nightly)` with three tests of its own. #190's public `nightly_tls_directives() -> Vec<..>` replacing `emit_nightly_tls_cfg` is rejected, since it breaks the published 0.2.1 API for a gain the private helper already gives. Its `rerun-if-env-changed=RUSTC` line stays out, as main dropped it on purpose. Classification: `.task-notes` rescue-classification (thread cmsg_01EtkXtugebXbAiJDRhcvt9mDk7HGBxW9e4AnbpS1C2H2Z).
+  Of #190's hunks, 84 are on main in equivalent form and 9 are obsolete: rustfmt-only hunks, and `tls/os_helpers.rs` and `tls/native.rs`, which main removed or rewrote. The build-util test split is ported, and the directive logic it tested is now a private `nightly_tls_directives(feature_enabled, rustc_is_nightly)` with three tests of its own. #190's public `nightly_tls_directives() -> Vec<..>` replacing `emit_nightly_tls_cfg` is rejected, since it breaks the published 0.2.1 API for a gain the private helper already gives. Its `rerun-if-env-changed=RUSTC` line stays out, as main dropped it on purpose. The per-hunk classification is in PR #421's description.
 
 <a id="MN-RESCUE-REFS"></a>
 - [ ] [correctness] **MN-RESCUE-REFS — dispose of rescue refs that have no open PR or item.**
