@@ -12,8 +12,10 @@ use std::thread;
 use mnemosyne::ScratchPool;
 use mnemosyne::counting::measure;
 
-/// Transform sizes of one workload, largest last so growth headroom is visible.
-const WORKLOAD: [usize; 3] = [1_024, 4_096, 16_384];
+/// Transform sizes of one workload, largest last. Geometric growth from 3,000
+/// to 5,000 elements leaves capacity above the largest request, so `release`
+/// has headroom to return (sizes that land on a power of two leave none).
+const WORKLOAD: [usize; 3] = [1_024, 3_000, 5_000];
 
 thread_local! {
     static POOL: ScratchPool<f64> = const { ScratchPool::new() };
@@ -57,7 +59,10 @@ fn bounded_worker_scratch_keeps_the_working_set_and_returns_the_rest() {
             "first pass sizes the slots"
         );
         let after_cold = retained_bytes();
-        assert!(after_cold >= working_set);
+        assert!(
+            after_cold > working_set,
+            "growth leaves headroom: {after_cold} vs {working_set}"
+        );
 
         let ((), warm) = measure(|| run_workload(true));
         assert_eq!(
@@ -77,6 +82,10 @@ fn bounded_worker_scratch_keeps_the_working_set_and_returns_the_rest() {
         assert_eq!(
             release.allocations, 0,
             "release itself allocates nothing new"
+        );
+        assert!(
+            release.reallocations + release.deallocations > 0,
+            "release gives memory back: {release:?}"
         );
         assert_eq!(
             release.bytes_deallocated - release.bytes_allocated,
