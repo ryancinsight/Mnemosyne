@@ -222,14 +222,18 @@ impl<'brand, 'heap, T, P: AllocPolicy, B: HasSegmentPool + LocalAllocatorSelecto
         for<'token> &'token mut Permit: WritePermit<'brand>,
         T: Clone,
     {
-        if new_len > self.len {
-            self.reserve(token, new_len - self.len)?;
-            while self.len < new_len {
-                self.push_unchecked(value.clone());
-            }
-        } else {
+        if new_len <= self.len {
             self.truncate(new_len);
+            return Ok(());
         }
+        let extra = new_len - self.len;
+        self.reserve(token, extra)?;
+        for _ in 1..extra {
+            self.push_unchecked(value.clone());
+        }
+        // Final reserved slot (`extra >= 1`): move `value` directly to avoid
+        // one redundant clone.
+        self.push_unchecked(value);
         Ok(())
     }
 
