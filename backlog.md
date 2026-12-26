@@ -14,7 +14,7 @@
 
 > **Superseded 2026-12-21:** the current version ladder is [docs/roadmap-1.0.md](docs/roadmap-1.0.md).
 > The sprint and per-crate tables below planned from Memory 0.10.2 and are kept
-> only until 0.14.3 retires them.
+> only until 0.14.2 retires them.
 
 Sprint versions are `mnemosyne-memory` targets. Components have their own version
 sequences below. A patch sprint can qualify an existing artifact or ship a
@@ -129,23 +129,14 @@ route before its first candidate bump in 0.11.2 and repeat the check in 0.12.2.
   basis: origin/main 75ee517b.
 
 <a id="MN-MIRI-STRESS-BOUND"></a>
-- [ ] [verification] **MN-MIRI-STRESS-BOUND — state the miss rate the Miri stress size supports.**
-  priority: verification; milestone: M-core-allocation; status: todo; needs: none; scope:
-  `crates/mnemosyne-arena/src/segment/pool/tagged_stack/tests.rs`.
-  **Outcome:** the doc of `STRESS_PAIRS_PER_WORKER` (`tests.rs:160-180`) gives a one-sided upper bound on the probability that one Miri seed misses a stack with the lock and the head tag removed,
-  from a stated seed count and confidence, in place of "250 sits 2.5x above the point where detection saturates". It records 12 of 12 seeds detecting at 250 pairs and names the seeds.
-  With zero misses in `k` independent seeds the per-seed miss probability is below `1 - α^(1/k)` at confidence `1 - α` (`k = 12`, `α = 0.05` gives 0.22; `k = 299` gives 0.01).
-  **Acceptance:** the doc states `k`, `α`, the seeds and the bound; a Miri run of the same mutant over those seeds fails the conservation assertion (`tests.rs:224-227`) on every one, recorded in the closing PR; the constant changes only if the stated bound is unacceptable for a stated reason.
-  **Next step:** choose `k` and `α`, then run the mutant over that many `-Zmiri-seed` values.
-  basis: origin/main 7f2d1b55130119790953a773b59a854b4f18c936.
+- [x] [verification] **MN-MIRI-STRESS-BOUND — state the miss rate the Miri stress size supports.** done 2026-12-26 (tests and docs; no release).
+  The doc of `STRESS_PAIRS_PER_WORKER` now states the bound: with the lock and the head tag removed from `TaggedSegmentStack` (`push_chain` and `pop_inner` take no lock; both CASes publish the untagged pointer), the stress test fails a conservation assertion on all `k = 299` seeds `0..=298` at 250 pairs (297 lose a segment, 2 drain one twice), so at `α = 0.05` the per-seed miss probability is below `1 - 0.05^(1/299) ≈ 0.010`. The constant stays at 250.
 
 <a id="MN-SCRATCH-RELEASE-2026-09-03"></a>
-### MN-SCRATCH-RELEASE-2026-09-03 — bound Apollo worker scratch retention — todo
-  priority: tightening; milestone: M-core-allocation; status: todo; needs: none; scope: `crates/mnemosyne-arena/src/scratch/`.
-  Folded from retired `checklist.md` (owner: unclaimed).
-  - Measure Apollo's long-lived worker scratch retention and confirm the second pass remains allocation-free.
-  - Select the consumer-controlled reclamation trigger without adding work to the `with_scratch` steady-state path.
-  - Verify release behavior with a paired retention/allocation probe.
+### MN-SCRATCH-RELEASE-2026-09-03 — bound Apollo worker scratch retention — done 2026-12-26 (tests and docs; no release)
+  - Measured with a paired probe on a long-lived worker thread (`crates/mnemosyne/tests/counting_allocator/scratch_retention.rs`), modelled on Apollo's thread-local pools borrowed at nested input/output depths: the second pass makes zero allocations and zero reallocations; `release` keeps each depth's largest request, returns exactly the growth headroom above it and allocates nothing; the pass after `release` is allocation-free again. Unbounded borrows are returned whole, and `reset` clears provisions.
+  - The reclamation trigger is the consumer's: `with_scratch_bounded` records provisions at no cost to the warm path, and `release`/`reset` run at quiescent points. Apollo (apollo-fft 0.34.1) calls `release` from a Moirai worker-idle hook.
+  - Apollo-side follow-ups, outside this repository: apollo-fft 0.34.1's idle hook releases its kernel and plan pools but not the four transport pools in `infrastructure/transport/transform/storage.rs`, and it still requires `mnemosyne-memory ^0.11`.
 
 ## Blocked
 
