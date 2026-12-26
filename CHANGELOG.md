@@ -13,12 +13,16 @@
   assign; only struct literals, `..base` updates and exhaustive matches outside
   the defining crate stop compiling. Migrate with `Default` plus the new
   `with_*` setters, or with a wildcard match arm.
-- [minor] core `MnemosyneOptions` gains `const fn` setters
+
+### Added
+- core `MnemosyneOptions` gains `const fn` setters
   `with_max_retained_segments`, `with_purge_cadence` and `with_hugepage_hint`;
   facade `AllocationDelta` and `AllocationAttempts` gain one `with_*` setter per
   field.
-- [patch] core `Route`, `FreedExtent` and arena `AcquiredSegment` stay closed,
-  and their docs now say why.
+
+### Documented
+- core `Route`, `FreedExtent` and arena `AcquiredSegment` stay closed, and
+  their docs now say why.
 
 ## Mnemosyne 0.14.1 cohort - 2026-12-25
 

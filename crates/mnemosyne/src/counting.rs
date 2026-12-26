@@ -112,6 +112,7 @@ macro_rules! with_setters {
         }
     };
 }
+#[cfg(feature = "allocation-attempts")]
 pub(crate) use with_setters;
 
 with_setters!(AllocationDelta {

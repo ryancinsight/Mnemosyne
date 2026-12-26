@@ -261,11 +261,12 @@ use mnemosyne::{configure, get_options, MnemosyneOptions};
 
 fn main() {
     // Configure options at runtime
-    configure(MnemosyneOptions {
-        max_retained_segments: 128,
-        purge_cadence: std::time::Duration::from_millis(100),
-        enable_hugepage_hint: true,
-    });
+    configure(
+        MnemosyneOptions::default()
+            .with_max_retained_segments(128)
+            .with_purge_cadence(std::time::Duration::from_millis(100))
+            .with_hugepage_hint(true),
+    );
 
     let opt = get_options();
     assert_eq!(opt.max_retained_segments, 128);

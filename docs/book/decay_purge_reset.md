@@ -60,11 +60,12 @@ handshake so shutdown and restart cannot lose a wake-up.
 ```rust,ignore
 use mnemosyne::MnemosyneOptions;
 
-mnemosyne::configure(MnemosyneOptions {
-    max_retained_segments: 1024,
-    purge_cadence: core::time::Duration::from_secs(5),
-    enable_hugepage_hint: true,
-});
+mnemosyne::configure(
+    MnemosyneOptions::default()
+        .with_max_retained_segments(1024)
+        .with_purge_cadence(core::time::Duration::from_secs(5))
+        .with_hugepage_hint(true),
+);
 ```
 
 `max_retained_segments` is clamped to the compile-time limit. `enable_hugepage_hint`
