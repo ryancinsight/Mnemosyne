@@ -63,8 +63,11 @@ pagemap's 512 MiB reservation is unavailable under Miri and wasm32.
 ## Bounds and evidence
 
 **Instrument.** `scripts/allocator_path_length.py measure
-benchmarks/allocator_path_lengths.json <build>` (PR #223) rebuilds each
-count: toolchain 1.97.0, target `x86_64-pc-windows-msvc`, the release profile
+benchmarks/allocator_path_lengths.json <build>` rebuilds each count. Both files
+live on PR #223's head (`git fetch origin pull/223/head`, commit `61c29fe`),
+not on `main`: the script needs a Windows MSVC host, and its recorded paths are
+fingerprinted against the builds below, so it measures those builds only. The
+settings: toolchain 1.97.0, target `x86_64-pc-windows-msvc`, the release profile
 without `strip`; every instruction on the path, every compare and branch, a
 call counted as one plus its callee; decisions keyed by function offset and
 guarded by a fingerprint of the function. One registry lookup is 15
