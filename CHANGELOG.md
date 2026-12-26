@@ -1,6 +1,17 @@
 # Changelog
 
-## Unreleased
+## Mnemosyne 0.15.0 cohort - 2026-12-26
+
+Publishes `mnemosyne-memory` `0.15.0`, `mnemosyne-memory-core` `0.7.0`,
+`mnemosyne-backend` `0.9.0`, `mnemosyne-arena` `0.12.0`,
+`mnemosyne-local` `0.12.0`, `mnemosyne-heap` `0.12.0`, `mnemosyne-decay`
+`0.8.0`, `mnemosyne-prof` `0.6.0` and `mnemosyne-hardened` `0.6.0` with the
+breaking change below. `mnemosyne-c-shim` `0.6.0` changes no API but moves its
+core, backend, local and prof requirements to their new lines, so it takes a
+minor: a 0.5 patch would let a 0.14 consumer load two allocator copies. Downstream, asclepius's
+`tests/allocation_instrument.rs` builds an `AllocationDelta` with `..default()`;
+it migrates to `AllocationDelta::default().with_allocations(..)` and the other
+setters when it moves to 0.15.
 
 ### Breaking
 - [minor] `#[non_exhaustive]` on the stats, options and result types that can
