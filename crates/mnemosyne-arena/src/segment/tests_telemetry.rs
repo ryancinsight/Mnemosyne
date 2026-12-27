@@ -18,7 +18,9 @@ static DECOMMIT_POOLS: BackendPools = BackendPools::new();
 static DECOMMIT_CALLS: AtomicUsize = AtomicUsize::new(0);
 static DECOMMIT_BYTES: AtomicUsize = AtomicUsize::new(0);
 
-impl MemoryBackend for DecommitRecordingBackend {
+// SAFETY: test-only telemetry-recording MemoryBackend; preserves allocation
+// and release-reporting invariants for the test fixtures.
+unsafe impl MemoryBackend for DecommitRecordingBackend {
     const SUPPORTS_DECOMMIT: bool = true;
 
     unsafe fn allocate(size: usize) -> *mut u8 {
@@ -120,7 +122,9 @@ static RESET_CALLS: AtomicUsize = AtomicUsize::new(0);
 static LAST_RESET_PTR: AtomicUsize = AtomicUsize::new(0);
 static LAST_RESET_SIZE: AtomicUsize = AtomicUsize::new(0);
 
-impl MemoryBackend for ResetRecordingBackend {
+// SAFETY: test-only telemetry-recording MemoryBackend; preserves allocation
+// and release-reporting invariants for the test fixtures.
+unsafe impl MemoryBackend for ResetRecordingBackend {
     const SUPPORTS_PAGE_RESET: bool = true;
 
     unsafe fn allocate(size: usize) -> *mut u8 {

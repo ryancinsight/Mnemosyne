@@ -76,7 +76,11 @@ fn vm_args_valid(ptr: *mut u8, size: usize) -> bool {
 /// on this target and the `backends` module re-exports it without an alias.
 pub struct DefaultBackend;
 
-impl mnemosyne_core::MemoryBackend for DefaultBackend {
+// SAFETY: backed by Win32 VirtualAlloc/VirtualFree/VirtualProtect; successful
+// allocations return unique page-aligned committed reservations, deallocate
+// returns true only on VirtualFree success, and reset/decommit/commit/guard
+// preserve the surrounding reservation.
+unsafe impl mnemosyne_core::MemoryBackend for DefaultBackend {
     const SUPPORTS_PAGE_RESET: bool = !cfg!(miri);
     const SUPPORTS_MAKE_GUARD: bool = !cfg!(miri);
     const SUPPORTS_DECOMMIT: bool = !cfg!(miri);

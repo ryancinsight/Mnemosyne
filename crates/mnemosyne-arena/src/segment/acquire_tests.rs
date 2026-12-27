@@ -29,7 +29,9 @@ static WATCHED_RELEASES: AtomicUsize = AtomicUsize::new(0);
 /// Serializes the tests: they share the backend's pools and counters.
 static ORPHAN_WATCH_LOCK: Mutex<()> = Mutex::new(());
 
-impl MemoryBackend for OrphanWatchBackend {
+// SAFETY: test-only wrapper delegating real mappings to DefaultBackend while
+// observing orphan release outcomes.
+unsafe impl MemoryBackend for OrphanWatchBackend {
     unsafe fn allocate(size: usize) -> *mut u8 {
         let layout = std::alloc::Layout::from_size_align(size, SEGMENT_ALIGN)
             .expect("invariant: SEGMENT_ALIGN is a power of two and mappings are non-empty");

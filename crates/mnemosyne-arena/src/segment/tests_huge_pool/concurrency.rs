@@ -279,7 +279,9 @@ fn huge_pool_purge_retains_segments_when_unmap_returns_false() {
     static REFUSE_UNMAP: AtomicBool = AtomicBool::new(true);
 
     struct RefusingPurgeBackend;
-    impl MemoryBackend for RefusingPurgeBackend {
+    // SAFETY: test-only stub returning a fabricated non-dereferenced address
+    // for refused-release/purge tests; never handed to dereferencing callers.
+    unsafe impl MemoryBackend for RefusingPurgeBackend {
         unsafe fn allocate(_size: usize) -> *mut u8 {
             core::ptr::without_provenance_mut(FABRICATED_PURGE)
         }

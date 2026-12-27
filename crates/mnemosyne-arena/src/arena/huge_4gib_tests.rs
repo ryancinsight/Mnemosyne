@@ -10,7 +10,9 @@ static POOLS: BackendPools = BackendPools::new();
 static DEALLOC_CALLS: AtomicUsize = AtomicUsize::new(0);
 static LAST_DEALLOC_SIZE: AtomicUsize = AtomicUsize::new(0);
 
-impl MemoryBackend for MmapNoReserveBackend {
+// SAFETY: Linux test-only backend using mmap(MAP_NORESERVE)/munmap; returns
+// unique page-aligned mappings and reports true only when munmap succeeds.
+unsafe impl MemoryBackend for MmapNoReserveBackend {
     unsafe fn allocate(size: usize) -> *mut u8 {
         // SAFETY: Anonymous private MAP_NORESERVE mapping reserves virtual
         // address space without backing physical RAM; MAP_FAILED is mapped to null.

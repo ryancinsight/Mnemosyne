@@ -30,7 +30,9 @@ pub(super) struct FailingReleaseBackend;
 static FAILING_POOLS: BackendPools = BackendPools::new();
 static FAILING_DEALLOC_CALLS: AtomicUsize = AtomicUsize::new(0);
 
-impl MemoryBackend for FailingReleaseBackend {
+// SAFETY: test-only MemoryBackend exercising failure/guard recording paths;
+// preserves contract for any live allocations handed to callers.
+unsafe impl MemoryBackend for FailingReleaseBackend {
     unsafe fn allocate(_size: usize) -> *mut u8 {
         core::ptr::null_mut()
     }
@@ -86,7 +88,9 @@ fn guard_recording_window() -> std::sync::MutexGuard<'static, ()> {
 }
 
 #[cfg(any(feature = "segment-tail-guards", feature = "segment-header-guards"))]
-impl MemoryBackend for GuardRecordingBackend {
+// SAFETY: test-only MemoryBackend exercising failure/guard recording paths;
+// preserves contract for any live allocations handed to callers.
+unsafe impl MemoryBackend for GuardRecordingBackend {
     const SUPPORTS_MAKE_GUARD: bool = true;
 
     unsafe fn allocate(size: usize) -> *mut u8 {
@@ -411,7 +415,9 @@ struct FirstAllocationFailsBackend;
 static FIRST_ALLOCATION_FAILS_POOLS: BackendPools = BackendPools::new();
 static FIRST_ALLOCATION_FAILS_CALLS: AtomicUsize = AtomicUsize::new(0);
 
-impl MemoryBackend for FirstAllocationFailsBackend {
+// SAFETY: test-only MemoryBackend exercising failure/guard recording paths;
+// preserves contract for any live allocations handed to callers.
+unsafe impl MemoryBackend for FirstAllocationFailsBackend {
     unsafe fn allocate(size: usize) -> *mut u8 {
         // Simulate a transient OS allocation failure (e.g. a working-set
         // spike the retained pool is holding address space against) on the
