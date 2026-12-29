@@ -163,7 +163,7 @@ dependencies = [
 
 [[package]]
 name = "mnemosyne-backend"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "libc",
  "mnemosyne-memory-core",
@@ -219,7 +219,7 @@ dependencies = [
 
 [[package]]
 name = "mnemosyne-memory-core"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "aequitas",
  "libc",
@@ -229,7 +229,7 @@ dependencies = [
 
 [[package]]
 name = "mnemosyne-prof"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "backtrace",
  "mnemosyne-build-util",

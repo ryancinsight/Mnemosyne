@@ -20,9 +20,9 @@ crate-type = ["lib", "cdylib"]
 [dependencies]
 libc = { version = "0.2", default-features = false }
 mnemosyne-local = { path = "../mnemosyne-local", version = "0.13.0" }
-mnemosyne-core = { package = "mnemosyne-memory-core", path = "../mnemosyne-core", version = "0.7.0" }
-mnemosyne-backend = { path = "../mnemosyne-backend", version = "0.9.0" }
-mnemosyne-prof = { path = "../mnemosyne-prof", version = "0.6.0" }
+mnemosyne-core = { package = "mnemosyne-memory-core", path = "../mnemosyne-core", version = "0.8.0" }
+mnemosyne-backend = { path = "../mnemosyne-backend", version = "0.10.0" }
+mnemosyne-prof = { path = "../mnemosyne-prof", version = "0.7.0" }
 
 [features]
 nightly_tls = ["mnemosyne-prof/nightly_tls"]
