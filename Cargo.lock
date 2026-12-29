@@ -19,9 +19,9 @@ checksum = "320119579fcad9c21884f5c4861d16174d0e06250625266f50fe6898340abefa"
 
 [[package]]
 name = "aequitas"
-version = "0.14.0"
+version = "0.14.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c9d3de224411dfa8748443c096de82a673a875611ce6e506381d4e777651bba3"
+checksum = "01a9056974be1a07c31c70e1dc112e510618acc9bf03ed5232537091709d2013"
 dependencies = [
  "eunomia",
  "typenum",
@@ -228,11 +228,10 @@ checksum = "0e9c71c2167ca323c882b99918929403426e2373ea17242ff5653e0d5e1058be"
 
 [[package]]
 name = "eunomia"
-version = "0.13.18"
+version = "0.14.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "66b927aee7e1ebe3a99fe9de2bce11520de8fe940a06a486f8f7331e01534608"
+checksum = "620c451f2d519bc3fe36957d1dd0f94ddf2e65bf08dd4ede4bc99406bbe5e21e"
 dependencies = [
- "bytemuck",
  "libm",
 ]
 
@@ -444,7 +443,7 @@ dependencies = [
 
 [[package]]
 name = "mnemosyne-memory-core"
-version = "0.7.0"
+version = "0.7.1"
 dependencies = [
  "aequitas",
  "libc",
