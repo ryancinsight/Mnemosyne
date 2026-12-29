@@ -228,9 +228,9 @@ checksum = "0e9c71c2167ca323c882b99918929403426e2373ea17242ff5653e0d5e1058be"
 
 [[package]]
 name = "eunomia"
-version = "0.13.8"
+version = "0.13.18"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "addb0f939616efdb018312f018e677fbd090718284a7a3dd68abbf98a8dbff96"
+checksum = "66b927aee7e1ebe3a99fe9de2bce11520de8fe940a06a486f8f7331e01534608"
 dependencies = [
  "bytemuck",
  "libm",
@@ -329,7 +329,7 @@ dependencies = [
 
 [[package]]
 name = "mnemosyne-arena"
-version = "0.12.0"
+version = "0.12.1"
 dependencies = [
  "bytemuck",
  "eunomia",
@@ -430,7 +430,7 @@ dependencies = [
 
 [[package]]
 name = "mnemosyne-memory"
-version = "0.15.0"
+version = "0.15.1"
 dependencies = [
  "eunomia",
  "mnemosyne-arena",
