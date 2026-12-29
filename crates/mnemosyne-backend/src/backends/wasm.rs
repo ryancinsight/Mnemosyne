@@ -16,7 +16,10 @@ use mnemosyne_core::MemoryBackend;
 /// target and the `backends` module re-exports it without an alias.
 pub struct DefaultBackend;
 
-impl MemoryBackend for DefaultBackend {
+// SAFETY: delegates to Rust's global allocator with page-aligned Layout for
+// unique live regions, returns true only on released allocations, and keeps
+// all optional reset/decommit/guard capability flags false.
+unsafe impl MemoryBackend for DefaultBackend {
     /// WebAssembly has no portable page-reset primitive.
     const SUPPORTS_PAGE_RESET: bool = false;
     /// WebAssembly has no portable memory-protection primitive.

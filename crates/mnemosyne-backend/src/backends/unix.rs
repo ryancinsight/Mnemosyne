@@ -160,7 +160,10 @@ impl DefaultBackend {
     }
 }
 
-impl mnemosyne_core::MemoryBackend for DefaultBackend {
+// SAFETY: backed by POSIX mmap/munmap/madvise/mprotect; successful allocations
+// return unique page-aligned anonymous private mappings, deallocate returns
+// true only on munmap == 0, and advisory/guard ops keep the mapping reserved.
+unsafe impl mnemosyne_core::MemoryBackend for DefaultBackend {
     const SUPPORTS_PAGE_RESET: bool = cfg!(any(
         target_os = "linux",
         target_os = "macos",

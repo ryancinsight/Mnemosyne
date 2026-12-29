@@ -9,7 +9,9 @@ pub(super) static DEALLOC_COUNT: AtomicUsize = AtomicUsize::new(0);
 pub(super) static MOCK_POOLS: mnemosyne_arena::segment::pool::BackendPools =
     mnemosyne_arena::segment::pool::BackendPools::new();
 
-impl MemoryBackend for MockBackend {
+// SAFETY: test-only mock backed by aligned host allocations; preserves live
+// mapping uniqueness and accurate release reporting for local_alloc tests.
+unsafe impl MemoryBackend for MockBackend {
     unsafe fn allocate(size: usize) -> *mut u8 {
         ALLOC_COUNT.fetch_add(1, Ordering::SeqCst);
         // SAFETY: delegate to DefaultBackend

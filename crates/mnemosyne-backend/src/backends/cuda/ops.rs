@@ -163,7 +163,9 @@ pub(super) unsafe fn managed_raw_free(free_sym: *mut c_void, ptr: *mut u8) -> co
 
 macro_rules! impl_device_tier_backend {
     ($backend:ty) => {
-        impl mnemosyne_core::MemoryBackend for $backend {
+        // SAFETY: delegates to the shared device tier pool keyed by backend
+        // type, preserving CUDA allocation uniqueness and release reporting.
+        unsafe impl mnemosyne_core::MemoryBackend for $backend {
             const SUPPORTS_PAGE_RESET: bool = CudaDeviceBackend::SUPPORTS_PAGE_RESET;
             const SUPPORTS_MAKE_GUARD: bool = CudaDeviceBackend::SUPPORTS_MAKE_GUARD;
             const SUPPORTS_DECOMMIT: bool = CudaDeviceBackend::SUPPORTS_DECOMMIT;
@@ -196,7 +198,10 @@ macro_rules! impl_device_tier_backend {
 
 macro_rules! impl_cuda_memory_backend {
     ($backend:ty) => {
-        impl mnemosyne_core::MemoryBackend for $backend {
+        // SAFETY: backed by CUDA driver allocations (with registered host
+        // fallback when unavailable); reports true only when release succeeds
+        // and leaves optional reset/guard/decommit flags false.
+        unsafe impl mnemosyne_core::MemoryBackend for $backend {
             /// Allocates CUDA-backed memory. Returns null on failure.
             ///
             /// # Safety

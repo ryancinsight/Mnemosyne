@@ -13,7 +13,9 @@ static FAILING_HUGE_POOLS: BackendPools = BackendPools::new();
 static FAILING_HUGE_DEALLOC_CALLS: AtomicUsize = AtomicUsize::new(0);
 static TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-impl MemoryBackend for FailingHugeReleaseBackend {
+// SAFETY: test-only MemoryBackend exercising huge-allocation release and
+// decommit telemetry; preserves contract for live test mappings.
+unsafe impl MemoryBackend for FailingHugeReleaseBackend {
     unsafe fn allocate(_size: usize) -> *mut u8 {
         core::ptr::null_mut()
     }
@@ -243,7 +245,9 @@ static COMMIT_HUGE_CALLS: AtomicUsize = AtomicUsize::new(0);
 static COMMIT_HUGE_BYTES: AtomicUsize = AtomicUsize::new(0);
 static FAIL_COMMIT: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 
-impl MemoryBackend for DecommitRecordingHugeBackend {
+// SAFETY: test-only MemoryBackend exercising huge-allocation release and
+// decommit telemetry; preserves contract for live test mappings.
+unsafe impl MemoryBackend for DecommitRecordingHugeBackend {
     const SUPPORTS_DECOMMIT: bool = true;
 
     unsafe fn allocate(size: usize) -> *mut u8 {

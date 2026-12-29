@@ -178,7 +178,9 @@ mod tests {
     /// Hands out the fabricated mapping address, counting calls.
     struct FabricatedBackend;
 
-    impl MemoryBackend for FabricatedBackend {
+    // SAFETY: test-only stub returning non-dereferenced addresses to exercise
+    // mapping registry accounting, overflow checks, and refused releases.
+    unsafe impl MemoryBackend for FabricatedBackend {
         unsafe fn allocate(_size: usize) -> *mut u8 {
             ALLOCATE_CALLS.fetch_add(1, Ordering::Relaxed);
             core::ptr::without_provenance_mut(FABRICATED)
@@ -191,7 +193,9 @@ mod tests {
 
     struct OverflowBackend;
 
-    impl MemoryBackend for OverflowBackend {
+    // SAFETY: test-only stub returning non-dereferenced addresses to exercise
+    // mapping registry accounting, overflow checks, and refused releases.
+    unsafe impl MemoryBackend for OverflowBackend {
         unsafe fn allocate(size: usize) -> *mut u8 {
             core::ptr::without_provenance_mut(usize::MAX - size + 1)
         }
@@ -204,7 +208,9 @@ mod tests {
 
     struct RefusingFabricatedBackend;
 
-    impl MemoryBackend for RefusingFabricatedBackend {
+    // SAFETY: test-only stub returning non-dereferenced addresses to exercise
+    // mapping registry accounting, overflow checks, and refused releases.
+    unsafe impl MemoryBackend for RefusingFabricatedBackend {
         unsafe fn allocate(_size: usize) -> *mut u8 {
             core::ptr::without_provenance_mut(FABRICATED_REFUSED)
         }

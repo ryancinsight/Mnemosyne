@@ -42,7 +42,24 @@ pub use types::*;
 pub use validation::{is_valid_alloc_request, is_valid_layout_alloc_request};
 
 /// Trait defining the contract for low-level virtual memory mapping backends.
-pub trait MemoryBackend: Send + Sync + 'static {
+///
+/// # Safety
+///
+/// Implementors must uphold the virtual-memory invariants that allocators rely
+/// on without further runtime checks:
+///
+/// - `allocate(size)` returns either null or the base of a unique, live,
+///   read/write mapping of at least `size` bytes aligned to at least the system
+///   page size, disjoint from all other live mappings.
+/// - `deallocate(ptr, size)` returns `true` only when the OS confirmed the
+///   release of the exact mapping returned by `allocate`.
+/// - `page_reset`, `make_guard`, `decommit`, and `commit` do not invalidate
+///   the surrounding virtual reservation, and return `true` only when the OS
+///   confirmed the requested transition.
+/// - Capability constants (`SUPPORTS_PAGE_RESET`, `SUPPORTS_MAKE_GUARD`,
+///   `SUPPORTS_DECOMMIT`, `ENABLE_CPU_CACHE`) must not advertise unsupported
+///   guarantees.
+pub unsafe trait MemoryBackend: Send + Sync + 'static {
     /// Indicates whether the backend supports advisory page resetting.
     const SUPPORTS_PAGE_RESET: bool = false;
 

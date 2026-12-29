@@ -79,7 +79,10 @@ pub(crate) fn do_deallocate<B: MemoryBackend>(ptr: *mut u8, size: usize) -> bool
     released
 }
 
-impl MemoryBackend for MemoryBackendWrapper {
+// SAFETY: delegates every call to the underlying platform `DefaultBackend`,
+// preserving its mapping uniqueness, alignment, release-confirmation, and
+// capability-constant invariants while only recording telemetry.
+unsafe impl MemoryBackend for MemoryBackendWrapper {
     const SUPPORTS_PAGE_RESET: bool = DefaultBackend::SUPPORTS_PAGE_RESET;
     const SUPPORTS_MAKE_GUARD: bool = DefaultBackend::SUPPORTS_MAKE_GUARD;
     const SUPPORTS_DECOMMIT: bool = DefaultBackend::SUPPORTS_DECOMMIT;
