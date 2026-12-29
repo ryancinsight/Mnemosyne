@@ -1,5 +1,25 @@
 # Changelog
 
+## Mnemosyne 0.16.0 cohort - 2026-12-29
+
+Publishes `mnemosyne-memory` `0.16.0`, `mnemosyne-memory-core` `0.8.0`,
+`mnemosyne-backend` `0.10.0`, `mnemosyne-arena` `0.13.0`,
+`mnemosyne-local` `0.13.0`, `mnemosyne-heap` `0.13.0`, `mnemosyne-decay`
+`0.9.0`, `mnemosyne-prof` `0.7.0`, `mnemosyne-hardened` `0.7.0`, and
+`mnemosyne-c-shim` `0.7.0` (`c-shim` takes a minor because it raises its core,
+backend, local, and prof requirements to their new lines).
+
+### Breaking
+- [minor] `mnemosyne_core::MemoryBackend` is now `pub unsafe trait MemoryBackend`
+  with an explicit `# Safety` implementor contract documenting mapping
+  uniqueness, page alignment, release confirmation, reservation preservation,
+  and capability-constant invariants (#426). External implementations must add
+  `unsafe impl MemoryBackend` with a `// SAFETY:` justification.
+
+### Fixed
+- [patch] `mnemosyne-heap`: check ZST overflow in `BrandedVec::reserve` and
+  move the final element correctly in `resize` (#425).
+
 ## Mnemosyne 0.15.0 cohort - 2026-12-26
 
 Publishes `mnemosyne-memory` `0.15.0`, `mnemosyne-memory-core` `0.7.0`,
