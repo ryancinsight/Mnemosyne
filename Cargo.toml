@@ -40,9 +40,9 @@ categories = ["memory-management", "no-std", "concurrency"]
 rust-version = "1.95"
 
 [workspace.dependencies]
-aequitas = { version = "0.14.0", default-features = false }
+aequitas = { version = "0.14.4", default-features = false }
 themis = { package = "themis-topology", version = "0.11.6", default-features = false, features = ["std"] }
-eunomia = { version = "0.13.18", default-features = false }
+eunomia = { version = "0.14.1", default-features = false }
 melinoe = { version = "0.10.2", default-features = false }
 
 # Dev/test keep line tables only: full DWARF dominates target/ size for an
