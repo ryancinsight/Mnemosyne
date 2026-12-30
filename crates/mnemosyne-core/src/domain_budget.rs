@@ -132,7 +132,10 @@ pub struct AtomicDomainBudget {
 impl AtomicDomainBudget {
     /// Construct a new domain budget initialized to zero reserved bytes.
     #[must_use]
-    pub const fn new(domain: MemoryDomainId, policy: DomainBudgetPolicy) -> Self {
+    pub const fn new(domain: MemoryDomainId, mut policy: DomainBudgetPolicy) -> Self {
+        if policy.soft_limit_bytes > policy.hard_limit_bytes {
+            policy.soft_limit_bytes = policy.hard_limit_bytes;
+        }
         Self {
             domain,
             policy,
@@ -267,5 +270,18 @@ mod tests {
             },
         );
         assert_eq!(budget.pressure(), DomainPressure::Normal);
+    }
+
+    #[test]
+    fn inverted_policy_clamps_soft_limit_to_hard_limit() {
+        let budget = AtomicDomainBudget::new(
+            MemoryDomainId::HOST_UNIFIED,
+            DomainBudgetPolicy {
+                soft_limit_bytes: 1000,
+                hard_limit_bytes: 500,
+            },
+        );
+        assert_eq!(budget.policy().soft_limit_bytes, 500);
+        assert_eq!(budget.policy().hard_limit_bytes, 500);
     }
 }

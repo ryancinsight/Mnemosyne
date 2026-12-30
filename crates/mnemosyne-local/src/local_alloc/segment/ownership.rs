@@ -80,6 +80,17 @@ impl<B: HasSegmentPool> ThreadAllocator<B> {
     /// Same contract as `push_owned_segment`.
     #[inline(always)]
     unsafe fn push_owned_segment_core(&mut self, segment: *mut Segment) {
+        #[cfg(all(windows, target_arch = "x86_64", not(miri), feature = "std_tls"))]
+        let allocator_ptr = {
+            let slot_ptr =
+                crate::tls_slot::active_owner_slot_for(self as *mut ThreadAllocator<B> as usize);
+            if slot_ptr.is_null() {
+                (self as *mut ThreadAllocator<B>).cast::<core::ffi::c_void>()
+            } else {
+                slot_ptr
+            }
+        };
+        #[cfg(not(all(windows, target_arch = "x86_64", not(miri), feature = "std_tls")))]
         let allocator_ptr = (self as *mut ThreadAllocator<B>).cast::<core::ffi::c_void>();
         // SAFETY: `segment` is the live caller-passed segment; `self` is the
         // owning allocator. The writes are not aliased by any concurrent accessor.

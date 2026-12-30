@@ -55,14 +55,14 @@ struct HipDeviceGuard {
 }
 
 impl HipDeviceGuard {
-    unsafe fn switch_to(target: i32) -> Self {
+    unsafe fn switch_to(target: i32) -> Option<Self> {
         let get_sym = loader::HIP_GET_DEVICE.load(Ordering::Acquire);
         let set_sym = loader::HIP_SET_DEVICE.load(Ordering::Acquire);
         if set_sym.is_null() {
-            return Self {
+            return (target == 0).then_some(Self {
                 previous: None,
                 set_sym,
-            };
+            });
         }
         type HipGetDeviceFn = unsafe extern "C" fn(*mut core::ffi::c_int) -> core::ffi::c_int;
         type HipSetDeviceFn = unsafe extern "C" fn(core::ffi::c_int) -> core::ffi::c_int;
@@ -80,12 +80,15 @@ impl HipDeviceGuard {
         if previous != Some(target) {
             // SAFETY: resolved `hipSetDevice` symbol.
             let hip_set_device: HipSetDeviceFn = unsafe { core::mem::transmute(set_sym) };
-            let _status = unsafe { hip_set_device(target) };
+            // SAFETY: `hipSetDevice` takes a device ordinal integer.
+            if unsafe { hip_set_device(target) } != 0 {
+                return None;
+            }
         }
-        Self {
+        Some(Self {
             previous: previous.filter(|&prev| prev != target),
             set_sym,
-        }
+        })
     }
 }
 
@@ -114,7 +117,9 @@ unsafe fn managed_alloc(size: usize) -> *mut u8 {
     }
     let device_ordinal = preferred_rocm_device();
     // SAFETY: switches thread-local active HIP device and restores on drop.
-    let _guard = unsafe { HipDeviceGuard::switch_to(device_ordinal) };
+    let Some(_guard) = (unsafe { HipDeviceGuard::switch_to(device_ordinal) }) else {
+        return core::ptr::null_mut();
+    };
     type HipMallocManagedFn =
         unsafe extern "C" fn(*mut *mut c_void, usize, u32) -> core::ffi::c_int;
     type HipFreeFn = unsafe extern "C" fn(*mut c_void) -> core::ffi::c_int;
@@ -167,6 +172,11 @@ unsafe fn pinned_alloc(size: usize) -> *mut u8 {
     if alloc_sym.is_null() || free_sym.is_null() {
         return core::ptr::null_mut();
     }
+    let device_ordinal = preferred_rocm_device();
+    // SAFETY: switches thread-local active HIP device and restores on drop.
+    let Some(_guard) = (unsafe { HipDeviceGuard::switch_to(device_ordinal) }) else {
+        return core::ptr::null_mut();
+    };
     type HipHostMallocFn = unsafe extern "C" fn(*mut *mut c_void, usize, u32) -> core::ffi::c_int;
     type HipHostFreeFn = unsafe extern "C" fn(*mut c_void) -> core::ffi::c_int;
     // SAFETY: resolved HIP host-pinned entry points.

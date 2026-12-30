@@ -167,6 +167,9 @@ pub unsafe fn thread_realloc<
     new_size: usize,
 ) -> *mut u8 {
     if !ptr.is_null() && new_size != 0 {
+        if P::MAX_ALLOC_SIZE_LIMIT != 0 && new_size > P::MAX_ALLOC_SIZE_LIMIT {
+            return core::ptr::null_mut();
+        }
         // SAFETY: `ptr` is non-null and allocator-owned per the caller's
         // `# Safety` contract; `realloc_can_reuse` only reads metadata.
         let can_reuse = unsafe { realloc_can_reuse(ptr, layout, new_size) };
@@ -244,10 +247,13 @@ pub unsafe fn thread_realloc<
             // same thread. The holder of that slot remains the authoritative owner
             // for the segment-local free-list mutation below.
             if !unsafe { crate::tls_slot::LocalAllocatorSlot::<B>::is_allocating(owner_slot) } {
-                let alloc = unsafe { &mut *(owner_slot as *mut ThreadAllocator<B>) };
                 unsafe {
                     crate::tls_slot::LocalAllocatorSlot::<B>::set_allocating(owner_slot, true)
                 };
+                // SAFETY: gate was false and is now armed above; `owner_slot`
+                // holds full `LocalAllocatorSlot` provenance and allocator is
+                // at offset 0.
+                let alloc = unsafe { &mut *(owner_slot as *mut ThreadAllocator<B>) };
                 // SAFETY: `segment` owns the free-list encoding and page
                 // randomization bits, so a standard-policy caller may still
                 // need to allocate/free under the owning hardened mode.

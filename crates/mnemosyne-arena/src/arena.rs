@@ -23,7 +23,8 @@ fn derive_large_or_huge_layout(size: usize, align: usize) -> Option<(usize, usiz
     let extra = core::cmp::max(align, ALLOC_PAGE_BYTES);
     let total_alloc_size = size
         .checked_add(SEGMENT_ALIGN)
-        .and_then(|val| val.checked_add(extra))?;
+        .and_then(|val| val.checked_add(extra))
+        .and_then(|val| checked_align_up(val, OS_PAGE_BYTES))?;
 
     if total_alloc_size <= MAX_ALLOC_SIZE {
         Some((total_alloc_size, align))

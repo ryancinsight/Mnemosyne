@@ -39,8 +39,11 @@ pub(super) static CUDA_DEVICE_ALLOCATIONS: CudaAllocationRegistry = CudaAllocati
 pub(super) static CUDA_HOST_PINNED_ALLOCATIONS: CudaAllocationRegistry =
     CudaAllocationRegistry::new();
 
-/// Records `ptr` in `registry`. Returns `false` when the table is full.
+/// Records `ptr` in `registry`. Returns `false` when `ptr` is null or the table is full.
 pub(super) fn register_cuda_ptr_in(registry: &CudaAllocationRegistry, ptr: *mut u8) -> bool {
+    if ptr.is_null() {
+        return false;
+    }
     let start_idx = (ptr as usize >> 12) % MAX_TRACKED_CUDA_ALLOCATIONS;
     for i in 0..MAX_TRACKED_CUDA_ALLOCATIONS {
         let idx = (start_idx + i) % MAX_TRACKED_CUDA_ALLOCATIONS;
@@ -73,6 +76,9 @@ pub(super) fn register_cuda_ptr_in(registry: &CudaAllocationRegistry, ptr: *mut 
 /// budget before the target slot is reached; the failed unregistration would
 /// then leak the CUDA allocation and permanently lose the slot.
 pub(super) fn unregister_cuda_ptr_in(registry: &CudaAllocationRegistry, ptr: *mut u8) -> bool {
+    if ptr.is_null() {
+        return false;
+    }
     let start_idx = (ptr as usize >> 12) % MAX_TRACKED_CUDA_ALLOCATIONS;
     for i in 0..MAX_TRACKED_CUDA_ALLOCATIONS {
         let idx = (start_idx + i) % MAX_TRACKED_CUDA_ALLOCATIONS;
@@ -236,5 +242,13 @@ mod tests {
             registry.count.load(Ordering::Acquire),
             MAX_TRACKED_CUDA_ALLOCATIONS
         );
+    }
+
+    #[test]
+    fn null_pointer_register_and_unregister_are_rejected_without_underflow() {
+        let registry = CudaAllocationRegistry::new();
+        assert!(!register_cuda_ptr_in(&registry, core::ptr::null_mut()));
+        assert!(!unregister_cuda_ptr_in(&registry, core::ptr::null_mut()));
+        assert_eq!(registry.count.load(Ordering::Acquire), 0);
     }
 }
