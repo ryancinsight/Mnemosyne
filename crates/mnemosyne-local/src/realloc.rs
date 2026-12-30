@@ -233,6 +233,7 @@ pub unsafe fn thread_realloc<
 
     let mut new_ptr = core::ptr::null_mut();
     let mut local_free_done = false;
+    let mut old_block_size = None;
 
     if is_old_small && let Some(class) = new_class {
         let slot_ptr = B::get_allocator_ptr_raw_for_policy::<P>();
@@ -268,6 +269,14 @@ pub unsafe fn thread_realloc<
                 new_ptr = allocated;
                 if !new_ptr.is_null() {
                     crate::bin_stats::record_alloc_with_size(class, new_adjusted);
+                    let old_class = {
+                        // SAFETY: `page` is the live page owning `ptr`;
+                        // `size_class` and `block_size` are written once at
+                        // page activation.
+                        let page_meta = unsafe { &*page };
+                        old_block_size = Some(page_meta.block_size);
+                        page_meta.size_class.index()
+                    };
                     unsafe {
                         // SAFETY: `new_ptr` is a fresh block of at least
                         // `new_adjusted` bytes; init writes only within it.
@@ -375,6 +384,7 @@ pub unsafe fn thread_realloc<
                             };
                         }
                     }
+                    crate::bin_stats::record_dealloc(old_class);
                     local_free_done = true;
                 }
                 // SAFETY: `owner_slot` is the owning allocator slot for the
@@ -396,7 +406,17 @@ pub unsafe fn thread_realloc<
         }
     }
 
-    if !local_free_done {
+    if local_free_done {
+        if let Some(block_size) = old_block_size
+            && mnemosyne_prof::has_free_work(ptr.addr())
+        {
+            mnemosyne_prof::on_free(ptr, mnemosyne_core::FreedExtent::Block(block_size));
+        }
+        mnemosyne_prof::on_alloc(new_ptr, mnemosyne_core::RequestedBytes::new(new_size));
+    } else {
+        // SAFETY: `ptr` and `new_ptr` are distinct live allocations covering at
+        // least `layout.size()` and `new_size` bytes respectively; `ptr` is
+        // freed once after copying.
         unsafe {
             core::ptr::copy_nonoverlapping(ptr, new_ptr, core::cmp::min(layout.size(), new_size));
             thread_free::<P, B>(ptr);

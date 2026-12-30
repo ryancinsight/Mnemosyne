@@ -130,4 +130,26 @@ mod tests {
         .join()
         .expect("late destructor thread panicked");
     }
+
+    #[test]
+    fn thread_free_layout_handles_small_fallback_huge_mapping() {
+        let _lock = TEST_LOCK.acquire();
+        std::thread::spawn(|| {
+            let outcome = with_tls_init_guard(|| {
+                // SAFETY: `with_tls_init_guard` forces `thread_alloc_layout`
+                // through `fallback_large_or_huge`, creating a direct mapping
+                // with `block_size == 0` for a small layout (`64, 16`).
+                unsafe {
+                    let ptr = crate::thread_alloc_layout::<StandardPolicy, Backend>(64, 16);
+                    assert!(!ptr.is_null());
+                    ptr.write_bytes(0x7E, 64);
+                    assert_eq!(*ptr.add(63), 0x7E);
+                    crate::thread_free_layout::<StandardPolicy, Backend>(ptr, 64, 16);
+                }
+            });
+            assert!(outcome.is_some());
+        })
+        .join()
+        .expect("fallback thread_free_layout thread panicked");
+    }
 }

@@ -58,15 +58,21 @@ pub(crate) fn alloc_numa<'brand, P: AllocPolicy>(
     })
 }
 
-pub(crate) fn free_numa<'brand, T: ?Sized>(
+pub(crate) fn free_numa<'brand, P: AllocPolicy, T: ?Sized>(
     block: BrandedBlock<'brand, T>,
     raw: NonNull<u8>,
     mapped_len: usize,
 ) {
     let _guard = NumaUnmapGuard { raw, mapped_len };
     // SAFETY: `block` is uniquely owned and `T::drop` runs before `_guard`
-    // unmaps the backing range, even if the destructor panics.
+    // scrubs and unmaps the backing range, even if the destructor panics.
     unsafe { core::ptr::drop_in_place(block.as_ptr()) };
+    if P::ENABLE_POISONING {
+        // SAFETY: `raw` owns `mapped_len` live writable bytes and `T::drop` has
+        // already completed; scrubbing prevents sensitive data from persisting
+        // before OS unmap.
+        unsafe { core::ptr::write_bytes(raw.as_ptr(), P::POISON_FREE_BYTE, mapped_len) };
+    }
 }
 
 pub(crate) fn realloc_numa<'brand, P: AllocPolicy, T: ?Sized>(
@@ -78,7 +84,7 @@ pub(crate) fn realloc_numa<'brand, P: AllocPolicy, T: ?Sized>(
     new_size: usize,
 ) -> Result<Option<TieredBlock<'brand, u8>>, TieredReallocError<'brand, T>> {
     if new_size == 0 {
-        free_numa(block.block, raw, mapped_len);
+        free_numa::<P, T>(block.block, raw, mapped_len);
         return Ok(None);
     }
     let Ok(new_layout) = Layout::from_size_align(new_size, layout.align()) else {
@@ -93,7 +99,10 @@ pub(crate) fn realloc_numa<'brand, P: AllocPolicy, T: ?Sized>(
     let old_ptr = block.block.as_ptr().cast::<u8>();
     let end = raw.addr().get().saturating_add(mapped_len);
     let usable = end.saturating_sub(old_ptr.addr());
-    if !old_ptr.addr().is_multiple_of(layout.align()) || layout.size() > usable {
+    if layout.size() == 0
+        || !old_ptr.addr().is_multiple_of(layout.align())
+        || layout.size() > usable
+    {
         return Err(TieredReallocError {
             block,
             reason: ReallocFailure::InvalidSourceLayout {
@@ -101,6 +110,12 @@ pub(crate) fn realloc_numa<'brand, P: AllocPolicy, T: ?Sized>(
                 alignment: layout.align(),
                 usable_size: usable,
             },
+        });
+    }
+    if P::MAX_ALLOC_SIZE_LIMIT != 0 && new_size > P::MAX_ALLOC_SIZE_LIMIT {
+        return Err(TieredReallocError {
+            block,
+            reason: ReallocFailure::AllocationFailed,
         });
     }
     let tier = block.tier();
@@ -134,8 +149,67 @@ pub(crate) fn realloc_numa<'brand, P: AllocPolicy, T: ?Sized>(
     unsafe {
         core::ptr::copy_nonoverlapping(old_ptr, new_block.as_ptr(), layout.size().min(new_size));
     }
+    if P::ENABLE_POISONING {
+        // SAFETY: `raw` owns `mapped_len` live writable bytes and the payload
+        // has already been copied into `new_block` above.
+        unsafe { core::ptr::write_bytes(raw.as_ptr(), P::POISON_FREE_BYTE, mapped_len) };
+    }
     // OS unmap failure cannot be recovered after copying into `new_block`.
     // SAFETY: `raw`/`mapped_len` come from `NumaBuffer::allocate_page_granular`.
     let _released = unsafe { DefaultBackend::deallocate(raw.as_ptr(), mapped_len) };
     Ok(Some(new_block))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{alloc_numa, free_numa, realloc_numa};
+    use crate::heap::ReallocFailure;
+    use crate::tier::MemoryTier;
+    use core::alloc::Layout;
+    use mnemosyne_core::policy::AllocPolicy;
+    use themis::NumaNodeId;
+
+    struct CappedPolicy;
+    impl mnemosyne_core::policy::private::Sealed for CappedPolicy {}
+    impl AllocPolicy for CappedPolicy {
+        const MAX_ALLOC_SIZE_LIMIT: usize = 1024;
+        const ZERO_INITIALIZE: bool = false;
+        const ENABLE_POISONING: bool = false;
+    }
+
+    #[test]
+    fn realloc_numa_enforces_max_alloc_size_limit_and_zero_source_layout() {
+        let layout = Layout::from_size_align(1024, 8).expect("layout");
+        let block = alloc_numa::<CappedPolicy>(MemoryTier::Dram, layout, NumaNodeId::ZERO)
+            .expect("numa alloc within cap");
+        let crate::tiered_block::TieredBacking::NumaMapping {
+            raw,
+            mapped_len,
+            node,
+            ..
+        } = block.backing
+        else {
+            panic!("expected NumaMapping");
+        };
+
+        // Growing past MAX_ALLOC_SIZE_LIMIT must fail even though mapped_len >= 4096.
+        let Err(err) = realloc_numa::<CappedPolicy, u8>(block, raw, mapped_len, node, layout, 2048)
+        else {
+            panic!("must reject growth past MAX_ALLOC_SIZE_LIMIT");
+        };
+        assert!(matches!(err.reason, ReallocFailure::AllocationFailed));
+
+        // Zero source layout size must return InvalidSourceLayout.
+        let zero_layout = Layout::from_size_align(0, 8).expect("zero layout");
+        let Err(err) =
+            realloc_numa::<CappedPolicy, u8>(err.block, raw, mapped_len, node, zero_layout, 64)
+        else {
+            panic!("must reject zero source layout");
+        };
+        assert!(matches!(
+            err.reason,
+            ReallocFailure::InvalidSourceLayout { .. }
+        ));
+        free_numa::<CappedPolicy, u8>(err.block.block, raw, mapped_len);
+    }
 }
