@@ -192,7 +192,7 @@ impl<'brand, P: AllocPolicy> TieredHeap<'brand, P> {
             TieredBacking::NumaMapping {
                 raw, mapped_len, ..
             } => {
-                crate::tiered_numa::free_numa(block.block, raw, mapped_len);
+                crate::tiered_numa::free_numa::<P, T>(block.block, raw, mapped_len);
                 return;
             }
             TieredBacking::SubHeap { tier } => (block.block, tier),

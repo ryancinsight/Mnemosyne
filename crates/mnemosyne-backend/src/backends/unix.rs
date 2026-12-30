@@ -46,10 +46,11 @@ fn is_permanent_madv_free_rejection(err: c_int) -> bool {
 
 /// Attempts a Linux `MADV_FREE` purge, lazily caching kernel support.
 ///
-/// Records `size` via `record_purge_only` on every successful `MADV_FREE` call
-/// (including the initial probe). Only caches `MADV_FREE_SUPPORTED = 0` on
-/// `EINVAL`, so transient errors such as `EAGAIN`/`ENOMEM` fall back to
-/// `MADV_DONTNEED` for this call without permanently disabling `MADV_FREE`.
+/// Only caches `MADV_FREE_SUPPORTED = 0` on permanent rejection (`EINVAL`), so
+/// transient errors such as `EAGAIN`/`ENOMEM` fall back to `MADV_DONTNEED` for
+/// this call without permanently disabling `MADV_FREE`. Callers on the
+/// `decommit` path record `size` via `record_purge_only` on `true`; callers on
+/// `page_reset` must not, preserving `purged_bytes <= decommit_bytes`.
 ///
 /// Reads and replaces `errno`; both callers hold an `ErrnoGuard` across it.
 ///
@@ -71,7 +72,6 @@ unsafe fn try_linux_madv_free(ptr: *mut u8, size: usize) -> bool {
         if cached == 2 {
             MADV_FREE_SUPPORTED.store(1, Ordering::Relaxed);
         }
-        crate::recorders::record_purge_only(size);
         return true;
     }
     let err = mnemosyne_core::os::errno();
@@ -342,6 +342,7 @@ unsafe impl mnemosyne_core::MemoryBackend for DefaultBackend {
             // fall back to MADV_DONTNEED when unavailable or rejected.
             // SAFETY: see `page_reset`; madvise never invalidates the mapping.
             if unsafe { try_linux_madv_free(ptr, size) } {
+                crate::recorders::record_purge_only(size);
                 return true;
             }
             // SAFETY: see `page_reset`.

@@ -41,7 +41,7 @@ pub(super) unsafe fn thread_free_classified<
     // the address `locate_segment` masked to is payload rather than a header.
     // Reading `block_size` from it would interpret user bytes as page metadata.
     // See `usable_size` for the full argument.
-    if !LAYOUT_PROVES_SMALL && (page_index == 0 || unsafe { (*page_ptr).block_size }.is_zero()) {
+    if (!LAYOUT_PROVES_SMALL && page_index == 0) || unsafe { (*page_ptr).block_size }.is_zero() {
         // SAFETY: huge-allocation metadata layout — `segment` carries the full
         // mapping donor provenance for the slot preceding `ptr`.
         unsafe {
@@ -242,11 +242,33 @@ pub(super) unsafe fn thread_free_classified<
         }
     }
 
+    let cookie = if encrypted {
+        // SAFETY: `segment` and `page_index` identify the live initialized
+        // segment and its key slot for this block.
+        unsafe { Segment::cookie_for_dynamic(segment, true, page_index) }
+    } else {
+        0
+    };
+    if encrypted {
+        // SAFETY: `block` is a live small block in `segment`/`page_index`
+        // (minimum block size is 16 bytes); checking the backward-edge canary
+        // before poisoning catches cross-thread and non-head double frees.
+        if unsafe { Block::check_double_free(block, cookie) } {
+            mnemosyne_core::abort::abort_on_corruption(
+                "free: backward-edge canary intact (double free)",
+            );
+        }
+    }
     if P::ENABLE_POISONING {
         // SAFETY: `ptr` is the live block being handed to the cold/remote free
         // path; poisoning `block_size` bytes stays inside the block before it
         // is published to the per-CPU cache or atomic `thread_free` stack.
         unsafe { poison_freed_bytes::<P>(ptr, (*page_ptr).block_size.as_usize()) };
+    }
+    if encrypted {
+        // SAFETY: written after poisoning and before `thread_free_cold`
+        // publishes `block` with Release ordering.
+        unsafe { Block::write_free_canary(block, cookie) };
     }
     // SAFETY: `block`/`page_ptr`/`segment`/`page_index` are the validated pair
     // located for `ptr` above (`page_index > 0`); the `#[cold]` helper handles
