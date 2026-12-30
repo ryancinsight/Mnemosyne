@@ -48,3 +48,44 @@ fn policy_marker_is_zero_sized() {
     assert_eq!(core::mem::size_of::<PolicyMarker<StandardPolicy>>(), 0);
     assert_eq!(core::mem::size_of::<PolicyMarker<HardenedPolicy>>(), 0);
 }
+
+#[test]
+fn policy_fingerprint_does_not_overlap_wake_denominator_and_warm_threshold() {
+    struct HighWake;
+    impl private::Sealed for HighWake {}
+    impl AllocPolicy for HighWake {
+        const POLICY_NAME: &'static str = "high_wake";
+        const ENABLE_POISONING: bool = false;
+        const ZERO_INITIALIZE: bool = false;
+        const WAKE_DENOMINATOR: u16 = 0x8000;
+        const SEGMENT_POOL_WARM_THRESHOLD: usize = 0;
+    }
+
+    struct WarmOne;
+    impl private::Sealed for WarmOne {}
+    impl AllocPolicy for WarmOne {
+        const POLICY_NAME: &'static str = "warm_one";
+        const ENABLE_POISONING: bool = false;
+        const ZERO_INITIALIZE: bool = false;
+        const WAKE_DENOMINATOR: u16 = 0;
+        const SEGMENT_POOL_WARM_THRESHOLD: usize = 1;
+    }
+
+    struct WarmHuge;
+    impl private::Sealed for WarmHuge {}
+    impl AllocPolicy for WarmHuge {
+        const POLICY_NAME: &'static str = "warm_huge";
+        const ENABLE_POISONING: bool = false;
+        const ZERO_INITIALIZE: bool = false;
+        const WAKE_DENOMINATOR: u16 = 0;
+        const SEGMENT_POOL_WARM_THRESHOLD: usize = 256;
+    }
+
+    assert_ne!(HighWake::POLICY_FINGERPRINT, WarmOne::POLICY_FINGERPRINT);
+    assert_ne!(WarmHuge::POLICY_FINGERPRINT, 0);
+    assert_eq!(
+        (WarmHuge::POLICY_FINGERPRINT >> 21) & 0xFF,
+        255,
+        "warm threshold above 255 must clamp rather than wrap"
+    );
+}

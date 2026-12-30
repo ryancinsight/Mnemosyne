@@ -62,6 +62,9 @@ pub(super) trait CudaAllocOps {
 /// `size` must satisfy the `MemoryBackend::allocate` contract.
 #[inline]
 pub(super) unsafe fn cuda_allocate<Ops: CudaAllocOps>(size: usize) -> *mut u8 {
+    if size == 0 {
+        return core::ptr::null_mut();
+    }
     // SAFETY: `init_cuda` is safe for concurrent callers (atomic one-time
     // state machine).
     unsafe { loader::init_cuda() };

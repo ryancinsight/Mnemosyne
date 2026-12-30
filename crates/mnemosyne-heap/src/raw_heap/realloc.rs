@@ -70,6 +70,7 @@ impl<P: AllocPolicy, B: HasSegmentPool + LocalAllocatorSelector<B>> RawHeap<P, B
         if P::ZERO_INITIALIZE
             || P::ENABLE_POISONING
             || new_size > usable_size
+            || (P::MAX_ALLOC_SIZE_LIMIT != 0 && new_size > P::MAX_ALLOC_SIZE_LIMIT)
             || !is_valid_layout_alloc_request(new_size, align)
         {
             return false;

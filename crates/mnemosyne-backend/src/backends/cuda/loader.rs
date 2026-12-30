@@ -241,8 +241,23 @@ unsafe fn init_cuda_once() {
     let init_sym = unsafe { resolve_sym(lib, c"cuInit") };
     // SAFETY: as above.
     let alloc_sym = unsafe { resolve_sym(lib, c"cuMemAllocManaged") };
-    // SAFETY: as above.
-    let free_sym = unsafe { resolve_sym(lib, c"cuMemFree") };
+    // Resolve the 64-bit `cuMemFree_v2` export (matching `cuda.h`'s
+    // `#define cuMemFree cuMemFree_v2`); unversioned `cuMemFree` takes a
+    // 32-bit `CUdeviceptr_v1` and truncates pointers above 4 GiB.
+    // SAFETY: `lib` is the live handle just returned by `cuda_library`.
+    #[cfg(target_pointer_width = "64")]
+    let free_sym = unsafe { resolve_sym(lib, c"cuMemFree_v2") };
+    #[cfg(not(target_pointer_width = "64"))]
+    let free_sym = {
+        // SAFETY: `lib` is the live handle just returned by `cuda_library`.
+        let sym = unsafe { resolve_sym(lib, c"cuMemFree_v2") };
+        if sym.is_null() {
+            // SAFETY: as above.
+            unsafe { resolve_sym(lib, c"cuMemFree") }
+        } else {
+            sym
+        }
+    };
     // SAFETY: as above.
     let host_alloc_sym = unsafe { resolve_sym(lib, c"cuMemHostAlloc") };
     // SAFETY: as above.

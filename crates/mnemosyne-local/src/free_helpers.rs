@@ -127,11 +127,11 @@ pub(crate) unsafe fn resolve_owner_slot(
         let owner_allocator = unsafe { Segment::owner_allocator(segment) };
         let same_thread_owner = !owner_allocator.is_null() && owner.matches_thread_id(tid);
         let caller_owner = !slot_ptr.is_null() && owner.matches(slot_ptr);
-        if same_thread_owner {
-            return (true, owner_allocator);
-        }
         if caller_owner {
             return (true, slot_ptr);
+        }
+        if same_thread_owner {
+            return (true, owner_allocator);
         }
         (false, core::ptr::null_mut())
     }

@@ -88,16 +88,21 @@ pub trait AllocPolicy: private::Sealed + Send + Sync + 'static {
         //  2      ENABLE_FREE_LIST_ENCRYPTION
         //  3      RANDOMIZE_ALLOCATION
         //  4      DELAY_PAGE_WAKE
-        //  5..20  WAKE_DENOMINATOR (16 bits)
-        // 20..28  SEGMENT_POOL_WARM_THRESHOLD (clamped to 8 bits)
-        // 28..60  MITIGATION_FLAGS (32 bits)
+        //  5..21  WAKE_DENOMINATOR (16 bits)
+        // 21..29  SEGMENT_POOL_WARM_THRESHOLD (clamped to 8 bits: 0..=255)
+        // 29..61  MITIGATION_FLAGS (32 bits)
+        let warm = if Self::SEGMENT_POOL_WARM_THRESHOLD > 255 {
+            255
+        } else {
+            Self::SEGMENT_POOL_WARM_THRESHOLD
+        } as u64;
         (Self::ENABLE_POISONING as u64)
             | ((Self::ZERO_INITIALIZE as u64) << 1)
             | ((Self::ENABLE_FREE_LIST_ENCRYPTION as u64) << 2)
             | ((Self::RANDOMIZE_ALLOCATION as u64) << 3)
             | ((Self::DELAY_PAGE_WAKE as u64) << 4)
             | ((Self::WAKE_DENOMINATOR as u64) << 5)
-            | (((Self::SEGMENT_POOL_WARM_THRESHOLD & 0xFF) as u64) << 20)
-            | ((Self::MITIGATION_FLAGS as u64) << 28)
+            | (warm << 21)
+            | ((Self::MITIGATION_FLAGS as u64) << 29)
     };
 }
