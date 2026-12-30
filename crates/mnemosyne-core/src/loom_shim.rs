@@ -24,7 +24,7 @@
 //! deliberate: every type here widens what a loom model must account for.
 
 #[cfg(mnemosyne_loom)]
-pub use loom::sync::atomic::{AtomicPtr, AtomicUsize, Ordering, fence};
+pub use loom::sync::atomic::{AtomicPtr, AtomicU64, AtomicUsize, Ordering, fence};
 
 #[cfg(not(mnemosyne_loom))]
-pub use core::sync::atomic::{AtomicPtr, AtomicUsize, Ordering, fence};
+pub use core::sync::atomic::{AtomicPtr, AtomicU64, AtomicUsize, Ordering, fence};

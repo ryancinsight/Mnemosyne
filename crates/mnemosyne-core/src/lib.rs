@@ -35,8 +35,10 @@ pub use policy::{
     AllocPolicy, HardenedPolicy, PolicyMarker, SecurePolicy, StandardPolicy, mitigations,
 };
 pub use quantity::{
-    BlockBytes, FreedExtent, HugeMappingBytes, ReclaimedBytes, RequestedBytes, SampleInterval,
-    SampleWeight,
+    ActivationBytes, BlockBytes, DomainCapacityBytes, FreedExtent, HardLimitBytes, HeadroomBytes,
+    HugeMappingBytes, ReclaimedBytes, RequestedBytes, ReservationBytes, ReservedBytes,
+    SampleInterval, SampleWeight, ScratchBytes, SoftLimitBytes, SramCapacityBytes, TileBytes,
+    WeightBytes,
 };
 pub use route::{Route, SizeClass, route, route_parts, small_class_index};
 pub use size_class::*;

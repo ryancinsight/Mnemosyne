@@ -4,7 +4,7 @@
 //! profiler interval, and a reclaimed-byte threshold from being the same
 //! `usize`. They are roles, not a unit system.
 //!
-//! Internal payloads stay exact `u32`/`usize` byte integers so hot paths avoid
+//! Internal payloads stay exact `u32`/`u64`/`usize` byte integers so hot paths avoid
 //! bit-shifts, `Page`/`Segment` layouts stay unchanged, and the full `usize`
 //! domain remains representable (including `wasm32` lengths above `512 MiB`
 //! where `bytes * 8` overflows `usize`). Checked, lossless conversions to and
@@ -16,6 +16,103 @@ mod information;
 pub use information::{Byte, Information, IntegerUnitError};
 
 use core::fmt;
+
+// These roles preserve the widths of the underlying counters and layouts.
+// Explicit constructors keep a raw element count out of a byte position.
+macro_rules! budget_bytes {
+    ($role:ident, $scalar:ty, $doc:literal) => {
+        #[doc = $doc]
+        #[repr(transparent)]
+        #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Ord, PartialOrd, Hash)]
+        pub struct $role($scalar);
+
+        impl $role {
+            /// Zero bytes.
+            pub const ZERO: Self = Self(0);
+
+            /// Wrap an exact number of whole bytes.
+            #[inline]
+            #[must_use]
+            pub const fn new(bytes: $scalar) -> Self {
+                Self(bytes)
+            }
+
+            /// Return the byte count without converting to bits.
+            #[inline]
+            #[must_use]
+            pub const fn get(self) -> $scalar {
+                self.0
+            }
+        }
+    };
+}
+
+budget_bytes!(
+    DomainCapacityBytes,
+    u64,
+    "Reported physical memory capacity of a domain."
+);
+budget_bytes!(
+    SoftLimitBytes,
+    u64,
+    "Soft pressure threshold for a memory domain."
+);
+budget_bytes!(
+    HardLimitBytes,
+    u64,
+    "Hard admission ceiling for a memory domain."
+);
+budget_bytes!(
+    ReservationBytes,
+    u64,
+    "Bytes acquired or released by one reservation."
+);
+budget_bytes!(
+    ReservedBytes,
+    u64,
+    "Aggregate bytes currently held against a domain."
+);
+budget_bytes!(
+    HeadroomBytes,
+    u64,
+    "Remaining bytes below a domain’s hard ceiling."
+);
+budget_bytes!(ActivationBytes, usize, "Activation storage per tile.");
+budget_bytes!(WeightBytes, usize, "Weight storage per tile.");
+budget_bytes!(ScratchBytes, usize, "Scratch storage per tile.");
+budget_bytes!(TileBytes, usize, "Combined SRAM footprint of one tile.");
+
+/// Reported SRAM capacity per compute unit. The absence of a reading
+/// occupies the zero niche, preserving both the planner and allocator layouts.
+#[repr(transparent)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Ord, PartialOrd, Hash)]
+pub struct SramCapacityBytes(Option<core::num::NonZeroUsize>);
+
+impl SramCapacityBytes {
+    /// The provider did not report a capacity.
+    pub const UNKNOWN: Self = Self(None);
+
+    /// Wrap a byte count. Zero means unreported.
+    #[must_use]
+    pub const fn new(bytes: usize) -> Self {
+        Self(core::num::NonZeroUsize::new(bytes))
+    }
+
+    /// Provider reading, or `None` when unreported.
+    #[must_use]
+    pub const fn reported(self) -> Option<core::num::NonZeroUsize> {
+        self.0
+    }
+
+    /// Exact byte count, using zero for an unreported capacity.
+    #[must_use]
+    pub const fn get(self) -> usize {
+        match self.0 {
+            Some(n) => n.get(),
+            None => 0,
+        }
+    }
+}
 
 /// Bytes in one small-page block.
 ///

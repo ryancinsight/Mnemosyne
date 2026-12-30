@@ -1,6 +1,6 @@
 //! NUMA-aware staging hints and RAII unified-domain pressure reservations.
 
-use mnemosyne_core::AtomicDomainBudget;
+use mnemosyne_core::{AtomicDomainBudget, ReservationBytes};
 use themis::{MemoryTier, NumaNodeId, PlacementHint};
 
 use crate::tier::tier_for;
@@ -49,8 +49,7 @@ impl NumaStagingPolicy {
 #[derive(Debug)]
 pub struct UnifiedDomainReservation<'a> {
     budget: &'a AtomicDomainBudget,
-    bytes: u64,
-    released: bool,
+    bytes: ReservationBytes,
 }
 
 impl<'a> UnifiedDomainReservation<'a> {
@@ -59,47 +58,41 @@ impl<'a> UnifiedDomainReservation<'a> {
     /// Returns `None` when `tier` is budgeted-only (`Registers` / `SharedMem`)
     /// or when admitting `bytes` would exceed the domain's hard limit.
     #[must_use]
-    pub fn try_new(budget: &'a AtomicDomainBudget, tier: MemoryTier, bytes: u64) -> Option<Self> {
+    pub fn try_new(
+        budget: &'a AtomicDomainBudget,
+        tier: MemoryTier,
+        bytes: ReservationBytes,
+    ) -> Option<Self> {
         if !tier.is_host_allocatable() {
             return None;
         }
         budget.try_reserve(bytes)?;
-        Some(Self {
-            budget,
-            bytes,
-            released: false,
-        })
+        Some(Self { budget, bytes })
     }
 
     /// Reserved byte count held by this guard.
     #[must_use]
     #[inline]
-    pub const fn bytes(&self) -> u64 {
+    pub const fn bytes(&self) -> ReservationBytes {
         self.bytes
     }
 
     /// Explicitly release the reserved bytes early.
-    pub fn release(mut self) {
-        if !self.released {
-            self.released = true;
-            self.budget.release(self.bytes);
-        }
+    pub fn release(self) {
+        drop(self);
     }
 }
 
 impl Drop for UnifiedDomainReservation<'_> {
     fn drop(&mut self) {
-        if !self.released {
-            self.released = true;
-            self.budget.release(self.bytes);
-        }
+        self.budget.release(self.bytes);
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use mnemosyne_core::{DomainBudgetPolicy, DomainPressure, MemoryDomainId};
+    use mnemosyne_core::{DomainBudgetPolicy, DomainCapacityBytes, DomainPressure, MemoryDomainId};
 
     #[test]
     fn staging_policy_prefers_pinned_then_numa_then_current() {
@@ -125,19 +118,70 @@ mod tests {
     fn unified_domain_reservation_rejects_budget_tiers_and_releases_on_drop() {
         let budget = AtomicDomainBudget::new(
             MemoryDomainId::HOST_UNIFIED,
-            DomainBudgetPolicy::from_capacity_fraction(1000, 50, 80),
+            DomainBudgetPolicy::from_capacity_fraction(DomainCapacityBytes::new(1000), 50, 80),
         );
-        assert!(UnifiedDomainReservation::try_new(&budget, MemoryTier::Registers, 16).is_none());
-        assert!(UnifiedDomainReservation::try_new(&budget, MemoryTier::SharedMem, 16).is_none());
+        assert!(
+            UnifiedDomainReservation::try_new(
+                &budget,
+                MemoryTier::Registers,
+                ReservationBytes::new(16)
+            )
+            .is_none()
+        );
+        assert!(
+            UnifiedDomainReservation::try_new(
+                &budget,
+                MemoryTier::SharedMem,
+                ReservationBytes::new(16)
+            )
+            .is_none()
+        );
 
         {
-            let guard = UnifiedDomainReservation::try_new(&budget, MemoryTier::Dram, 600)
-                .expect("reserve 600 bytes");
-            assert_eq!(guard.bytes(), 600);
+            let guard = UnifiedDomainReservation::try_new(
+                &budget,
+                MemoryTier::Dram,
+                ReservationBytes::new(600),
+            )
+            .expect("reserve 600 bytes");
+            assert_eq!(guard.bytes(), ReservationBytes::new(600));
             assert_eq!(budget.pressure(), DomainPressure::High);
-            assert!(UnifiedDomainReservation::try_new(&budget, MemoryTier::Dram, 300).is_none());
+            assert!(
+                UnifiedDomainReservation::try_new(
+                    &budget,
+                    MemoryTier::Dram,
+                    ReservationBytes::new(300)
+                )
+                .is_none()
+            );
         }
-        assert_eq!(budget.reserved_bytes(), 0);
+        assert_eq!(budget.reserved_bytes().get(), 0);
         assert_eq!(budget.pressure(), DomainPressure::Normal);
+    }
+
+    #[test]
+    fn explicit_release_preserves_other_holders() {
+        let b = AtomicDomainBudget::new(
+            MemoryDomainId::HOST_UNIFIED,
+            DomainBudgetPolicy::unlimited(),
+        );
+        let first =
+            UnifiedDomainReservation::try_new(&b, MemoryTier::Dram, ReservationBytes::new(7))
+                .expect("small guard");
+        let second = UnifiedDomainReservation::try_new(
+            &b,
+            MemoryTier::Dram,
+            ReservationBytes::new(u64::MAX - 7),
+        )
+        .expect("remaining bytes");
+        assert!(
+            UnifiedDomainReservation::try_new(&b, MemoryTier::Dram, ReservationBytes::new(1))
+                .is_none()
+        );
+        assert_eq!(b.reserved_bytes().get(), u64::MAX);
+        second.release();
+        assert_eq!(b.reserved_bytes().get(), 7);
+        drop(first);
+        assert_eq!(b.reserved_bytes().get(), 0);
     }
 }
