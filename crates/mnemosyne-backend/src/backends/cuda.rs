@@ -31,7 +31,10 @@ mod unified;
 mod veh;
 
 pub use context::{create_temp_context, destroy_temp_context};
-pub use device::{CudaDeviceBackend, CudaGddrBackend, CudaHbmBackend};
+pub use device::{
+    CudaDeviceBackend, CudaGddrBackend, CudaHbmBackend, preferred_cuda_device,
+    set_preferred_cuda_device,
+};
 pub use ops::is_cuda_available;
 pub use pinned::CudaHostPinnedBackend;
 pub use registry::CudaAllocationRegistry;

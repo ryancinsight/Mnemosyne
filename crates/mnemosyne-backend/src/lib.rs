@@ -44,7 +44,11 @@ mod test_support;
 pub use backends::DefaultBackend;
 pub use backends::cuda::{
     CudaDeviceBackend, CudaGddrBackend, CudaHbmBackend, CudaHostPinnedBackend, CudaUnifiedBackend,
-    is_cuda_available,
+    is_cuda_available, preferred_cuda_device, set_preferred_cuda_device,
+};
+pub use backends::rocm::{
+    RocmAllocationRegistry, RocmDeviceBackend, RocmGddrBackend, RocmHbmBackend,
+    RocmHostPinnedBackend, is_rocm_available, preferred_rocm_device, set_preferred_rocm_device,
 };
 pub use mapping::MemoryBackendWrapper;
 pub use recorders::{BackendMemoryStats, backend_memory_stats};

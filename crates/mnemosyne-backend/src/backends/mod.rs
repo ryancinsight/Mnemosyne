@@ -24,3 +24,4 @@ mod wasm;
 pub use self::wasm::DefaultBackend;
 
 pub mod cuda;
+pub mod rocm;
