@@ -137,10 +137,12 @@ pub(super) unsafe fn init_rocm() {
                 core::hint::spin_loop();
                 spins += 1;
             } else {
+                // SAFETY: `SwitchToThread` takes no arguments and safely yields the calling thread.
                 #[cfg(target_family = "windows")]
                 unsafe {
                     let _ = SwitchToThread();
                 }
+                // SAFETY: `sched_yield` takes no arguments and safely yields the calling thread.
                 #[cfg(target_family = "unix")]
                 unsafe {
                     let _ = sched_yield();
