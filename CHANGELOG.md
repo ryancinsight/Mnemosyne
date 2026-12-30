@@ -1,5 +1,35 @@
 # Changelog
 
+## Mnemosyne 0.17.0 cohort
+
+### Breaking
+
+- [minor] Domain policy, reservation and tile APIs now require exact byte
+  roles (#441). Wrap domain capacity with `DomainCapacityBytes::new` and
+  pass `ReservationBytes` to reserve, release and staging. Release the
+  original request. The returned `ReservedBytes` is the aggregate total.
+- [minor] Supply `ActivationBytes`, `WeightBytes` and `ScratchBytes` to
+  `AcceleratorTileBudget::new`. Use `SramCapacityBytes::UNKNOWN` when the
+  device reports no capacity. `resident_tiles` preserves a known saturated
+  count as `Some(u32::MAX)`. Converting to Aequitas bits remains fallible.
+- The coupled packages now require core 0.9, backend 0.11, arena 0.14,
+  decay 0.10, prof 0.8, local 0.14 and heap 0.14. Upgrade the memory
+  facade to 0.17 and the hardened and C shim packages to 0.8 together.
+
+## Mnemosyne 0.16.0 cohort - 2026-12-29
+
+### Breaking
+
+- [minor] `mnemosyne_core::MemoryBackend` requires an `unsafe impl`
+  with a safety justification for mapping uniqueness, page alignment,
+  confirmed release, reservation preservation and capability constants
+  (#426). See the trait's safety contract.
+
+### Fixed
+
+- [patch] `BrandedVec::reserve` checks for overflow on zero-sized types.
+  `resize` moves the final element correctly (#425).
+
 ## Mnemosyne 0.15.0 cohort - 2026-12-26
 
 Publishes `mnemosyne-memory` `0.15.0`, `mnemosyne-memory-core` `0.7.0`,
