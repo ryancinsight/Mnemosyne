@@ -1,0 +1,143 @@
+//! NUMA-aware staging hints and RAII unified-domain pressure reservations.
+
+use mnemosyne_core::AtomicDomainBudget;
+use themis::{MemoryTier, NumaNodeId, PlacementHint};
+
+use crate::tier::tier_for;
+
+/// Policy selecting DMA staging placement hints for cross-device transfers.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct NumaStagingPolicy;
+
+impl NumaStagingPolicy {
+    /// Choose a [`PlacementHint`] for staging bytes transferred to or from a
+    /// device attached to `preferred_numa`.
+    ///
+    /// Returns [`PlacementHint::Tier`]`(MemoryTier::HostPinned)` when pinned
+    /// DMA staging is supported, [`PlacementHint::Numa`] when a host NUMA node
+    /// is known, or [`PlacementHint::Current`] otherwise.
+    #[must_use]
+    pub const fn staging_hint(
+        preferred_numa: Option<NumaNodeId>,
+        supports_pinned: bool,
+    ) -> PlacementHint {
+        if supports_pinned {
+            PlacementHint::Tier(MemoryTier::HostPinned)
+        } else if let Some(node) = preferred_numa {
+            PlacementHint::Numa(node)
+        } else {
+            PlacementHint::Current
+        }
+    }
+
+    /// Resolve the concrete [`MemoryTier`] corresponding to
+    /// [`Self::staging_hint`].
+    #[must_use]
+    pub const fn resolved_tier(
+        preferred_numa: Option<NumaNodeId>,
+        supports_pinned: bool,
+    ) -> MemoryTier {
+        tier_for(Self::staging_hint(preferred_numa, supports_pinned))
+    }
+}
+
+/// RAII reservation held against an [`AtomicDomainBudget`] (e.g.
+/// [`mnemosyne_core::MemoryDomainId::HOST_UNIFIED`]).
+///
+/// Rejects non-host-allocatable tiers and automatically releases reserved bytes
+/// on drop.
+#[derive(Debug)]
+pub struct UnifiedDomainReservation<'a> {
+    budget: &'a AtomicDomainBudget,
+    bytes: u64,
+    released: bool,
+}
+
+impl<'a> UnifiedDomainReservation<'a> {
+    /// Try to reserve `bytes` for `tier` against `budget`.
+    ///
+    /// Returns `None` when `tier` is budgeted-only (`Registers` / `SharedMem`)
+    /// or when admitting `bytes` would exceed the domain's hard limit.
+    #[must_use]
+    pub fn try_new(budget: &'a AtomicDomainBudget, tier: MemoryTier, bytes: u64) -> Option<Self> {
+        if !tier.is_host_allocatable() {
+            return None;
+        }
+        budget.try_reserve(bytes)?;
+        Some(Self {
+            budget,
+            bytes,
+            released: false,
+        })
+    }
+
+    /// Reserved byte count held by this guard.
+    #[must_use]
+    #[inline]
+    pub const fn bytes(&self) -> u64 {
+        self.bytes
+    }
+
+    /// Explicitly release the reserved bytes early.
+    pub fn release(mut self) {
+        if !self.released {
+            self.released = true;
+            self.budget.release(self.bytes);
+        }
+    }
+}
+
+impl Drop for UnifiedDomainReservation<'_> {
+    fn drop(&mut self) {
+        if !self.released {
+            self.released = true;
+            self.budget.release(self.bytes);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mnemosyne_core::{DomainBudgetPolicy, DomainPressure, MemoryDomainId};
+
+    #[test]
+    fn staging_policy_prefers_pinned_then_numa_then_current() {
+        assert_eq!(
+            NumaStagingPolicy::staging_hint(Some(NumaNodeId::new(1)), true),
+            PlacementHint::Tier(MemoryTier::HostPinned)
+        );
+        assert_eq!(
+            NumaStagingPolicy::staging_hint(Some(NumaNodeId::new(1)), false),
+            PlacementHint::Numa(NumaNodeId::new(1))
+        );
+        assert_eq!(
+            NumaStagingPolicy::staging_hint(None, false),
+            PlacementHint::Current
+        );
+        assert_eq!(
+            NumaStagingPolicy::resolved_tier(Some(NumaNodeId::new(0)), true),
+            MemoryTier::HostPinned
+        );
+    }
+
+    #[test]
+    fn unified_domain_reservation_rejects_budget_tiers_and_releases_on_drop() {
+        let budget = AtomicDomainBudget::new(
+            MemoryDomainId::HOST_UNIFIED,
+            DomainBudgetPolicy::from_capacity_fraction(1000, 50, 80),
+        );
+        assert!(UnifiedDomainReservation::try_new(&budget, MemoryTier::Registers, 16).is_none());
+        assert!(UnifiedDomainReservation::try_new(&budget, MemoryTier::SharedMem, 16).is_none());
+
+        {
+            let guard = UnifiedDomainReservation::try_new(&budget, MemoryTier::Dram, 600)
+                .expect("reserve 600 bytes");
+            assert_eq!(guard.bytes(), 600);
+            assert_eq!(budget.pressure(), DomainPressure::High);
+            assert!(UnifiedDomainReservation::try_new(&budget, MemoryTier::Dram, 300).is_none());
+        }
+        assert_eq!(budget.reserved_bytes(), 0);
+        assert_eq!(budget.pressure(), DomainPressure::Normal);
+    }
+}

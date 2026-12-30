@@ -34,6 +34,7 @@ pub mod heap;
 /// NUMA-node binding, interleave allocation, and first-touch execution.
 pub mod numa;
 pub(crate) mod raw_heap;
+pub mod staging;
 pub mod tier;
 pub mod tiered_backend;
 pub(crate) mod tiered_block;
@@ -51,6 +52,7 @@ pub use branded_box::BrandedBox;
 pub use branded_vec::BrandedVec;
 pub use heap::{Heap, ReallocError, ReallocFailure};
 pub use numa::{NumaBuffer, NumaError, allocate_interleaved, bind_to_node, first_touch};
+pub use staging::{NumaStagingPolicy, UnifiedDomainReservation};
 pub use tier::{MemoryTier, PlacementHint};
 pub use tiered_backend::TieredBackend;
 pub use tiered_block::{TieredBlock, TieredReallocError};

@@ -11,6 +11,7 @@ extern crate std;
 pub mod abort;
 pub mod align;
 pub mod constants;
+pub mod domain_budget;
 pub mod kernel_budget;
 pub mod loom_shim;
 pub mod options;
@@ -22,11 +23,13 @@ pub mod quantity;
 pub mod route;
 pub mod size_class;
 pub mod sync;
+pub mod tile_budget;
 pub mod types;
 pub mod validation;
 
 pub use align::{Align, checked_align_up};
 pub use constants::*;
+pub use domain_budget::{AtomicDomainBudget, DomainBudgetPolicy, DomainPressure, MemoryDomainId};
 pub use kernel_budget::{KernelResourceBudget, OccupancyLimits};
 pub use policy::{
     AllocPolicy, HardenedPolicy, PolicyMarker, SecurePolicy, StandardPolicy, mitigations,
@@ -38,6 +41,7 @@ pub use quantity::{
 pub use route::{Route, SizeClass, route, route_parts, small_class_index};
 pub use size_class::*;
 pub use sync::*;
+pub use tile_budget::{AcceleratorTileBudget, SramOccupancyLimits};
 pub use types::*;
 pub use validation::{is_valid_alloc_request, is_valid_layout_alloc_request};
 

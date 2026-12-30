@@ -1,5 +1,5 @@
 use core::ffi::c_void;
-use core::sync::atomic::Ordering;
+use core::sync::atomic::{AtomicI32, Ordering};
 
 use mnemosyne_core::MemoryBackend;
 
@@ -9,6 +9,25 @@ use super::ops::{
     managed_raw_free,
 };
 use super::registry::{CUDA_DEVICE_ALLOCATIONS, CudaAllocationRegistry};
+
+/// Preferred CUDA device ordinal used for `cuMemAdvise` placement advice.
+static PREFERRED_CUDA_DEVICE: AtomicI32 = AtomicI32::new(0);
+
+/// Set the preferred CUDA device ordinal used by [`CudaDeviceBackend`] when
+/// issuing `cuMemAdvise` placement advice.
+///
+/// Negative ordinals are clamped to `0`.
+#[inline]
+pub fn set_preferred_cuda_device(ordinal: i32) {
+    PREFERRED_CUDA_DEVICE.store(ordinal.max(0), Ordering::Relaxed);
+}
+
+/// Return the currently configured preferred CUDA device ordinal.
+#[inline]
+#[must_use]
+pub fn preferred_cuda_device() -> i32 {
+    PREFERRED_CUDA_DEVICE.load(Ordering::Relaxed)
+}
 
 /// A memory backend allocating CUDA device memory.
 ///
@@ -61,13 +80,14 @@ impl CudaAllocOps for CudaDeviceBackend {
         // SAFETY: transmute maps the verified dynamic library symbol address
         // to a function pointer with system calling convention.
         let cu_mem_advise: CuMemAdviseFn = unsafe { core::mem::transmute(advise_sym) };
-        // CU_MEM_ADVISE_SET_PREFERRED_LOCATION = 3, device ordinal 0.
+        // CU_MEM_ADVISE_SET_PREFERRED_LOCATION = 3.
+        let device_ordinal = preferred_cuda_device();
         // Placement advice is best-effort tuning: a nonzero status leaves the
         // allocation valid and host-accessible, so there is no failure to
         // surface or recover from here.
         // SAFETY: `ptr` is a live managed allocation of `size` bytes per the
         // trait contract.
-        let _advise_status = unsafe { cu_mem_advise(ptr as u64, size, 3, 0) };
+        let _advise_status = unsafe { cu_mem_advise(ptr as u64, size, 3, device_ordinal) };
     }
 }
 
