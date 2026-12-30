@@ -306,3 +306,41 @@ mod attempts;
 
 #[path = "counting_allocator/scratch_retention.rs"]
 mod scratch_retention;
+
+#[cfg(feature = "branded")]
+#[test]
+fn typed_budget_paths_do_not_allocate() {
+    use mnemosyne_core::{
+        AcceleratorTileBudget, ActivationBytes, AtomicDomainBudget, DomainBudgetPolicy,
+        MemoryDomainId, ReservationBytes, ReservedBytes, ScratchBytes, SramCapacityBytes,
+        WeightBytes,
+    };
+    use mnemosyne_heap::{MemoryTier, UnifiedDomainReservation};
+
+    warm();
+    let (fit, delta) = measure(|| {
+        let budget = AtomicDomainBudget::new(
+            MemoryDomainId::HOST_UNIFIED,
+            DomainBudgetPolicy::unlimited(),
+        );
+        let guard = UnifiedDomainReservation::try_new(
+            &budget,
+            MemoryTier::Dram,
+            ReservationBytes::new(black_box(u64::MAX)),
+        )
+        .expect("full domain");
+        assert!(budget.try_reserve(ReservationBytes::new(1)).is_none());
+        guard.release();
+        assert_eq!(budget.reserved_bytes(), ReservedBytes::ZERO);
+        let tile = AcceleratorTileBudget::new(
+            ActivationBytes::new(black_box(4096)),
+            WeightBytes::new(8192),
+            ScratchBytes::new(4096),
+            256,
+        )
+        .expect("nonempty tile");
+        tile.tiles_limited_by_sram(SramCapacityBytes::new(128 * 1024))
+    });
+    assert_eq!(fit, 8);
+    assert_eq!(delta, AllocationDelta::default());
+}

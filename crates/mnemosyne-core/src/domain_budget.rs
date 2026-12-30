@@ -6,7 +6,11 @@
 //! per device. Discrete accelerators carry disjoint domain IDs derived from
 //! PCIe BDF addresses or explicit raw identifiers.
 
-use core::sync::atomic::{AtomicU64, Ordering};
+use crate::loom_shim::{AtomicU64, Ordering};
+use crate::{
+    DomainCapacityBytes, HardLimitBytes, HeadroomBytes, ReservationBytes, ReservedBytes,
+    SoftLimitBytes,
+};
 
 /// Identifier for a physical memory pool subject to shared budget regulation.
 #[repr(transparent)]
@@ -69,12 +73,20 @@ pub enum DomainPressure {
 }
 
 /// Soft and hard byte admission limits for a [`MemoryDomainId`].
+///
+/// ```compile_fail,E0308
+/// use mnemosyne_core::{DomainBudgetPolicy, HardLimitBytes, SoftLimitBytes};
+/// let _ = DomainBudgetPolicy {
+///     soft_limit_bytes: HardLimitBytes::new(100),
+///     hard_limit_bytes: SoftLimitBytes::new(80),
+/// };
+/// ```
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DomainBudgetPolicy {
     /// Threshold at which pressure becomes [`DomainPressure::High`].
-    pub soft_limit_bytes: u64,
+    pub soft_limit_bytes: SoftLimitBytes,
     /// Ceiling beyond which [`AtomicDomainBudget::try_reserve`] refuses new bytes.
-    pub hard_limit_bytes: u64,
+    pub hard_limit_bytes: HardLimitBytes,
 }
 
 impl DomainBudgetPolicy {
@@ -82,8 +94,8 @@ impl DomainBudgetPolicy {
     #[must_use]
     pub const fn unlimited() -> Self {
         Self {
-            soft_limit_bytes: u64::MAX,
-            hard_limit_bytes: u64::MAX,
+            soft_limit_bytes: SoftLimitBytes::new(u64::MAX),
+            hard_limit_bytes: HardLimitBytes::new(u64::MAX),
         }
     }
 
@@ -93,7 +105,7 @@ impl DomainBudgetPolicy {
     /// to at most `hard_limit_bytes`.
     #[must_use]
     pub const fn from_capacity_fraction(
-        total_bytes: u64,
+        total_bytes: DomainCapacityBytes,
         soft_percent: u8,
         hard_percent: u8,
     ) -> Self {
@@ -107,16 +119,16 @@ impl DomainBudgetPolicy {
         } else {
             hard_percent
         };
-        let hard_limit_bytes = ((total_bytes as u128) * (hard_pct as u128) / 100) as u64;
-        let raw_soft = ((total_bytes as u128) * (soft_pct as u128) / 100) as u64;
+        let hard_limit_bytes = ((total_bytes.get() as u128) * (hard_pct as u128) / 100) as u64;
+        let raw_soft = ((total_bytes.get() as u128) * (soft_pct as u128) / 100) as u64;
         let soft_limit_bytes = if raw_soft > hard_limit_bytes {
             hard_limit_bytes
         } else {
             raw_soft
         };
         Self {
-            soft_limit_bytes,
-            hard_limit_bytes,
+            soft_limit_bytes: SoftLimitBytes::new(soft_limit_bytes),
+            hard_limit_bytes: HardLimitBytes::new(hard_limit_bytes),
         }
     }
 }
@@ -130,15 +142,31 @@ pub struct AtomicDomainBudget {
 }
 
 impl AtomicDomainBudget {
-    /// Construct a new domain budget initialized to zero reserved bytes.
-    #[must_use]
-    pub const fn new(domain: MemoryDomainId, mut policy: DomainBudgetPolicy) -> Self {
-        if policy.soft_limit_bytes > policy.hard_limit_bytes {
-            policy.soft_limit_bytes = policy.hard_limit_bytes;
+    const fn normalized(mut policy: DomainBudgetPolicy) -> DomainBudgetPolicy {
+        if policy.soft_limit_bytes.get() > policy.hard_limit_bytes.get() {
+            policy.soft_limit_bytes = SoftLimitBytes::new(policy.hard_limit_bytes.get());
         }
+        policy
+    }
+
+    /// Construct a new domain budget initialized to zero reserved bytes.
+    #[cfg(not(mnemosyne_loom))]
+    #[must_use]
+    pub const fn new(domain: MemoryDomainId, policy: DomainBudgetPolicy) -> Self {
         Self {
             domain,
-            policy,
+            policy: Self::normalized(policy),
+            reserved: AtomicU64::new(0),
+        }
+    }
+
+    /// Loom's instrumented counter requires runtime construction.
+    #[cfg(mnemosyne_loom)]
+    #[must_use]
+    pub fn new(domain: MemoryDomainId, policy: DomainBudgetPolicy) -> Self {
+        Self {
+            domain,
+            policy: Self::normalized(policy),
             reserved: AtomicU64::new(0),
         }
     }
@@ -161,21 +189,33 @@ impl AtomicDomainBudget {
     ///
     /// Returns the new total reserved bytes on success, or `None` when the
     /// request overflows or exceeds the hard ceiling.
-    pub fn try_reserve(&self, bytes: u64) -> Option<u64> {
+    ///
+    /// ```compile_fail,E0308
+    /// use mnemosyne_core::{AtomicDomainBudget, DomainCapacityBytes};
+    /// fn wrong(b: &AtomicDomainBudget) { b.try_reserve(DomainCapacityBytes::new(1)); }
+    /// ```
+    ///
+    /// ```compile_fail,E0308
+    /// use mnemosyne_core::AtomicDomainBudget;
+    /// fn wrong(b: &AtomicDomainBudget) { b.try_reserve(1_u64); }
+    /// ```
+    pub fn try_reserve(&self, bytes: ReservationBytes) -> Option<ReservedBytes> {
+        let bytes = bytes.get();
         if bytes == 0 {
-            return Some(self.reserved.load(Ordering::Acquire));
+            return Some(self.reserved_bytes());
         }
         self.reserved
             .fetch_update(Ordering::AcqRel, Ordering::Acquire, |current| {
                 let next = current.checked_add(bytes)?;
-                (next <= self.policy.hard_limit_bytes).then_some(next)
+                (next <= self.policy.hard_limit_bytes.get()).then_some(next)
             })
             .ok()
-            .map(|prev| prev + bytes)
+            .map(|prev| ReservedBytes::new(prev + bytes))
     }
 
     /// Release `bytes` back to the domain (saturating at zero).
-    pub fn release(&self, bytes: u64) {
+    pub fn release(&self, bytes: ReservationBytes) {
+        let bytes = bytes.get();
         if bytes == 0 {
             return;
         }
@@ -189,30 +229,33 @@ impl AtomicDomainBudget {
     /// Current reserved byte count.
     #[must_use]
     #[inline]
-    pub fn reserved_bytes(&self) -> u64 {
-        self.reserved.load(Ordering::Acquire)
+    pub fn reserved_bytes(&self) -> ReservedBytes {
+        ReservedBytes::new(self.reserved.load(Ordering::Acquire))
     }
 
     /// Remaining headroom below `hard_limit_bytes`.
     #[must_use]
     #[inline]
-    pub fn available_before_hard_limit(&self) -> u64 {
-        self.policy
-            .hard_limit_bytes
-            .saturating_sub(self.reserved_bytes())
+    pub fn available_before_hard_limit(&self) -> HeadroomBytes {
+        HeadroomBytes::new(
+            self.policy
+                .hard_limit_bytes
+                .get()
+                .saturating_sub(self.reserved_bytes().get()),
+        )
     }
 
     /// Current [`DomainPressure`] classification.
     #[must_use]
     pub fn pressure(&self) -> DomainPressure {
-        let reserved = self.reserved_bytes();
-        if reserved >= self.policy.hard_limit_bytes {
+        let reserved = self.reserved_bytes().get();
+        if reserved >= self.policy.hard_limit_bytes.get() {
             return DomainPressure::Critical;
         }
-        if reserved >= self.policy.soft_limit_bytes {
+        if reserved >= self.policy.soft_limit_bytes.get() {
             return DomainPressure::High;
         }
-        let elevated = ((self.policy.soft_limit_bytes as u128) * 70 / 100) as u64;
+        let elevated = ((self.policy.soft_limit_bytes.get() as u128) * 70 / 100) as u64;
         if reserved > 0 && reserved >= elevated {
             DomainPressure::Elevated
         } else {
@@ -229,26 +272,35 @@ mod tests {
     fn atomic_domain_budget_tracks_pressure_and_enforces_hard_limit() {
         let budget = AtomicDomainBudget::new(
             MemoryDomainId::HOST_UNIFIED,
-            DomainBudgetPolicy::from_capacity_fraction(1000, 50, 80),
+            DomainBudgetPolicy::from_capacity_fraction(DomainCapacityBytes::new(1000), 50, 80),
         );
         assert!(budget.domain().is_host_unified());
         assert_eq!(budget.pressure(), DomainPressure::Normal);
-        assert_eq!(budget.available_before_hard_limit(), 800);
+        assert_eq!(budget.available_before_hard_limit().get(), 800);
 
-        assert_eq!(budget.try_reserve(360), Some(360));
+        assert_eq!(
+            budget.try_reserve(ReservationBytes::new(360)),
+            Some(ReservedBytes::new(360))
+        );
         assert_eq!(budget.pressure(), DomainPressure::Elevated);
 
-        assert_eq!(budget.try_reserve(200), Some(560));
+        assert_eq!(
+            budget.try_reserve(ReservationBytes::new(200)),
+            Some(ReservedBytes::new(560))
+        );
         assert_eq!(budget.pressure(), DomainPressure::High);
 
-        assert_eq!(budget.try_reserve(300), None);
-        assert_eq!(budget.reserved_bytes(), 560);
+        assert_eq!(budget.try_reserve(ReservationBytes::new(300)), None);
+        assert_eq!(budget.reserved_bytes().get(), 560);
 
-        assert_eq!(budget.try_reserve(240), Some(800));
+        assert_eq!(
+            budget.try_reserve(ReservationBytes::new(240)),
+            Some(ReservedBytes::new(800))
+        );
         assert_eq!(budget.pressure(), DomainPressure::Critical);
 
-        budget.release(800);
-        assert_eq!(budget.reserved_bytes(), 0);
+        budget.release(ReservationBytes::new(800));
+        assert_eq!(budget.reserved_bytes().get(), 0);
         assert_eq!(budget.pressure(), DomainPressure::Normal);
     }
 
@@ -265,8 +317,8 @@ mod tests {
         let budget = AtomicDomainBudget::new(
             MemoryDomainId::HOST_UNIFIED,
             DomainBudgetPolicy {
-                soft_limit_bytes: 1,
-                hard_limit_bytes: 10,
+                soft_limit_bytes: SoftLimitBytes::new(1),
+                hard_limit_bytes: HardLimitBytes::new(10),
             },
         );
         assert_eq!(budget.pressure(), DomainPressure::Normal);
@@ -277,11 +329,11 @@ mod tests {
         let budget = AtomicDomainBudget::new(
             MemoryDomainId::HOST_UNIFIED,
             DomainBudgetPolicy {
-                soft_limit_bytes: 1000,
-                hard_limit_bytes: 500,
+                soft_limit_bytes: SoftLimitBytes::new(1000),
+                hard_limit_bytes: HardLimitBytes::new(500),
             },
         );
-        assert_eq!(budget.policy().soft_limit_bytes, 500);
-        assert_eq!(budget.policy().hard_limit_bytes, 500);
+        assert_eq!(budget.policy().soft_limit_bytes.get(), 500);
+        assert_eq!(budget.policy().hard_limit_bytes.get(), 500);
     }
 }

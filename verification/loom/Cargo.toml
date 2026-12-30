@@ -20,7 +20,7 @@ default = ["std"]
 std = []
 
 [dependencies]
-aequitas = { version = "0.12.0", default-features = false }
+aequitas = { version = "0.14.4", default-features = false }
 loom = "0.7"
 themis = { package = "themis-topology", version = "0.11.6", default-features = false, features = ["std"] }
 

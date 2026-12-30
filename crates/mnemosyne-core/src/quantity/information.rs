@@ -1,6 +1,6 @@
 //! Exact integer `aequitas::Information` (`Byte`) interoperability.
 //!
-//! Mnemosyne's byte-role newtypes keep raw `u32`/`usize` payloads so they can
+//! Mnemosyne's byte-role newtypes keep raw `u32`/`u64`/`usize` payloads so they can
 //! represent the full allocator domain (including `wasm32` lengths above
 //! `512 MiB` where `bytes * 8` overflows `usize`), avoid bit-shifts on hot
 //! paths, preserve `const fn`/`Hash`, and leave `Page`/`Segment` layouts
@@ -12,8 +12,10 @@ pub use aequitas::systems::si::quantities::Information;
 pub use aequitas::systems::si::units::Byte;
 
 use super::{
-    BlockBytes, FreedExtent, HugeMappingBytes, ReclaimedBytes, RequestedBytes, SampleInterval,
-    SampleWeight,
+    ActivationBytes, BlockBytes, DomainCapacityBytes, FreedExtent, HardLimitBytes, HeadroomBytes,
+    HugeMappingBytes, ReclaimedBytes, RequestedBytes, ReservationBytes, ReservedBytes,
+    SampleInterval, SampleWeight, ScratchBytes, SoftLimitBytes, SramCapacityBytes, TileBytes,
+    WeightBytes,
 };
 
 macro_rules! impl_info_try_from {
@@ -91,8 +93,15 @@ impl From<BlockBytes> for Information<u64> {
 
 impl_info_try_from!(BlockBytes);
 
-macro_rules! impl_usize_information_interop {
-    ($($ty:ty),+ $(,)?) => {
+// Narrow only at a requested representation boundary. Equal-width
+// conversions are identities and optimize away.
+#[inline]
+fn byte_width<T, U: TryFrom<T>>(count: T) -> Result<U, IntegerUnitError> {
+    U::try_from(count).map_err(|_| IntegerUnitError::Overflow)
+}
+
+macro_rules! impl_integer_information_interop {
+    ($width:ty; $($ty:ty),+ $(,)?) => {
         $(
             impl $ty {
                 /// Converts this byte count into exact `Information<usize>` bits.
@@ -101,7 +110,7 @@ macro_rules! impl_usize_information_interop {
                 /// Returns [`IntegerUnitError::Overflow`] if `bytes * 8` overflows `usize`.
                 #[inline(always)]
                 pub fn try_to_information(self) -> Result<Information<usize>, IntegerUnitError> {
-                    Information::<usize>::try_from_unit::<Byte>(self.get())
+                    Information::<usize>::try_from_unit::<Byte>(byte_width(self.get())?)
                 }
 
                 /// Reconstructs this byte role from an exact `Information<usize>`.
@@ -112,7 +121,7 @@ macro_rules! impl_usize_information_interop {
                 pub fn try_from_information(
                     info: Information<usize>,
                 ) -> Result<Self, IntegerUnitError> {
-                    info.try_in_unit::<Byte>().map(Self::new)
+                    byte_width::<_, $width>(info.try_in_unit::<Byte>()?).map(Self::new)
                 }
 
                 /// Converts this byte count into exact `Information<u64>` bits.
@@ -121,21 +130,19 @@ macro_rules! impl_usize_information_interop {
                 /// Returns [`IntegerUnitError::Overflow`] if conversion or `* 8` overflows.
                 #[inline(always)]
                 pub fn try_to_information_u64(self) -> Result<Information<u64>, IntegerUnitError> {
-                    let bytes = u64::try_from(self.get()).map_err(|_| IntegerUnitError::Overflow)?;
+                    let bytes = byte_width(self.get())?;
                     Information::<u64>::try_from_unit::<Byte>(bytes)
                 }
 
                 /// Reconstructs this byte role from an exact `Information<u64>`.
                 ///
                 /// # Errors
-                /// Returns `NotDivisible` for fractional bytes or `Overflow` above `usize::MAX`.
+                /// Returns `NotDivisible` for fractional bytes or `Overflow` above the role’s width.
                 #[inline(always)]
                 pub fn try_from_information_u64(
                     info: Information<u64>,
                 ) -> Result<Self, IntegerUnitError> {
-                    usize::try_from(info.try_in_unit::<Byte>()?)
-                        .map(Self::new)
-                        .map_err(|_| IntegerUnitError::Overflow)
+                    byte_width::<_, $width>(info.try_in_unit::<Byte>()?).map(Self::new)
                 }
             }
             impl_info_try_from!($ty);
@@ -150,7 +157,21 @@ macro_rules! impl_usize_information_interop {
     };
 }
 
-impl_usize_information_interop!(
+impl_integer_information_interop!(u64;
+    DomainCapacityBytes,
+    SoftLimitBytes,
+    HardLimitBytes,
+    ReservationBytes,
+    ReservedBytes,
+    HeadroomBytes,
+);
+
+impl_integer_information_interop!(usize;
+    ActivationBytes,
+    WeightBytes,
+    ScratchBytes,
+    TileBytes,
+    SramCapacityBytes,
     RequestedBytes,
     HugeMappingBytes,
     SampleInterval,
