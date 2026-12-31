@@ -86,14 +86,23 @@ macro_rules! impl_local_allocator_selector {
 
                         #[inline(always)]
                         fn arm_thread_exit(slot: &$crate::LocalAllocatorSlot<$backend>) {
+                            let _ = Self::try_arm_thread_exit(slot);
+                        }
+
+                        #[inline(always)]
+                        fn try_arm_thread_exit(slot: &$crate::LocalAllocatorSlot<$backend>) -> bool {
                             #[cfg(nightly_tls_active)]
                             {
-                                $crate::arm_thread_exit(slot, &$exit_guard);
+                                slot.clear_quick.set(Some(|| {
+                                    Self::set_quick_allocator_ptr(core::ptr::null_mut());
+                                }));
+                                $crate::tls_slot::try_arm_thread_exit(slot, &$exit_guard)
                             }
                             #[cfg(not(nightly_tls_active))]
                             {
                                 // No-op for stable path: LocalAllocatorSlot is registered automatically by standard thread_local!.
                                 let _ = slot;
+                                true
                             }
                         }
 

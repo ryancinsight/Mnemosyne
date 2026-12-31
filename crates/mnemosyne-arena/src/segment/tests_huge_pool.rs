@@ -437,3 +437,33 @@ fn test_huge_pool_pop_fitting_takes_short_blocks_the_caller_accepts() {
         drop(Box::from_raw(upper));
     }
 }
+
+#[test]
+fn test_huge_pool_pop_fitting_reuses_lower_bucket_within_segment_align_slack() {
+    const MIB: usize = 1024 * 1024;
+    const KIB: usize = 1024;
+    let pool = GlobalHugePool::new();
+    // Mirrors a 20 KiB allocation whose OS base happened to be 2 MiB-aligned:
+    // its mapping is 2 MiB + 84 KiB (bucket 8, Lower), holding 2 MiB + 20 KiB
+    // of payload, whose derived layout is 4 MiB + 84 KiB (bucket 9, Lower).
+    let cached_size = 2 * MIB + 84 * KIB;
+    let request_size = cached_size + mnemosyne_core::constants::SEGMENT_ALIGN;
+    assert!(
+        crate::segment::pool::huge_pool::huge_bucket_index(cached_size)
+            < crate::segment::pool::huge_pool::huge_bucket_index(request_size)
+    );
+
+    let cached = boxed_huge_segment(0x20000, cached_size);
+    // SAFETY: `cached` is a live Box allocation owned by this test.
+    unsafe {
+        assert!(pool.try_push(cached, NumaNodeId::ZERO));
+        assert!(pool.pop(request_size, NumaNodeId::ZERO).is_none());
+        assert_eq!(pool.retained_blocks(), 1);
+
+        let popped = pool.pop_fitting(request_size, NumaNodeId::ZERO, &|seg| seg == cached);
+        assert_eq!(popped, Some(cached));
+        assert_eq!(pool.retained_blocks(), 0);
+        assert_eq!(pool.retained_bytes(), 0);
+        drop(Box::from_raw(cached));
+    }
+}

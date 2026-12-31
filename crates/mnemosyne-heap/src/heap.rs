@@ -90,16 +90,11 @@ pub struct Heap<
     pub(crate) _phantom: InvariantLifetime<'brand>,
 }
 
-// SAFETY: `Heap<'brand, P, B>` wraps a `RawHeap<P, B>` whose only interior
-// state is a `core::cell::UnsafeCell<ThreadAllocator<B>>` accessed exclusively
-// through `&self` methods that assume single-threaded ownership and perform no
-// internal synchronization. A Melinoe permit proves branded access, but it
-// does not make the allocator state concurrently shareable: `Heap` remains
-// the sole owner and must stay on its originating thread. The `RawHeap` core
-// already carries the matching `unsafe impl<P, B: HasSegmentPool> Send for
-// RawHeap<P, B>` (see `raw_heap.rs`) for the same ownership-transfer reason.
-// `sync_scope` therefore transfers only `BrandedCell` handles and a
-// `SyncRegionToken`; it never shares this heap across workers.
+// SAFETY: `Heap<'brand, P, B>` wraps a `RawHeap<P, B>` whose `UnsafeCell`
+// state is accessed exclusively through `&self` methods with no internal
+// synchronization. Exclusive cross-thread ownership transfer is sound because
+// `RawHeap` never reads `segment.owner`/`owner_allocator` and clears ownership
+// on `Drop`; concurrent sharing (`Sync`) is deliberately withheld.
 unsafe impl<'brand, P: AllocPolicy, B: HasSegmentPool + LocalAllocatorSelector<B>> Send
     for Heap<'brand, P, B>
 {
@@ -310,7 +305,7 @@ impl<'brand, P: AllocPolicy, B: HasSegmentPool + LocalAllocatorSelector<B>> Heap
     ///
     /// Returns [`ReallocError`] with the original source block when the new
     /// layout is invalid or replacement allocation fails.
-    #[inline(always)]
+    #[inline]
     pub fn realloc<T: ?Sized, Permit>(
         &self,
         permit: &mut Permit,

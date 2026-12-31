@@ -72,3 +72,36 @@ pub fn purge_standard() {
 pub fn decay() {
     mnemosyne_decay::decay_step();
 }
+
+/// Returns `true` when the calling thread has an initialized Mnemosyne local
+/// allocator cache (standard/secure or hardened) without initializing TLS.
+#[inline]
+#[must_use]
+pub fn has_initialized_local_allocator() -> bool {
+    mnemosyne_local::has_initialized_local_allocator::<mnemosyne_backend::MemoryBackendWrapper>()
+}
+
+/// Runs cooperative thread-local quiescent maintenance for the calling worker
+/// thread and notifies the background decay engine when segments were released.
+///
+/// Intended to be invoked by runtimes (e.g. Moirai compute workers) right before
+/// parking at an idle boundary. When the calling thread has never allocated
+/// through Mnemosyne, this performs only a single null check and returns an
+/// empty [`mnemosyne_local::QuiescentMaintenanceReport`].
+#[inline]
+pub fn quiescent_maintenance() -> mnemosyne_local::QuiescentMaintenanceReport {
+    let report =
+        mnemosyne_local::quiescent_thread_maintenance::<mnemosyne_backend::MemoryBackendWrapper>();
+    if report.segments_released > 0 && !mnemosyne_core::options::load_purge_cadence().is_zero() {
+        mnemosyne_decay::request_decay_step();
+    }
+    report
+}
+
+/// Refreshes Mnemosyne's cached CPU and NUMA locality metadata for the calling
+/// thread after a runtime pins or migrates thread affinity.
+#[inline]
+pub fn refresh_thread_locality() {
+    let _ = mnemosyne_local::per_cpu::refresh_current_cpu_id();
+    let _ = mnemosyne_arena::numa::refresh_numa_node();
+}

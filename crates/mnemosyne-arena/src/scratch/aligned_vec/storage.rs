@@ -234,9 +234,8 @@ impl<T: ScratchElement> AlignedVec<T> {
     /// Callers that need the released region to read as fresh later must
     /// re-zero it themselves; shrinking only preserves the initialized prefix.
     ///
-    /// # Panics
-    ///
-    /// Panics if the allocator reports failure for the smaller layout.
+    /// Best-effort: if the allocator refuses the shrink, the existing
+    /// allocation remains valid and `len` is clamped to `new_capacity`.
     fn shrink_to_capacity(&mut self, new_capacity: usize) {
         if new_capacity >= self.capacity {
             return;
@@ -256,18 +255,17 @@ impl<T: ScratchElement> AlignedVec<T> {
         // `old_layout` (`capacity != 0` is guaranteed by the early return
         // above), and both layouts share the alignment of `T`.
         // `new_layout.size()` is non-zero (`layout_for` clamps to >= 1), so
-        // this shrinks rather than frees; the result is null-checked before
-        // it replaces `self.ptr`.
+        // this shrinks rather than frees; on null the original allocation stays
+        // valid and unchanged per `realloc`'s contract.
         let new_ptr =
             unsafe { alloc::alloc::realloc(self.ptr as *mut u8, old_layout, new_layout.size()) }
                 as *mut T;
-        if new_ptr.is_null() {
-            alloc::alloc::handle_alloc_error(new_layout);
+        if !new_ptr.is_null() {
+            self.ptr = new_ptr;
+            self.capacity = new_capacity;
         }
-        self.ptr = new_ptr;
-        self.capacity = new_capacity;
-        if self.len > self.capacity {
-            self.len = self.capacity;
+        if self.len > new_capacity {
+            self.len = new_capacity;
         }
     }
 

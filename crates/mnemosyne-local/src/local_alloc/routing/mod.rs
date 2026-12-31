@@ -15,16 +15,15 @@ use mnemosyne_core::policy::AllocPolicy;
 use mnemosyne_core::size_class::size_to_class;
 
 impl<B: HasSegmentPool> ThreadAllocator<B> {
-    /// Allocates a small memory block of the specified size class.
+    /// Fast-path small-class allocation: pops from the active page's local free
+    /// list, lazy bump cursor, or pending cross-thread reclaim list without
+    /// acquiring segments or invoking cold routines. Returns null on miss.
     ///
     /// # Safety
     ///
-    /// `class` must be a valid size class index (< `NUM_SIZE_CLASSES`). Every
-    /// policy used with this allocator instance must have the same
-    /// `ENABLE_FREE_LIST_ENCRYPTION` value; the public `thread_*` entry points
-    /// enforce that separation through their mode-keyed TLS slots.
+    /// Same preconditions as [`Self::alloc_class`].
     #[inline(always)]
-    pub unsafe fn alloc_class<P: AllocPolicy>(&mut self, class: usize) -> *mut u8 {
+    pub unsafe fn try_alloc_class_fast<P: AllocPolicy>(&mut self, class: usize) -> *mut u8 {
         if let Some(page_ptr) = unsafe { *self.active_pages.get_unchecked(class) } {
             // Raw pointer, not `&mut`: these paths reach the parent segment, and
             // a `Unique` tag minted here would have to be popped by that access.
@@ -43,6 +42,24 @@ impl<B: HasSegmentPool> ThreadAllocator<B> {
             {
                 return block.as_ptr().cast::<u8>();
             }
+        }
+        core::ptr::null_mut()
+    }
+
+    /// Allocates a small memory block of the specified size class.
+    ///
+    /// # Safety
+    ///
+    /// `class` must be a valid size class index (< `NUM_SIZE_CLASSES`). Every
+    /// policy used with this allocator instance must have the same
+    /// `ENABLE_FREE_LIST_ENCRYPTION` value; the public `thread_*` entry points
+    /// enforce that separation through their mode-keyed TLS slots.
+    #[inline(always)]
+    pub unsafe fn alloc_class<P: AllocPolicy>(&mut self, class: usize) -> *mut u8 {
+        // SAFETY: forwarded from caller contract.
+        let fast = unsafe { self.try_alloc_class_fast::<P>(class) };
+        if !fast.is_null() {
+            return fast;
         }
 
         // Outline the cold allocation path to keep alloc() small and fast.

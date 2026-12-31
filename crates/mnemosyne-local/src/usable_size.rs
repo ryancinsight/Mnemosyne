@@ -110,7 +110,7 @@ pub unsafe fn usable_size(ptr: *mut u8) -> usize {
 /// allocation inside a registered mapping, and `donor` must carry full mapping
 /// provenance covering the metadata slot immediately before `ptr`.
 #[inline]
-pub(crate) unsafe fn huge_allocation_size_with_donor(donor: *mut u8, ptr: *mut u8) -> usize {
+pub unsafe fn huge_allocation_size_with_donor(donor: *mut u8, ptr: *mut u8) -> usize {
     // SAFETY: per the contract, `donor` covers the metadata slot before `ptr`.
     let segment = unsafe { mnemosyne_core::types::huge_back_pointer_with_donor(donor, ptr) };
     // SAFETY: the segment's raw mapping length is authoritative for large/huge

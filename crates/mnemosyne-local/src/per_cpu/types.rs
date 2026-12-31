@@ -59,9 +59,10 @@ impl PerCpuCache {
 /// Lazily allocated handle for the global per-CPU cache.
 ///
 /// `OnceLock<Box<_>>` keeps the process-global static to a pointer-sized
-/// initialization cell. The 720,896-byte cache table is allocated only after
-/// the cache is explicitly used, so disabled production backends do not carry
-/// its BSS/zero-page reservation.
+/// initialization cell. The 851,968-byte cache table is allocated directly
+/// zero-initialized on the heap only after the cache is explicitly used, so
+/// disabled production backends carry no BSS reservation and first use never
+/// stages the table on the calling thread's stack.
 pub struct PerCpuCacheHandle {
     pub(super) storage: OnceLock<Box<PerCpuCache>>,
 }
@@ -77,7 +78,19 @@ impl PerCpuCacheHandle {
     #[inline]
     pub(super) fn get(&self) -> &PerCpuCache {
         self.storage
-            .get_or_init(|| Box::new(PerCpuCache::new()))
+            .get_or_init(|| {
+                let layout = std::alloc::Layout::new::<PerCpuCache>();
+                // SAFETY: `PerCpuCache` contains only `AtomicPtr<u8>` slots whose
+                // all-zero bit pattern is valid (`null_mut()`). Allocating zeroed
+                // avoids constructing the ~832 KiB struct on the thread stack.
+                let raw = unsafe { std::alloc::alloc_zeroed(layout) }.cast::<PerCpuCache>();
+                if raw.is_null() {
+                    std::alloc::handle_alloc_error(layout);
+                }
+                // SAFETY: `raw` is a non-null, properly aligned, zero-initialized
+                // allocation matching `Layout::new::<PerCpuCache>()`.
+                unsafe { Box::from_raw(raw) }
+            })
             .as_ref()
     }
 }

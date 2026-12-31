@@ -110,8 +110,10 @@ pub unsafe fn try_deallocate_segment<B: HasSegmentPool>(segment: *mut Segment) -
         SegmentRelease::Released => true,
         SegmentRelease::RetainedAfterFailure => {
             // SAFETY: the backend declined to release `segment`, so it remains a
-            // valid, initialized, exclusively-owned `Segment`.
-            unsafe { B::global_segment_pool().try_push_retained_without_waiting(segment) }
+            // valid, initialized, exclusively-owned `Segment`. Bypass the
+            // retention cap (like `deallocate_segment_counted`) so a refused
+            // mapping is not dropped when the pool lock is uncontended.
+            unsafe { B::global_segment_pool().try_push_chain_unbounded(segment, segment, 1) }
         }
     }
 }
@@ -200,15 +202,29 @@ unsafe fn purge_segment_pool_impl<B: HasSegmentPool>(warm_threshold: usize) -> u
     let mut purged = 0usize;
     let mut kept = 0usize;
     for node in pool.nodes() {
+        if node.retained_count() == 0 {
+            continue;
+        }
         let (mut head, _count) = node.take_all();
+        let mut keep_head: *mut Segment = core::ptr::null_mut();
+        let mut keep_tail: *mut Segment = core::ptr::null_mut();
+        let mut keep_len = 0usize;
         while !head.is_null() {
             let segment = head;
             // SAFETY: segment is exclusively owned by this sweep.
             head = unsafe { load_next_segment(segment) };
             if kept < warm_threshold {
-                // SAFETY: segment is exclusively owned; returning to the node
-                // pool transfers ownership.
-                unsafe { node.push_unbounded(segment) };
+                // SAFETY: `segment` is exclusively owned by this sweep.
+                unsafe {
+                    (*segment)
+                        .next_free_segment
+                        .store(keep_head, core::sync::atomic::Ordering::Relaxed);
+                }
+                if keep_tail.is_null() {
+                    keep_tail = segment;
+                }
+                keep_head = segment;
+                keep_len += 1;
                 kept += 1;
                 continue;
             }
@@ -216,19 +232,30 @@ unsafe fn purge_segment_pool_impl<B: HasSegmentPool>(warm_threshold: usize) -> u
                 SegmentRelease::Released => purged += 1,
                 SegmentRelease::RetainedAfterFailure => {
                     // SAFETY: the backend declined to release `segment`, so it
-                    // remains exclusively owned by this sweep; returning it to
-                    // the node pool transfers ownership without violation.
-                    unsafe { node.push_unbounded(segment) };
-                    while !head.is_null() {
-                        let s = head;
-                        // SAFETY: `s` is the next node in the detached chain.
-                        head = unsafe { load_next_segment(s) };
-                        // SAFETY: `s` is exclusively owned by this sweep pass.
-                        unsafe { node.push_unbounded(s) };
+                    // remains exclusively owned; splice it and the remaining
+                    // untouched tail back onto the node in one lock acquisition.
+                    let mut rem_tail = segment;
+                    let mut rem_len = 1usize;
+                    let mut cur = head;
+                    unsafe {
+                        (*segment)
+                            .next_free_segment
+                            .store(head, core::sync::atomic::Ordering::Relaxed);
                     }
+                    while !cur.is_null() {
+                        rem_tail = cur;
+                        rem_len += 1;
+                        // SAFETY: `cur` is part of the detached chain.
+                        cur = unsafe { load_next_segment(cur) };
+                    }
+                    unsafe { node.push_chain_unbounded(segment, rem_tail, rem_len) };
                     break;
                 }
             }
+        }
+        if !keep_head.is_null() {
+            // SAFETY: `keep_head..keep_tail` is a valid exclusively-owned chain.
+            unsafe { node.push_chain_unbounded(keep_head, keep_tail, keep_len) };
         }
     }
     pool.record_purge(purged);
@@ -271,30 +298,38 @@ pub unsafe fn reset_segment_pool<B: HasSegmentPool>() {
     // node instead of one CAS per segment on the drain.
     let mut reset_count = 0usize;
     for node in pool.nodes() {
+        if node.retained_count() == 0 {
+            continue;
+        }
         let (mut head, _count) = node.take_all();
+        let mut return_head: *mut Segment = core::ptr::null_mut();
+        let mut return_tail: *mut Segment = core::ptr::null_mut();
+        let mut return_len = 0usize;
         while !head.is_null() {
             let segment = head;
             // SAFETY: `segment` is a node of the chain `take_all` atomically
             // detached from this pool, so it is a valid, exclusively-owned
             // `Segment`.
-            // `next` is read before the links are cleared. Per this function's
-            // contract the segment is unused, so resetting
-            // `[segment + ALLOC_PAGE_BYTES, segment + SEGMENT_SIZE)` — its user pages,
-            // never the page-0 header — discards no live data, and pushing it
-            // back keeps it cached for reuse.
-            // SAFETY: segment is exclusively owned by this sweep.
             head = unsafe { load_next_segment(segment) };
             unsafe {
-                (*segment)
-                    .next_free_segment
-                    .store(core::ptr::null_mut(), core::sync::atomic::Ordering::Relaxed);
                 let reset_ptr = segment.cast::<u8>().add(ALLOC_PAGE_BYTES);
                 let reset_size = SEGMENT_SIZE - ALLOC_PAGE_BYTES;
                 if B::page_reset(reset_ptr, reset_size) {
                     reset_count += 1;
                 }
-                node.push_unbounded(segment);
+                (*segment)
+                    .next_free_segment
+                    .store(return_head, core::sync::atomic::Ordering::Relaxed);
             }
+            if return_tail.is_null() {
+                return_tail = segment;
+            }
+            return_head = segment;
+            return_len += 1;
+        }
+        if !return_head.is_null() {
+            // SAFETY: `return_head..return_tail` is a valid exclusively-owned chain.
+            unsafe { node.push_chain_unbounded(return_head, return_tail, return_len) };
         }
     }
     // One reset "call" per invocation, with the total reset count.

@@ -44,6 +44,10 @@ pub(crate) fn alloc_numa<'brand, P: AllocPolicy>(
         mnemosyne_local::internal::initialize_allocated_bytes::<P>(buf.as_ptr(), layout.size());
     }
     let (raw, ptr, _, mapped_len) = buf.into_raw_parts();
+    mnemosyne_prof::on_alloc(
+        ptr.as_ptr(),
+        mnemosyne_core::RequestedBytes::new(layout.size()),
+    );
     Some(TieredBlock {
         block: BrandedBlock {
             ptr,
@@ -63,6 +67,12 @@ pub(crate) fn free_numa<'brand, P: AllocPolicy, T: ?Sized>(
     raw: NonNull<u8>,
     mapped_len: usize,
 ) {
+    let freed_ptr = block.as_ptr().cast::<u8>();
+    let freed_extent = mapped_len.saturating_sub(freed_ptr.addr().saturating_sub(raw.addr().get()));
+    mnemosyne_prof::on_free(
+        freed_ptr,
+        mnemosyne_core::FreedExtent::Mapping(mnemosyne_core::HugeMappingBytes::new(freed_extent)),
+    );
     let _guard = NumaUnmapGuard { raw, mapped_len };
     // SAFETY: `block` is uniquely owned and `T::drop` runs before `_guard`
     // scrubs and unmaps the backing range, even if the destructor panics.
@@ -154,6 +164,10 @@ pub(crate) fn realloc_numa<'brand, P: AllocPolicy, T: ?Sized>(
         // has already been copied into `new_block` above.
         unsafe { core::ptr::write_bytes(raw.as_ptr(), P::POISON_FREE_BYTE, mapped_len) };
     }
+    mnemosyne_prof::on_free(
+        old_ptr,
+        mnemosyne_core::FreedExtent::Mapping(mnemosyne_core::HugeMappingBytes::new(usable)),
+    );
     // OS unmap failure cannot be recovered after copying into `new_block`.
     // SAFETY: `raw`/`mapped_len` come from `NumaBuffer::allocate_page_granular`.
     let _released = unsafe { DefaultBackend::deallocate(raw.as_ptr(), mapped_len) };

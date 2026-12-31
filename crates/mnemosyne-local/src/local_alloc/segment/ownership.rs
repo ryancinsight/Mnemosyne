@@ -146,17 +146,18 @@ impl<B: HasSegmentPool> ThreadAllocator<B> {
         segment: *mut Segment,
         enable_encryption: bool,
     ) {
-        // SAFETY: forwarded — same contract.
-        unsafe { self.push_owned_segment_core(segment) };
-
+        // Initialize encryption keys BEFORE `push_owned_segment_core` so
+        // `Segment::set_owner`'s `Release` store publishes the initialized keys.
         if enable_encryption {
-            // SAFETY: same as `push_owned_segment<P>` — live segment, owned
-            // exclusively, no live chains when `free_list_encrypted` is false.
+            // SAFETY: live segment, owned exclusively, no live chains when
+            // `free_list_encrypted` is false.
             let already_keyed = unsafe { (*segment).free_list_encrypted };
             if !already_keyed {
                 unsafe { self.initialize_segment_keys(segment) };
             }
         }
+        // SAFETY: forwarded — same contract.
+        unsafe { self.push_owned_segment_core(segment) };
     }
 
     /// Populates the keys array of a newly acquired segment using the thread-local seed.

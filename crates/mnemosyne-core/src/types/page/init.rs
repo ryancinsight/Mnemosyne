@@ -168,31 +168,55 @@ impl Page {
         if let Some(block) = unsafe { try_pop_bump_block(page) } {
             return block;
         }
+        // SAFETY: bump range yielded nothing, so a local free list holds the block.
+        unsafe { Self::pop_free_list_dynamic(page, enable_encryption, randomize) }
+    }
+
+    /// Pops one block directly from the page's local free list without
+    /// re-checking the bump range.
+    ///
+    /// # Safety
+    ///
+    /// `page` must identify a live, exclusively owned page projected from its
+    /// complete segment mapping, with at least one block in `free` or
+    /// `secondary_free`.
+    #[inline(always)]
+    pub unsafe fn pop_free_list_dynamic(
+        page: *mut Self,
+        enable_encryption: bool,
+        randomize: bool,
+    ) -> NonNull<Block> {
+        // SAFETY: `page` is a live, exclusively owned page per caller contract.
         let (head, use_secondary) =
             unsafe { Self::choose_free_head(page, (*page).alloc_count as usize, randomize) };
         let Some(block) = head else {
             abort_on_corruption("pop_block called on an exhausted page");
         };
         let block_addr = block.as_ptr() as usize;
-        let page_addr = page.addr();
-        let segment_addr = page_addr & !(crate::constants::SEGMENT_SIZE - 1);
-        // SAFETY: `page` is exclusively owned; its `page_index` is initialized.
-        let page_start =
-            segment_addr + (unsafe { (*page).page_index as usize } << crate::constants::PAGE_SHIFT);
-        // SAFETY: `page` is exclusively owned; `block_size` is initialized.
-        let block_size = unsafe { (*page).block_size }.as_usize();
+        let segment_addr = page.addr() & !(crate::constants::SEGMENT_SIZE - 1);
+        // SAFETY: `page` is exclusively owned; `page_index` and `block_size`
+        // are initialized once per page activation.
+        let (page_index, block_size) =
+            unsafe { ((*page).page_index as usize, (*page).block_size.as_usize()) };
+        let page_start = segment_addr + (page_index << crate::constants::PAGE_SHIFT);
+        let page_end = page_start + ALLOC_PAGE_BYTES;
         assert_block_in_page(
             block_addr,
             block_size,
             page_start,
-            page_start + ALLOC_PAGE_BYTES,
+            page_end,
             "pop_block found a free-list node outside its page or misaligned",
         );
-        let segment = page.map_addr(|_| segment_addr).cast::<Segment>();
-        let page_index = unsafe { (*page).page_index as usize };
-        // SAFETY: `page` retains the parent mapping provenance and its
-        // initialized index is in range, satisfying `cookie_for_dynamic`.
-        let cookie = unsafe { Segment::cookie_for_dynamic(segment, enable_encryption, page_index) };
+        // Only touch the parent segment header's Sector-0 metadata when
+        // encryption is active; unencrypted segments always use cookie `0`.
+        let cookie = if enable_encryption {
+            let segment = page.map_addr(|_| segment_addr).cast::<Segment>();
+            // SAFETY: `page` retains the parent mapping provenance and its
+            // initialized index is in range, satisfying `cookie_for_dynamic`.
+            unsafe { Segment::cookie_for_dynamic(segment, true, page_index) }
+        } else {
+            0
+        };
         // SAFETY: `block` came from one of the page-local free chains, whose
         // nodes are validated above to lie within the page and be
         // `MIN_BLOCK_SIZE`-aligned, so `block.as_ptr()` is a valid, aligned
@@ -201,12 +225,9 @@ impl Page {
         let next = unsafe { (*block.as_ptr()).get_next_dynamic(enable_encryption, cookie) };
         let next = match next {
             Some(next) => {
-                let next_addr = next.as_ptr() as usize;
-                let page_end = page_start + crate::constants::ALLOC_PAGE_BYTES;
-                let next_block_size = unsafe { (*page).block_size }.as_usize();
                 assert_block_in_page(
-                    next_addr,
-                    next_block_size,
+                    next.as_ptr() as usize,
+                    block_size,
                     page_start,
                     page_end,
                     "pop_block found a corrupted free-list next pointer outside its page",

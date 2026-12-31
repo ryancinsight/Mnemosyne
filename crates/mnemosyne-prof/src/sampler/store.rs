@@ -29,7 +29,11 @@ pub(super) struct ActiveSample {
 
 const SHARDS: usize = 64;
 
-#[repr(align(64))]
+#[cfg_attr(any(target_arch = "aarch64", target_arch = "x86_64"), repr(align(128)))]
+#[cfg_attr(
+    not(any(target_arch = "aarch64", target_arch = "x86_64")),
+    repr(align(64))
+)]
 struct Shard {
     mutex: Mutex<Option<HashMap<usize, Sample, FastBuildHasher>>>,
     active: AtomicBool,

@@ -8,6 +8,21 @@ use mnemosyne_core::types::{OccupiedPageBits, Page, Segment};
 const MIN_RETAINED_OWNED_SEGMENTS: usize = 3;
 const RECLAIM_THRESHOLD_SEGMENTS: usize = MIN_RETAINED_OWNED_SEGMENTS + 1;
 
+/// Outcome of a thread-local quiescent maintenance / defragmentation sweep.
+///
+/// Returned to cooperating runtimes (such as Moirai worker idle hooks) so they
+/// can observe cross-thread reclamation and trigger background decay only when
+/// segments were actually released back to the global pool.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct QuiescentMaintenanceReport {
+    /// Number of cross-thread freed blocks drained into local free lists.
+    pub blocks_reclaimed: usize,
+    /// Number of previously full pages reactivated into `active_pages`.
+    pub pages_reactivated: usize,
+    /// Number of empty owned segments released back to the global segment pool.
+    pub segments_released: usize,
+}
+
 use crate::local_alloc::segment::deferred_chain::DeferredChain;
 impl<B: HasSegmentPool> ThreadAllocator<B> {
     /// Reclaims every segment owned by this thread cache back to the global
@@ -138,7 +153,16 @@ impl<B: HasSegmentPool> ThreadAllocator<B> {
                         dynamic_encrypted,
                         &mut self.cross_thread_reclaimed,
                     );
-                    if (*pg).alloc_count > 0 {
+                    let count = (*pg).alloc_count;
+                    if count > 0 {
+                        // Reactivate a drained full page so its reclaimed local
+                        // free blocks are not stranded invisible in `full_pages`.
+                        if (*pg).list_state == 2 && (count as usize) < (*pg).max_blocks() {
+                            let _ = self.move_full_page_to_active(
+                                NonNull::new_unchecked(pg),
+                                (*pg).size_class.index(),
+                            );
+                        }
                         return false;
                     }
                 }
@@ -162,20 +186,39 @@ impl<B: HasSegmentPool> ThreadAllocator<B> {
         true
     }
 
-    /// Performs a defragmentation sweep over all owned segments (excluding `current_segment`),
-    /// consolidating cross-thread frees, identifying empty pages, and reclaiming empty segments.
+    /// Performs a defragmentation sweep over all owned segments, consolidating
+    /// cross-thread frees (including reactivating drained full pages in
+    /// `current_segment`), moving empty pages of non-current segments to the
+    /// empty list, and reclaiming empty non-current segments.
     ///
     /// # Safety
-    /// Sweeps all owned segments, reclaims empty ones, and moves zero-alloc
-    /// pages to the empty list.
-    ///
-    /// Non-generic: no `P::` const is read anywhere in this function or its
-    /// callees (`unlink_segment_pages`, `detach_and_release_segment`). The
-    /// `<P: AllocPolicy>` parameter was vestigial — its removal compiles this
-    /// 140-line sweep once per `B` rather than once per `(P, B)`.
     ///
     /// The caller must ensure that the allocator is in a safe, non-reentrant state.
     pub unsafe fn periodic_defragmentation_sweep(&mut self) {
+        // SAFETY: forwarded from caller contract.
+        let _ = unsafe { self.periodic_defragmentation_sweep_summary() };
+    }
+
+    /// Runs [`Self::periodic_defragmentation_sweep`] and returns a summary of
+    /// reclaimed cross-thread blocks, reactivated full pages, and released
+    /// segments.
+    ///
+    /// Unlike non-current segments, `current_segment` is never unmapped or
+    /// emptied into `empty_pages`, but its occupied pages still drain pending
+    /// cross-thread frees (`thread_free`) and reactivate drained full pages
+    /// back into `active_pages`. In work-stealing runtimes where one worker
+    /// allocates tasks from `current_segment` and peers free them remotely,
+    /// draining `current_segment` during worker quiescence keeps fast-path
+    /// allocation hitting warm local pages without waiting for segment rotation.
+    ///
+    /// # Safety
+    ///
+    /// The caller must ensure that the allocator is in a safe, non-reentrant state.
+    pub unsafe fn periodic_defragmentation_sweep_summary(&mut self) -> QuiescentMaintenanceReport {
+        // Reset the hot-path cold-transition sweep counter so a quiescent
+        // maintenance pass prevents a redundant immediate sweep upon wakeup.
+        self.defrag_counter = 0;
+        let mut report = QuiescentMaintenanceReport::default();
         let mut curr = self.owned_segments_head;
         while !curr.is_null() {
             let segment = curr;
@@ -184,9 +227,7 @@ impl<B: HasSegmentPool> ThreadAllocator<B> {
             // teardown advances the walk without dereferencing a freed segment.
             curr = unsafe { (*segment).next_owned_segment };
 
-            if self.is_current_segment(segment) {
-                continue;
-            }
+            let is_current = self.is_current_segment(segment);
 
             // SAFETY: `segment` is a live segment owned exclusively by this
             // thread, so reading its `free_list_encrypted` flag and
@@ -199,6 +240,7 @@ impl<B: HasSegmentPool> ThreadAllocator<B> {
             unsafe {
                 for i in OccupiedPageBits::new((*segment).page_occupied_mask) {
                     let pg = &raw mut (*segment).pages[i];
+                    let before_reclaimed = self.cross_thread_reclaimed;
                     // SAFETY: live segment, valid occupied-page index, pre-read encrypted.
                     reclaim_and_record(
                         segment,
@@ -206,9 +248,27 @@ impl<B: HasSegmentPool> ThreadAllocator<B> {
                         dynamic_encrypted,
                         &mut self.cross_thread_reclaimed,
                     );
-                    total_allocations += (*pg).alloc_count;
+                    report.blocks_reclaimed += self.cross_thread_reclaimed - before_reclaimed;
+                    let count = (*pg).alloc_count;
+                    total_allocations += count;
 
-                    if (*pg).alloc_count == 0 && ((*pg).list_state == 1 || (*pg).list_state == 2) {
+                    if is_current {
+                        // Never unlink `current_segment` pages into `empty_pages`,
+                        // but do reactivate drained full pages so cross-thread
+                        // frees immediately become allocatable on the fast path.
+                        if (*pg).list_state == 2
+                            && (count as usize) < (*pg).max_blocks()
+                            && self.move_full_page_to_active(
+                                NonNull::new_unchecked(pg),
+                                (*pg).size_class.index(),
+                            )
+                        {
+                            report.pages_reactivated += 1;
+                        }
+                        continue;
+                    }
+
+                    if count == 0 && ((*pg).list_state == 1 || (*pg).list_state == 2) {
                         let class = (*pg).size_class.index();
                         // `get`: a page's size class always indexes
                         // `active_pages`, and a checked index would leave a
@@ -234,11 +294,25 @@ impl<B: HasSegmentPool> ThreadAllocator<B> {
                             }
                             push_page_front_raw(pg_ptr, &mut self.empty_pages, 3);
                         }
+                    } else if (*pg).list_state == 2
+                        && count > 0
+                        && (count as usize) < (*pg).max_blocks()
+                        && self.move_full_page_to_active(
+                            NonNull::new_unchecked(pg),
+                            (*pg).size_class.index(),
+                        )
+                    {
+                        // Move partially drained full pages back to `active_pages`
+                        // so their reclaimed local free blocks remain allocatable.
+                        report.pages_reactivated += 1;
                     }
                 }
             }
 
-            if total_allocations == 0 && self.owned_segment_count >= RECLAIM_THRESHOLD_SEGMENTS {
+            if !is_current
+                && total_allocations == 0
+                && self.owned_segment_count >= RECLAIM_THRESHOLD_SEGMENTS
+            {
                 // SAFETY: the sweep above observed zero live allocations across
                 // every occupied page of `segment`, so detaching its pages and
                 // unlinking it from the owned chain leaves no live references;
@@ -250,8 +324,10 @@ impl<B: HasSegmentPool> ThreadAllocator<B> {
                     self.unlink_owned_segment(segment);
                     detach_and_release_segment::<B>(segment);
                 }
+                report.segments_released += 1;
             }
         }
+        report
     }
 }
 

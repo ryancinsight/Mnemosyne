@@ -96,3 +96,22 @@ fn segment_cookie_for_hardened_policy_uses_page_key() {
 
     unsafe { dealloc_registered_segment(segment, layout) };
 }
+
+#[test]
+fn free_canary_is_nonzero_even_when_cookie_matches_shifted_address() {
+    let mut storage = [0usize; 2];
+    let block = storage.as_mut_ptr().cast::<crate::types::Block>();
+    let colliding_cookie = block.addr() >> 4;
+    // SAFETY: `storage` is 2 * size_of::<usize>(), aligned for Block and canary slot.
+    unsafe {
+        crate::types::Block::write_free_canary(block, colliding_cookie);
+        assert_ne!(
+            storage[1], 0,
+            "canary must never collide with zero sentinel"
+        );
+        assert!(crate::types::Block::check_double_free(
+            block,
+            colliding_cookie
+        ));
+    }
+}

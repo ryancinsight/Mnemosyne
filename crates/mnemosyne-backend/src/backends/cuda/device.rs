@@ -87,7 +87,7 @@ impl CudaAllocOps for CudaDeviceBackend {
         // surface or recover from here.
         // SAFETY: `ptr` is a live managed allocation of `size` bytes per the
         // trait contract.
-        let _advise_status = unsafe { cu_mem_advise(ptr as u64, size, 3, device_ordinal) };
+        let _advise_status = unsafe { cu_mem_advise(ptr.addr() as u64, size, 3, device_ordinal) };
     }
 }
 

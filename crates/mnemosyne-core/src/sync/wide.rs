@@ -58,9 +58,15 @@ impl HeadCodec for PackedHead {
 
     #[inline(always)]
     fn validate(raw: *mut Block) {
-        if Self::addr(raw).is_null() && !raw.is_null() {
+        let addr = Self::addr(raw);
+        if addr.is_null() && !raw.is_null() {
             crate::abort::abort_on_corruption(
                 "AtomicFreeList head pointer is null while the packed count is non-zero",
+            );
+        }
+        if !addr.is_null() && PackedTaggedPtr::<Block>::tag(raw) == 0 {
+            crate::abort::abort_on_corruption(
+                "AtomicFreeList head pointer is non-null while the packed count is zero",
             );
         }
     }

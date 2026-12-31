@@ -63,7 +63,11 @@ struct StackEntry {
 
 type RetiredStack = (Arc<[FramePtr]>, Arc<[FramePtr]>);
 
-#[repr(align(64))]
+#[cfg_attr(any(target_arch = "aarch64", target_arch = "x86_64"), repr(align(128)))]
+#[cfg_attr(
+    not(any(target_arch = "aarch64", target_arch = "x86_64")),
+    repr(align(64))
+)]
 struct InternerShard {
     mutex: Mutex<Option<StackInternerShard>>,
 }
@@ -74,10 +78,15 @@ static STACK_INTERNER: [InternerShard; STACK_INTERNER_SHARDS] = [const {
     }
 }; STACK_INTERNER_SHARDS];
 
-fn stack_interner_shard(frames: &[FramePtr]) -> usize {
+fn hash_frames(frames: &[FramePtr]) -> u64 {
     let mut hasher = <FastBuildHasher as std::hash::BuildHasher>::build_hasher(&FastBuildHasher);
     std::hash::Hash::hash(&frames, &mut hasher);
-    (std::hash::Hasher::finish(&hasher) as usize) & (STACK_INTERNER_SHARDS - 1)
+    std::hash::Hasher::finish(&hasher)
+}
+
+#[cfg(test)]
+fn stack_interner_shard(frames: &[FramePtr]) -> usize {
+    (hash_frames(frames) as usize) & (STACK_INTERNER_SHARDS - 1)
 }
 
 fn get_stack_interner(
@@ -132,7 +141,8 @@ fn initialized<'a>(
 /// Interns `frames`, returning its stable [`StackId`]. Allocates only on a
 /// first-seen call site; repeat sites are a hash lookup with no allocation.
 pub(super) fn intern_stack(generation: Generation, frames: &[FramePtr]) -> Option<StackId> {
-    let shard = stack_interner_shard(frames);
+    let hash = hash_frames(frames);
+    let shard = (hash as usize) & (STACK_INTERNER_SHARDS - 1);
     {
         let mut guard = get_stack_interner(generation, shard)?;
         let interner = initialized(&mut guard);
@@ -149,9 +159,6 @@ pub(super) fn intern_stack(generation: Generation, frames: &[FramePtr]) -> Optio
     }
     let id = if let Some(local_id) = interner.free_ids.pop() {
         let id = StackId::new(shard, local_id);
-        // A freed id always names an existing slot; a missing one means the
-        // interner is corrupt, which aborts rather than panicking on the
-        // allocation path.
         let Some(slot) = interner.entries.get_mut(local_id as usize) else {
             interner_invariant("stack interner free id has no slot")
         };

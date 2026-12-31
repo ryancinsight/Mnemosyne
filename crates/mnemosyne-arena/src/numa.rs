@@ -41,12 +41,13 @@ pub const MPOL_BIND: core::ffi::c_ulong = 2;
 /// `MPOL_INTERLEAVE` memory-policy mode constant on Linux.
 #[cfg(all(target_os = "linux", not(miri)))]
 pub const MPOL_INTERLEAVE: core::ffi::c_ulong = 3;
-#[cfg(all(target_os = "linux", not(miri)))]
+
+#[cfg(any(all(target_os = "linux", not(miri)), test))]
 const NODEMASK_BITS: usize = core::mem::size_of::<core::ffi::c_ulong>() * 8;
-#[cfg(all(target_os = "linux", not(miri)))]
+#[cfg(any(all(target_os = "linux", not(miri)), test))]
 type Nodemask = [core::ffi::c_ulong; MAX_NUMA_NODES.div_ceil(NODEMASK_BITS)];
 
-#[cfg(all(target_os = "linux", not(miri)))]
+#[cfg(any(all(target_os = "linux", not(miri)), test))]
 #[inline]
 fn set_nodemask_bit(nodemask: &mut Nodemask, node: NumaNodeId) -> bool {
     let Ok(idx) = usize::try_from(node.get()) else {
@@ -274,26 +275,38 @@ pub unsafe fn query_page_policy(ptr: *const u8) -> Result<core::ffi::c_ulong, i3
     core::ffi::c_ulong::try_from(mode).map_err(|_| libc::EINVAL)
 }
 
-#[cfg(all(test, target_os = "linux", not(miri)))]
+#[cfg(test)]
 mod tests {
-    use super::{MAX_NUMA_NODES, NODEMASK_BITS, Nodemask, mbind_single_node, set_nodemask_bit};
+    use super::{MAX_NUMA_NODES, NODEMASK_BITS, Nodemask, set_nodemask_bit};
     use themis::NumaNodeId;
 
     #[test]
     fn nodemask_supports_nodes_beyond_64_and_rejects_out_of_range() {
         let mut mask: Nodemask = [0; MAX_NUMA_NODES.div_ceil(NODEMASK_BITS)];
         assert!(set_nodemask_bit(&mut mask, NumaNodeId::new(0)));
+        assert!(set_nodemask_bit(&mut mask, NumaNodeId::new(63)));
+        assert!(set_nodemask_bit(&mut mask, NumaNodeId::new(64)));
         assert!(set_nodemask_bit(&mut mask, NumaNodeId::new(65)));
+        let max_valid = u32::try_from(MAX_NUMA_NODES - 1).expect("MAX_NUMA_NODES - 1 fits in u32");
+        assert!(set_nodemask_bit(&mut mask, NumaNodeId::new(max_valid)));
+
         let out_of_range = u32::try_from(MAX_NUMA_NODES).expect("MAX_NUMA_NODES fits in u32");
         assert!(!set_nodemask_bit(&mut mask, NumaNodeId::new(out_of_range)));
+        assert!(!set_nodemask_bit(&mut mask, NumaNodeId::new(u32::MAX)));
 
-        let word = 65 / NODEMASK_BITS;
-        let bit = core::ffi::c_ulong::from(1u8) << (65 % NODEMASK_BITS);
-        assert_ne!(mask[word] & bit, 0);
+        for node_idx in [0usize, 63, 64, 65, MAX_NUMA_NODES - 1] {
+            let word = node_idx / NODEMASK_BITS;
+            let bit = core::ffi::c_ulong::from(1u8) << (node_idx % NODEMASK_BITS);
+            assert_ne!(mask[word] & bit, 0, "expected bit set for node {node_idx}");
+        }
 
-        // SAFETY: out-of-range node is rejected before any syscall is issued.
-        let err =
-            unsafe { mbind_single_node(core::ptr::null_mut(), 0, NumaNodeId::new(u32::MAX), 0) };
-        assert_eq!(err, Err(libc::EINVAL));
+        #[cfg(all(target_os = "linux", not(miri)))]
+        {
+            // SAFETY: out-of-range node is rejected before any syscall is issued.
+            let err = unsafe {
+                super::mbind_single_node(core::ptr::null_mut(), 0, NumaNodeId::new(u32::MAX), 0)
+            };
+            assert_eq!(err, Err(libc::EINVAL));
+        }
     }
 }

@@ -18,9 +18,7 @@ use std::sync::atomic::Ordering;
 use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 use std::thread::{self, JoinHandle};
 
-use cache_aligned::{
-    CacheAlignedAtomicUsize, CacheAlignedSegmentLock, TaggedHead, TaggedStackState,
-};
+use cache_aligned::{CacheAlignedSegmentLock, TaggedHead, TaggedStackState};
 use criterion::{Criterion, Throughput, criterion_group, criterion_main};
 use std::hint::black_box;
 
@@ -134,10 +132,8 @@ fn validate_included_canonical_surface() {
     let state = pointer.load(Ordering::Relaxed);
     let address = TaggedHead::ptr(state);
     let successor = TaggedHead::tagged_successor(address, state);
-    match pointer.compare_exchange_weak(state, successor, Ordering::AcqRel, Ordering::Acquire) {
-        Ok(value) | Err(value) => black_box(value),
-    };
-    black_box(pointer.swap_null(Ordering::AcqRel));
+    pointer.store(successor, Ordering::Relaxed);
+    black_box(pointer.load(Ordering::Relaxed));
 
     let packed = TaggedStackState::new();
     assert_eq!(
@@ -145,9 +141,6 @@ fn validate_included_canonical_surface() {
         std::mem::align_of_val(&packed)
     );
     black_box(packed.len());
-
-    let counter = CacheAlignedAtomicUsize::new(0);
-    black_box(counter.value.load(Ordering::Relaxed));
 }
 
 pub fn bench_segment_lock(c: &mut Criterion) {

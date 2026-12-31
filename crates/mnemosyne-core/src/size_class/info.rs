@@ -26,6 +26,7 @@ pub struct SizeClassInfo {
 
 impl SizeClassInfo {
     /// Returns the metadata for class `class`, or `None` if out of range.
+    #[inline]
     #[must_use]
     pub const fn for_class(class: usize) -> Option<Self> {
         if class >= NUM_SIZE_CLASSES {

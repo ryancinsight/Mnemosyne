@@ -40,7 +40,7 @@
 //! driver calls are issued by these backends.
 
 use core::ffi::c_void;
-use core::sync::atomic::{AtomicBool, AtomicI32, AtomicPtr, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicI32, AtomicPtr, AtomicU32, AtomicUsize, Ordering};
 
 #[repr(C)]
 struct EXCEPTION_RECORD {
@@ -112,6 +112,15 @@ static CU_INIT_PTR: AtomicPtr<c_void> = AtomicPtr::new(core::ptr::null_mut());
 /// exception handler) pairs with the main thread's Acquire load after the
 /// join.
 static CU_INIT_RESULT: AtomicI32 = AtomicI32::new(CU_INIT_FAILED);
+/// Precomputed `nvcuda.dll` image range so the VEH never acquires the loader lock.
+static NVCUDA_BASE: AtomicUsize = AtomicUsize::new(0);
+static NVCUDA_END: AtomicUsize = AtomicUsize::new(0);
+/// OS thread id of the active `cuInit` probe worker thread.
+static PROBE_THREAD_ID: AtomicU32 = AtomicU32::new(0);
+
+unsafe extern "system" {
+    fn GetCurrentThreadId() -> u32;
+}
 
 unsafe extern "system" fn worker_thread_fn(_param: *mut c_void) -> u32 {
     type CuInitFn = unsafe extern "system" fn(u32) -> i32;
@@ -125,30 +134,42 @@ unsafe extern "system" fn worker_thread_fn(_param: *mut c_void) -> u32 {
     0
 }
 
-/// Returns true when `addr` lies inside the loaded `nvcuda.dll` image.
-unsafe fn is_address_in_nvcuda(addr: *mut c_void) -> bool {
+/// Snapshots the loaded `nvcuda.dll` image address range BEFORE installing the
+/// VEH so the exception handler never calls `GetModuleHandleA` (which acquires
+/// the Windows Loader Lock and can deadlock if the fault occurs during DLL init).
+unsafe fn cache_nvcuda_range() {
     // SAFETY: `lpModuleName` is a valid NUL-terminated string; the call does
-    // not take a reference on the module.
+    // not take a reference on the module and runs outside any VEH.
     let h_module = unsafe { GetModuleHandleA(c"nvcuda.dll".as_ptr() as *const u8) };
     if h_module.is_null() {
-        return false;
+        NVCUDA_BASE.store(0, Ordering::Release);
+        NVCUDA_END.store(0, Ordering::Release);
+        return;
     }
     let base = h_module as usize;
-    let addr_val = addr as usize;
-    if addr_val < base {
-        return false;
-    }
     // SAFETY: `h_module` is the base of a loaded PE image, so the DOS header
     // (`e_lfanew` at 0x3C) and the NT `OptionalHeader.SizeOfImage` field
     // (NT signature + FileHeader = 24 bytes, SizeOfImage at offset 56 of the
     // OptionalHeader) are mapped and readable.
-    unsafe {
+    let size_of_image = unsafe {
         let dos_header = base as *const u8;
         let e_lfanew = *(dos_header.add(0x3c) as *const i32) as usize;
         let nt_headers = base + e_lfanew;
-        let size_of_image = *((nt_headers + 24 + 56) as *const u32) as usize;
-        addr_val < base + size_of_image
+        *((nt_headers + 24 + 56) as *const u32) as usize
+    };
+    NVCUDA_BASE.store(base, Ordering::Release);
+    NVCUDA_END.store(base.saturating_add(size_of_image), Ordering::Release);
+}
+
+/// Lock-free check for whether `addr` lies inside the cached `nvcuda.dll` image.
+fn is_address_in_nvcuda(addr: *mut c_void) -> bool {
+    let base = NVCUDA_BASE.load(Ordering::Acquire);
+    let end = NVCUDA_END.load(Ordering::Acquire);
+    if base == 0 || end <= base {
+        return false;
     }
+    let addr_val = addr as usize;
+    addr_val >= base && addr_val < end
 }
 
 /// VEH redirect target: terminates only the faulting thread with exit code 1.
@@ -180,13 +201,18 @@ unsafe extern "system" fn probe_veh_handler(exception_info: *mut EXCEPTION_POINT
         ((*record).exception_code, (*record).exception_address)
     };
 
-    // Qualifying probe faults: Unified Memory in-page errors raised by a
-    // stub/headless driver, or access violations inside nvcuda.dll itself.
-    // Everything else continues the normal search even inside the window.
-    let is_probe_fault = code == STATUS_IN_PAGE_ERROR
-        || (code == STATUS_ACCESS_VIOLATION
-            // SAFETY: `addr` originates from the exception record.
-            && unsafe { is_address_in_nvcuda(addr) });
+    // Qualifying probe faults: Unified Memory in-page errors on the probe
+    // worker thread (or inside `nvcuda.dll`), or access violations inside
+    // `nvcuda.dll` itself. Everything else continues the normal search even
+    // inside the window so unrelated threads are never terminated.
+    let in_nvcuda = is_address_in_nvcuda(addr);
+    let is_probe_thread = {
+        let probe_tid = PROBE_THREAD_ID.load(Ordering::Acquire);
+        // SAFETY: `GetCurrentThreadId` has no preconditions.
+        probe_tid != 0 && unsafe { GetCurrentThreadId() } == probe_tid
+    };
+    let is_probe_fault = (code == STATUS_IN_PAGE_ERROR && (is_probe_thread || in_nvcuda))
+        || (code == STATUS_ACCESS_VIOLATION && in_nvcuda);
     if !is_probe_fault {
         return EXCEPTION_CONTINUE_SEARCH;
     }
@@ -229,8 +255,11 @@ unsafe extern "system" fn probe_veh_handler(exception_info: *mut EXCEPTION_POINT
 /// hold exclusive ownership of the one-time initialization phase (enforced by
 /// `init_cuda`'s state machine), which also serializes probe windows.
 pub(super) unsafe fn run_cu_init_isolated(init_sym: *mut c_void) -> i32 {
+    // SAFETY: runs outside the VEH handler while holding init exclusivity.
+    unsafe { cache_nvcuda_range() };
     CU_INIT_PTR.store(init_sym, Ordering::Release);
     CU_INIT_RESULT.store(CU_INIT_FAILED, Ordering::Release);
+    PROBE_THREAD_ID.store(0, Ordering::Release);
 
     // SAFETY: `probe_veh_handler` matches the required VEH signature and
     // remains valid for the (bounded) installation window below.
@@ -259,27 +288,27 @@ pub(super) unsafe fn run_cu_init_isolated(init_sym: *mut c_void) -> i32 {
         unsafe { RemoveVectoredExceptionHandler(handler) };
         return CU_INIT_FAILED;
     }
+    PROBE_THREAD_ID.store(thread_id, Ordering::Release);
 
     // SAFETY: `thread_handle` is a live thread handle owned by this frame;
     // the bounded wait tolerates a hung worker (treated as probe failure).
-    let mut exit_code = 0_u32;
-    unsafe {
-        WaitForSingleObject(thread_handle, PROBE_TIMEOUT_MS);
-        GetExitCodeThread(thread_handle, &mut exit_code);
-        CloseHandle(thread_handle);
-    }
+    let mut exit_code = 1_u32;
+    let wait_ok = unsafe { WaitForSingleObject(thread_handle, PROBE_TIMEOUT_MS) == 0 };
+    let exit_ok = wait_ok && unsafe { GetExitCodeThread(thread_handle, &mut exit_code) != 0 };
+    unsafe { CloseHandle(thread_handle) };
 
     // Close the probe window before removing the handler so no thread can
     // observe an installed-but-ungated handler.
     PROBE_ACTIVE.store(false, Ordering::Release);
+    PROBE_THREAD_ID.store(0, Ordering::Release);
     // SAFETY: `handler` is the live registration returned above.
     unsafe { RemoveVectoredExceptionHandler(handler) };
 
-    if exit_code == 0 {
+    if exit_ok && exit_code == 0 {
         CU_INIT_RESULT.load(Ordering::Acquire)
     } else {
-        // Nonzero: the worker was redirected to `probe_thread_exit` (exit
-        // code 1) or is still running after the timeout (`STILL_ACTIVE`).
+        // Failed wait, failed exit-code query, redirected worker (exit code 1),
+        // or still running after timeout (`STILL_ACTIVE`).
         CU_INIT_FAILED
     }
 }

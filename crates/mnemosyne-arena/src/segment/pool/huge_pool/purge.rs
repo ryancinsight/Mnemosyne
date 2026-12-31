@@ -22,8 +22,19 @@ impl GlobalHugePool {
         let mut released_bytes = 0usize;
         for node in 0..NUMA_BUCKETS {
             let pool_node = &self.nodes[bucket_slot(node)];
+            if pool_node
+                .totals
+                .count
+                .load(core::sync::atomic::Ordering::Relaxed)
+                == 0
+            {
+                continue;
+            }
             for bucket_idx in 0..HUGE_SIZE_BUCKETS {
                 let bucket = &pool_node.buckets[bucket_idx];
+                if bucket.count() == 0 {
+                    continue;
+                }
                 let mut bucket_released_count = 0usize;
                 let mut bucket_released_bytes = 0usize;
                 for (band, (mut head, count, _bytes)) in
@@ -66,13 +77,8 @@ impl GlobalHugePool {
                 }
                 if bucket_released_count > 0 {
                     pool_node
-                        .total_count
-                        .value
-                        .fetch_sub(bucket_released_count, core::sync::atomic::Ordering::Relaxed);
-                    pool_node
-                        .total_bytes
-                        .value
-                        .fetch_sub(bucket_released_bytes, core::sync::atomic::Ordering::Relaxed);
+                        .totals
+                        .sub(bucket_released_count, bucket_released_bytes);
                 }
             }
         }

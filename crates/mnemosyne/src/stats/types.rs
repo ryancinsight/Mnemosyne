@@ -134,7 +134,6 @@ impl MemoryStats {
         &self,
         bins: &[mnemosyne_local::BinSnapshot],
     ) -> alloc::string::String {
-        use alloc::format;
         use alloc::string::String;
 
         let mut out = String::with_capacity(4096);
@@ -147,7 +146,7 @@ impl MemoryStats {
                 out.push('"');
                 out.push_str($key);
                 out.push_str("\":");
-                out.push_str(&format!("{}", $val));
+                let _ = write!(out, "{}", $val);
             };
         }
         kv_usize!("current_mapped_bytes", self.current_mapped_bytes, false);

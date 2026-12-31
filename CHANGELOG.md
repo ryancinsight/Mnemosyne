@@ -1,5 +1,31 @@
 # Changelog
 
+## Mnemosyne 0.17.1 cohort
+
+### Added
+- Opt-in `counting-process`, `counting-sizes`, and `counting-ledger` features on
+  `mnemosyne-memory`:
+  - `counting-process`: `ProcessCountingAllocator` and `measure_process` for
+    cross-thread allocation counting (one `Relaxed` load/branch when closed).
+  - `counting-sizes`: `SizeRecordingAllocator`, `AllocationSizes`,
+    `SIZE_RECORD_CAPACITY`, `measure_sizes`, and `measure_sizes_with_threshold`
+    for fixed-buffer per-thread allocation size recording.
+  - `counting-ledger`: `LedgerAllocator`, `DirectLedgerHooks`,
+    `LedgerSnapshot`, `FootprintSnapshot`, and `measure_ledger` for
+    pointer-identity global + direct Mnemosyne footprint attribution.
+- Cooperative runtime maintenance hooks on `mnemosyne-memory` / `mnemosyne-local`:
+  `quiescent_maintenance()`, `has_initialized_local_allocator()`, and
+  `refresh_thread_locality()`.
+
+### Fixed
+- [patch] Cross-platform allocator hardening across `mnemosyne-memory-core 0.9.1`,
+  `mnemosyne-backend 0.11.1`, `mnemosyne-arena 0.14.1`, `mnemosyne-decay 0.10.1`,
+  `mnemosyne-prof 0.8.1`, `mnemosyne-local 0.14.1`, `mnemosyne-heap 0.14.1`,
+  `mnemosyne-memory 0.17.1`, and `mnemosyne-c-shim 0.8.1` (re-entrant hardened
+  free guard, `defrag_counter` reset + `HardenedPolicy` sweep + `pages_reactivated`,
+  `pop_fitting` lower slack-bucket search, `UNCLAIMED_SENTINEL` + `current_bytes`
+  reset, `AllocGateGuard` unwind safety, and native Windows CI verification).
+
 ## Mnemosyne 0.17.0 cohort
 
 ### Breaking

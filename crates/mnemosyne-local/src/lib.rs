@@ -49,14 +49,91 @@ mod validation;
 #[cfg(test)]
 mod tests;
 
-pub use alloc::{thread_alloc, thread_alloc_layout};
+pub use alloc::{thread_alloc, thread_alloc_layout, thread_alloc_zeroed_layout};
 pub use bin_stats::{
     BinSnapshot, all_bin_snapshots, alloc_distribution, bin_snapshot, flush_tls_stats,
     hottest_class, reset_bin_stats, reset_generation_count, summary_line, total_alloc_count,
     total_internal_fragmentation, total_live_bytes, total_requested_bytes,
 };
 pub use free::{thread_free, thread_free_layout};
-pub use local_alloc::{SizeClassOccupancy, ThreadAllocator, ThreadAllocatorStats};
+pub use local_alloc::{
+    QuiescentMaintenanceReport, SizeClassOccupancy, ThreadAllocator, ThreadAllocatorStats,
+};
+
+/// Returns `true` if the calling thread has an initialized thread-local
+/// allocator for backend `B` under either the standard/secure or hardened slot.
+///
+/// Performs only null-pointer checks against TLS and never initializes an
+/// unused allocator slot.
+#[inline]
+pub fn has_initialized_local_allocator<
+    B: mnemosyne_arena::HasSegmentPool + LocalAllocatorSelector<B>,
+>() -> bool
+where
+    mnemosyne_core::policy::HardenedPolicy: PolicySlotSelection<B>,
+{
+    !<B as LocalAllocatorSelector<B>>::get_allocator_ptr_raw().is_null()
+        || !<B as LocalAllocatorSelector<B>>::get_allocator_ptr_raw_for_policy::<
+            mnemosyne_core::policy::HardenedPolicy,
+        >()
+        .is_null()
+}
+
+/// Runs quiescent thread-local maintenance for backend `B` across every
+/// initialized policy slot (`StandardPolicy`/`SecurePolicy` and
+/// `HardenedPolicy`) on the calling thread.
+///
+/// Designed for cooperative runtimes (such as Moirai worker idle hooks):
+/// - Zero-cost fast path (TLS null-pointer checks only) when the thread has not
+///   allocated through `B`.
+/// - Drains pending cross-thread frees across all owned segments (including
+///   reactivating drained full pages on `current_segment`), resets the hot-path
+///   defrag counter, releases empty non-current segments to the global pool,
+///   and flushes per-thread telemetry when work was reclaimed.
+#[inline]
+pub fn quiescent_thread_maintenance<
+    B: mnemosyne_arena::HasSegmentPool + LocalAllocatorSelector<B>,
+>() -> QuiescentMaintenanceReport
+where
+    mnemosyne_core::policy::HardenedPolicy: PolicySlotSelection<B>,
+{
+    let mut report = QuiescentMaintenanceReport::default();
+
+    if !<B as LocalAllocatorSelector<B>>::get_allocator_ptr_raw().is_null()
+        && let Some(std_report) = <B as LocalAllocatorSelector<B>>::with_allocator(|alloc| {
+            // SAFETY: `with_allocator` holds this thread's exclusive non-reentrant
+            // borrow of its `ThreadAllocator<B>` for the duration of the closure.
+            unsafe { alloc.periodic_defragmentation_sweep_summary() }
+        })
+    {
+        report.blocks_reclaimed += std_report.blocks_reclaimed;
+        report.pages_reactivated += std_report.pages_reactivated;
+        report.segments_released += std_report.segments_released;
+    }
+
+    if !<B as LocalAllocatorSelector<B>>::get_allocator_ptr_raw_for_policy::<
+        mnemosyne_core::policy::HardenedPolicy,
+    >()
+    .is_null()
+        && let Some(hardened_report) = <B as LocalAllocatorSelector<B>>::with_allocator_for_policy::<
+            mnemosyne_core::policy::HardenedPolicy,
+            _,
+        >(|alloc| {
+            // SAFETY: `with_allocator_for_policy` holds this thread's exclusive
+            // non-reentrant borrow of its hardened `ThreadAllocator<B>`.
+            unsafe { alloc.periodic_defragmentation_sweep_summary() }
+        })
+    {
+        report.blocks_reclaimed += hardened_report.blocks_reclaimed;
+        report.pages_reactivated += hardened_report.pages_reactivated;
+        report.segments_released += hardened_report.segments_released;
+    }
+
+    if report.blocks_reclaimed > 0 || report.segments_released > 0 {
+        crate::bin_stats::flush_tls_stats();
+    }
+    report
+}
 pub use realloc::thread_realloc;
 pub use selector_traits::{LocalAllocatorSelector, PolicySlotSelection};
 pub use tls_slot::LocalAllocatorSlot;

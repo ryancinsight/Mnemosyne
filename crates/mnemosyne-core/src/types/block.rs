@@ -81,10 +81,8 @@ impl Block {
         self.next_encoded.map(|encoded| {
             let cookie = page_cookie | 1;
             let decoded_ptr = encoded.as_ptr().map_addr(|addr| addr ^ cookie);
-            // SAFETY: same argument as `get_next` — the odd `cookie` flips
-            // the low bit of the even, aligned original address, so the
-            // decoded pointer is necessarily non-null.
-            unsafe { NonNull::new_unchecked(decoded_ptr) }
+            NonNull::new(decoded_ptr)
+                .unwrap_or_else(|| abort_on_corruption("decoded free-list next pointer is null"))
         })
     }
 
@@ -243,13 +241,23 @@ impl Block {
         unsafe { block.cast::<usize>().add(1) }
     }
 
+    /// Computes the non-zero multiplicative canary value from an address and cookie.
+    ///
+    /// Both forcing the multiplier odd (avoiding trailing-zero entropy loss) and
+    /// setting the low bit of the result guarantee the canary never collides with
+    /// the `0` cleared-slot sentinel.
+    #[inline(always)]
+    fn compute_canary(addr: usize, page_cookie: usize) -> usize {
+        addr.wrapping_add(FREE_CANARY_MAGIC)
+            .wrapping_mul((page_cookie ^ (addr >> 4)) | 1)
+            | 1
+    }
+
     /// Computes the multiplicative backward-edge canary value for `block`.
     #[inline(always)]
     fn canary_value(block: *const Block, page_cookie: usize) -> usize {
         Self::validate_canary_slot(block);
-        let addr = block.addr();
-        addr.wrapping_add(FREE_CANARY_MAGIC)
-            .wrapping_mul(page_cookie ^ (addr >> 4))
+        Self::compute_canary(block.addr(), page_cookie)
     }
 
     /// Writes the backward-edge canary at `block + size_of::<Block>()`.
@@ -290,10 +298,7 @@ impl Block {
         }
         // Compute the expected value without calling canary_value (which
         // would re-validate the pointer we already validated above).
-        let addr = block.addr();
-        let expected = addr
-            .wrapping_add(FREE_CANARY_MAGIC)
-            .wrapping_mul(page_cookie ^ (addr >> 4));
+        let expected = Self::compute_canary(block.addr(), page_cookie);
         observed == expected
     }
 

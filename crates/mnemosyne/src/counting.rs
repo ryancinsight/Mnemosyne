@@ -67,6 +67,23 @@ use core::cell::Cell;
 mod attempts;
 #[cfg(feature = "allocation-attempts")]
 pub use attempts::{AllocationAttempts, AttemptAllocator, measure_attempts};
+#[cfg(feature = "counting-ledger")]
+mod ledger;
+#[cfg(feature = "counting-ledger")]
+pub use ledger::{
+    DirectLedgerHooks, FootprintSnapshot, LedgerAllocator, LedgerSnapshot, measure_ledger,
+};
+#[cfg(feature = "counting-process")]
+mod process;
+#[cfg(feature = "counting-process")]
+pub use process::{ProcessCountingAllocator, measure_process};
+#[cfg(feature = "counting-sizes")]
+mod sizes;
+#[cfg(feature = "counting-sizes")]
+pub use sizes::{
+    AllocationSizes, SIZE_RECORD_CAPACITY, SizeRecordingAllocator, measure_sizes,
+    measure_sizes_with_threshold,
+};
 
 /// Counts of allocator calls and the bytes they moved.
 ///
@@ -137,8 +154,8 @@ impl AllocationDelta {
             .cast_signed()
     }
 
-    /// Counts accumulated since `earlier`, a snapshot taken on the same thread.
-    const fn since(&self, earlier: &Self) -> Self {
+    /// Counts accumulated since `earlier`, a snapshot taken on the same source.
+    pub(super) const fn since(&self, earlier: &Self) -> Self {
         Self {
             allocations: self.allocations.wrapping_sub(earlier.allocations),
             deallocations: self.deallocations.wrapping_sub(earlier.deallocations),
@@ -149,6 +166,20 @@ impl AllocationDelta {
                 .wrapping_sub(earlier.bytes_deallocated),
         }
     }
+}
+
+/// Counts of allocator calls and bytes plus the high-water net retained bytes
+/// observed on the calling thread during a [`measure_with_peak`] window.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub struct PeakAllocationDelta {
+    /// Standard per-thread allocation, deallocation, and byte totals.
+    pub delta: AllocationDelta,
+    /// Peak net retained bytes above the window's baseline (`>= 0`).
+    ///
+    /// During `realloc`, both old and new blocks may coexist while copying, so
+    /// the high-water mark accounts for `new_size` before releasing `old_size`.
+    pub peak_bytes_retained: usize,
 }
 
 /// One thread's running totals. Plain `Cell`s: only the owning thread touches
@@ -165,6 +196,8 @@ struct Counters {
     reallocations: Cell<usize>,
     bytes_allocated: Cell<usize>,
     bytes_deallocated: Cell<usize>,
+    current_bytes: Cell<isize>,
+    peak_bytes: Cell<isize>,
     open_windows: Cell<usize>,
 }
 
@@ -176,6 +209,8 @@ impl Counters {
             reallocations: Cell::new(0),
             bytes_allocated: Cell::new(0),
             bytes_deallocated: Cell::new(0),
+            current_bytes: Cell::new(0),
+            peak_bytes: Cell::new(0),
             open_windows: Cell::new(0),
         }
     }
@@ -214,27 +249,40 @@ fn bump(cell: &Cell<usize>, by: usize) {
 }
 
 fn record_alloc(size: usize) {
-    COUNTERS.with(|counters| {
+    let _ = COUNTERS.try_with(|counters| {
         if counters.open_windows.get() == 0 {
             return;
         }
         bump(&counters.allocations, 1);
         bump(&counters.bytes_allocated, size);
+        let cur = counters
+            .current_bytes
+            .get()
+            .wrapping_add(size.cast_signed());
+        counters.current_bytes.set(cur);
+        if cur > counters.peak_bytes.get() {
+            counters.peak_bytes.set(cur);
+        }
     });
 }
 
 fn record_dealloc(size: usize) {
-    COUNTERS.with(|counters| {
+    let _ = COUNTERS.try_with(|counters| {
         if counters.open_windows.get() == 0 {
             return;
         }
         bump(&counters.deallocations, 1);
         bump(&counters.bytes_deallocated, size);
+        let cur = counters
+            .current_bytes
+            .get()
+            .wrapping_sub(size.cast_signed());
+        counters.current_bytes.set(cur);
     });
 }
 
 fn record_realloc(old_size: usize, new_size: usize) {
-    COUNTERS.with(|counters| {
+    let _ = COUNTERS.try_with(|counters| {
         if counters.open_windows.get() == 0 {
             return;
         }
@@ -244,23 +292,49 @@ fn record_realloc(old_size: usize, new_size: usize) {
         } else {
             bump(&counters.bytes_deallocated, old_size - new_size);
         }
+        // Both blocks may coexist during copy, so check peak before releasing `old_size`.
+        let cur = counters.current_bytes.get();
+        let transient = cur.wrapping_add(new_size.cast_signed());
+        if transient > counters.peak_bytes.get() {
+            counters.peak_bytes.set(transient);
+        }
+        counters
+            .current_bytes
+            .set(transient.wrapping_sub(old_size.cast_signed()));
     });
 }
 
 /// One open [`measure`] window on the current thread. Dropping it closes the
-/// window, so a body that panics still restores the gate as it unwinds.
-struct OpenWindow;
+/// window and folds its peak into any enclosing window, so a body that panics
+/// still restores the gate and peak state as it unwinds.
+struct OpenWindow {
+    saved_peak: isize,
+}
 
 impl OpenWindow {
     fn enter() -> Self {
-        COUNTERS.with(|counters| bump(&counters.open_windows, 1));
-        Self
+        COUNTERS.with(|counters| {
+            let prev_open = counters.open_windows.get();
+            counters.open_windows.set(prev_open.wrapping_add(1));
+            // Reset `current_bytes` on outermost window entry so allocations
+            // that outlive an earlier window (and deallocate outside any open
+            // window) cannot ratchet `current_bytes` upward into `isize`
+            // wraparound across disjoint windows.
+            if prev_open == 0 {
+                counters.current_bytes.set(0);
+            }
+            let cur = counters.current_bytes.get();
+            let saved_peak = counters.peak_bytes.replace(cur);
+            Self { saved_peak }
+        })
     }
 }
 
 impl Drop for OpenWindow {
     fn drop(&mut self) {
         COUNTERS.with(|counters| {
+            let window_peak = counters.peak_bytes.get();
+            counters.peak_bytes.set(self.saved_peak.max(window_peak));
             counters
                 .open_windows
                 .set(counters.open_windows.get().saturating_sub(1));
@@ -276,11 +350,10 @@ impl Drop for OpenWindow {
 /// Only calls that succeed are counted: a null return from the inner
 /// allocator acquired nothing and is not an allocation.
 ///
-/// Inside a [`measure`] window, counting costs two `Cell` updates on
-/// thread-local counters per call; outside one it costs one thread-local
-/// load and one branch, with no stores. The wrapper is exactly the size of
-/// `A`. It is a test instrument; production binaries install their allocator
-/// unwrapped and pay nothing.
+/// Inside a [`measure`] window, counting updates thread-local `Cell` counters
+/// per call; outside one it costs one thread-local load and one branch, with no
+/// stores. The wrapper is exactly the size of `A`. It is a test instrument;
+/// production binaries install their allocator unwrapped and pay nothing.
 #[derive(Debug, Default)]
 pub struct CountingAllocator<A> {
     inner: A,
@@ -387,6 +460,40 @@ pub fn measure<R>(body: impl FnOnce() -> R) -> (R, AllocationDelta) {
     (value, after.since(&before))
 }
 
+/// Runs `body` and returns its value with both the per-thread [`AllocationDelta`]
+/// and the peak net retained bytes above the window's baseline.
+///
+/// Nested windows compute their own relative peak and fold their high-water
+/// mark back into the enclosing window on exit (including during unwind).
+pub fn measure_with_peak<R>(body: impl FnOnce() -> R) -> (R, PeakAllocationDelta) {
+    let _window = OpenWindow::enter();
+    let (before, base_current) = COUNTERS.with(|c| (c.totals(), c.current_bytes.get()));
+    let value = body();
+    let (after, peak_current) = COUNTERS.with(|c| (c.totals(), c.peak_bytes.get()));
+    let peak_bytes_retained = peak_current
+        .saturating_sub(base_current)
+        .max(0)
+        .cast_unsigned();
+    (
+        value,
+        PeakAllocationDelta {
+            delta: after.since(&before),
+            peak_bytes_retained,
+        },
+    )
+}
+
+/// Returns the calling thread's running allocation totals at this instant.
+///
+/// Intended for observing intermediate allocation/deallocation state inside an
+/// active [`measure`] window (for example, verifying that a buffer was released
+/// before a drop guard ran during unwinding). Outside a `measure` window the
+/// counters do not advance.
+#[must_use]
+pub fn snapshot() -> AllocationDelta {
+    COUNTERS.try_with(Counters::totals).unwrap_or_default()
+}
+
 #[cfg(test)]
 mod tests {
     use super::{AllocationDelta, COUNTERS, Counters, measure, record_alloc};
@@ -449,5 +556,80 @@ mod tests {
         let before = totals();
         record_alloc(24);
         assert_eq!(totals(), before);
+    }
+
+    #[test]
+    fn measure_with_peak_tracks_transient_peak_and_nested_windows() {
+        use super::{measure_with_peak, record_dealloc, record_realloc};
+
+        let ((), outer) = measure_with_peak(|| {
+            record_alloc(100);
+            let ((), inner) = measure_with_peak(|| {
+                record_alloc(250);
+                record_dealloc(250);
+            });
+            assert_eq!(inner.delta.bytes_retained(), 0);
+            assert_eq!(inner.peak_bytes_retained, 250);
+
+            // Realloc from 100 -> 150 reaches transient 250 (100 + 150),
+            // still below outer's 350 peak (100 + 250 from inner).
+            record_realloc(100, 150);
+            record_dealloc(150);
+        });
+        assert_eq!(outer.delta.bytes_retained(), 0);
+        assert_eq!(outer.peak_bytes_retained, 350);
+    }
+
+    #[test]
+    fn outermost_window_resets_current_bytes_preventing_signed_wraparound() {
+        use super::{measure_with_peak, record_dealloc, record_realloc};
+
+        // Simulate a prior window whose allocation outlived the window and was
+        // dropped while no window was open, leaving `current_bytes` near `isize::MAX`.
+        let ((), first) = measure_with_peak(|| {
+            record_alloc((isize::MAX - 16).cast_unsigned());
+        });
+        assert_eq!(first.peak_bytes_retained, (isize::MAX - 16).cast_unsigned());
+
+        // Without resetting on outermost entry, allocating 64 bytes here would
+        // wrap `current_bytes` negative and report `peak_bytes_retained == 0`.
+        let ((), second) = measure_with_peak(|| {
+            record_alloc(64);
+            record_dealloc(64);
+        });
+        assert_eq!(second.delta.bytes_retained(), 0);
+        assert_eq!(second.peak_bytes_retained, 64);
+
+        // Net-negative window (deallocating memory allocated prior to window)
+        // clamps peak above baseline at 0 while keeping signed `bytes_retained` negative.
+        let ((), neg) = measure_with_peak(|| {
+            record_dealloc(128);
+        });
+        assert_eq!(neg.delta.bytes_retained(), -128);
+        assert_eq!(neg.peak_bytes_retained, 0);
+
+        // Shrinking realloc still accounts for transient coexistence of old + new blocks.
+        let ((), shrink) = measure_with_peak(|| {
+            record_alloc(200);
+            record_realloc(200, 50);
+            record_dealloc(50);
+        });
+        assert_eq!(shrink.delta.bytes_retained(), 0);
+        assert_eq!(shrink.peak_bytes_retained, 250);
+
+        // A panicking inner window still folds its high-water mark into the outer window.
+        let ((), after_unwind) = measure_with_peak(|| {
+            record_alloc(100);
+            let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let _ = measure_with_peak(|| -> () {
+                    record_alloc(400);
+                    panic!("inner peak unwind");
+                });
+            }));
+            assert!(outcome.is_err());
+            record_dealloc(500);
+        });
+        assert_eq!(after_unwind.delta.bytes_retained(), 0);
+        assert_eq!(after_unwind.peak_bytes_retained, 500);
     }
 }

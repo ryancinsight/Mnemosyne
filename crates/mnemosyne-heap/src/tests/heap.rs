@@ -389,3 +389,46 @@ fn test_raw_heap_hardened_free_preserves_canary_after_poison() {
         heap.free_uninit(&mut token, b2);
     });
 }
+
+#[test]
+fn test_raw_heap_reentrant_hardened_free_preserves_canary_after_poison() {
+    use crate::raw_heap::RawHeap;
+    use mnemosyne_core::policy::{AllocPolicy, HardenedPolicy};
+    use mnemosyne_core::types::{Block, Segment, locate_page, locate_segment};
+
+    let raw = RawHeap::<HardenedPolicy, MemoryBackendWrapper>::new();
+    let layout = test_layout(32, 8);
+    let p1 = raw.alloc(layout);
+    let p2 = raw.alloc(layout);
+    assert!(!p1.is_null() && !p2.is_null());
+
+    // Overwrite user payload before triggering the re-entrant free path.
+    unsafe { core::ptr::write_bytes(p1, 0x55, 32) };
+
+    // Free `p1` while the re-entrancy gate is raised (`is_allocating == true`).
+    // This routes through `RawHeap::free_owned`'s re-entrant branch onto
+    // `page.thread_free` and must poison AND rewrite the backward-edge canary.
+    raw.with_reentrant_gate(|| unsafe { raw.free_owned_unchecked(p1) });
+
+    unsafe {
+        let (segment, page_index) = locate_segment(p1);
+        let page = locate_page(segment, page_index);
+        let cookie = Segment::cookie_for_dynamic(segment, true, page_index);
+        assert!(
+            !(*page).thread_free.is_empty(),
+            "re-entrant free must publish the block onto page.thread_free"
+        );
+        assert!(
+            Block::check_double_free(p1.cast(), cookie),
+            "re-entrant RawHeap hardened free must preserve backward-edge canary after poison"
+        );
+        assert_eq!(
+            *p1.add(2 * core::mem::size_of::<Block>()),
+            HardenedPolicy::POISON_FREE_BYTE
+        );
+
+        // Drain the re-entrant free via normal reclamation/allocation and release `p2`.
+        raw.free_owned_unchecked(p2);
+    }
+    drop(raw);
+}

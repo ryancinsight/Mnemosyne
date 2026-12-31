@@ -145,6 +145,11 @@ impl<T: ScratchElement> Extend<T> for AlignedVec<T> {
 impl<'a, T: ScratchElement> Extend<&'a T> for AlignedVec<T> {
     #[inline]
     fn extend<I: IntoIterator<Item = &'a T>>(&mut self, iter: I) {
+        let iter = iter.into_iter();
+        let (lower, _) = iter.size_hint();
+        if lower > 0 {
+            self.reserve(lower);
+        }
         for &item in iter {
             self.push(item);
         }

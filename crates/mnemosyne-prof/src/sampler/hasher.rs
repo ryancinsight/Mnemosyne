@@ -11,7 +11,14 @@ impl Hasher for FastHasher {
 
     #[inline(always)]
     fn write(&mut self, bytes: &[u8]) {
-        for &byte in bytes {
+        const WORD: usize = core::mem::size_of::<usize>();
+        let mut chunks = bytes.chunks_exact(WORD);
+        for chunk in chunks.by_ref() {
+            let mut buf = [0u8; WORD];
+            buf.copy_from_slice(chunk);
+            self.write_usize(usize::from_ne_bytes(buf));
+        }
+        for &byte in chunks.remainder() {
             self.0 = self.0.wrapping_mul(109) ^ (byte as u64);
         }
     }

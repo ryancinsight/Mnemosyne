@@ -143,6 +143,18 @@ fn test_poisson_sampler_and_dump_profile() {
     // Verify it contains entries (should contain symbol stacks) and size counts
     assert!(!content.is_empty(), "Profile should not be empty");
     assert!(
+        content.lines().any(|line| {
+            line.rsplit_once(' ').is_some_and(|(stack, bytes)| {
+                !stack.is_empty() && bytes.parse::<u64>().is_ok_and(|n| n > 0)
+            })
+        }),
+        "Profile must contain at least one `<stack> <positive bytes>` entry: {}",
+        content
+    );
+    // Workspace `[profile.release]` sets `strip = "symbols"` and `debug = false`,
+    // so symbol names are only resolvable in debug-assert/unstripped builds.
+    #[cfg(debug_assertions)]
+    assert!(
         content.contains("test_poisson_sampler_and_dump_profile"),
         "Profile must contain current test function name in stack"
     );
@@ -248,6 +260,14 @@ fn test_leak_detector_and_dump_leaks() {
         content.contains("Leak of 128 bytes"),
         "Leak size missing or incorrect"
     );
+    assert!(
+        content.contains("  #0: "),
+        "Leak report missing frame #0: {}",
+        content
+    );
+    // Workspace `[profile.release]` sets `strip = "symbols"` and `debug = false`,
+    // so symbol names are only resolvable in debug-assert/unstripped builds.
+    #[cfg(debug_assertions)]
     assert!(
         content.contains("do_leak_alloc"),
         "Stack trace missing the test function symbol: {}",
@@ -464,4 +484,30 @@ fn free_hook_bit_and_sample_interleaving_keeps_has_free_work_coherent() {
 
     drop(allocation);
     assert!(!mnemosyne_prof::has_free_work(ptr_addr));
+}
+
+#[test]
+fn dump_profile_reentrant_returns_would_block() {
+    static REENTRANT_RESULT: std::sync::OnceLock<std::io::ErrorKind> = std::sync::OnceLock::new();
+
+    unsafe extern "C" fn dumping_hook(_: *mut core::ffi::c_void, _: usize) {
+        let path = std::env::temp_dir().join("mnemosyne_reentrant_prof_should_not_exist.prof");
+        if let Some(path_str) = path.to_str()
+            && let Err(err) = dump_profile(path_str)
+        {
+            let _ = REENTRANT_RESULT.set(err.kind());
+        }
+    }
+
+    let _lock = TEST_LOCK.lock().expect("profiler test lock");
+    let _reset = ProfilerResetGuard::new();
+    register_alloc_hook(Some(dumping_hook));
+    let allocation = unsafe { ThreadAllocation::new(32, 8) };
+    register_alloc_hook(None);
+    drop(allocation);
+
+    assert_eq!(
+        REENTRANT_RESULT.get().copied(),
+        Some(std::io::ErrorKind::WouldBlock)
+    );
 }

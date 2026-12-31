@@ -328,19 +328,20 @@ dependencies = [
 
 [[package]]
 name = "mnemosyne-arena"
-version = "0.14.0"
+version = "0.14.1"
 dependencies = [
  "bytemuck",
  "eunomia",
  "libc",
  "mnemosyne-backend",
+ "mnemosyne-memory",
  "mnemosyne-memory-core",
  "themis-topology",
 ]
 
 [[package]]
 name = "mnemosyne-backend"
-version = "0.11.0"
+version = "0.11.1"
 dependencies = [
  "libc",
  "mnemosyne-memory-core",
@@ -372,7 +373,7 @@ version = "0.2.1"
 
 [[package]]
 name = "mnemosyne-c-shim"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "libc",
  "mnemosyne-backend",
@@ -383,7 +384,7 @@ dependencies = [
 
 [[package]]
 name = "mnemosyne-decay"
-version = "0.10.0"
+version = "0.10.1"
 dependencies = [
  "mnemosyne-arena",
  "mnemosyne-backend",
@@ -400,7 +401,7 @@ dependencies = [
 
 [[package]]
 name = "mnemosyne-heap"
-version = "0.14.0"
+version = "0.14.1"
 dependencies = [
  "melinoe",
  "mnemosyne-arena",
@@ -414,7 +415,7 @@ dependencies = [
 
 [[package]]
 name = "mnemosyne-local"
-version = "0.14.0"
+version = "0.14.1"
 dependencies = [
  "melinoe",
  "mnemosyne-arena",
@@ -429,7 +430,7 @@ dependencies = [
 
 [[package]]
 name = "mnemosyne-memory"
-version = "0.17.0"
+version = "0.17.1"
 dependencies = [
  "eunomia",
  "mnemosyne-arena",
@@ -443,7 +444,7 @@ dependencies = [
 
 [[package]]
 name = "mnemosyne-memory-core"
-version = "0.9.0"
+version = "0.9.1"
 dependencies = [
  "aequitas",
  "libc",
@@ -453,7 +454,7 @@ dependencies = [
 
 [[package]]
 name = "mnemosyne-prof"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "backtrace",
  "mnemosyne-backend",

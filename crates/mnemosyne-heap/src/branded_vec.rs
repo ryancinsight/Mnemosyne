@@ -167,7 +167,8 @@ impl<'brand, 'heap, T, P: AllocPolicy, B: HasSegmentPool + LocalAllocatorSelecto
     /// Callers guarantee `T` is non-ZST and `new_cap > self.cap`. On layout
     /// overflow or allocation failure the vector is left unchanged and `Err(())`
     /// is returned.
-    #[inline]
+    #[cold]
+    #[inline(never)]
     fn grow_to<Permit>(&mut self, token: &mut Permit, new_cap: usize) -> Result<(), ()>
     where
         for<'token> &'token mut Permit: WritePermit<'brand>,
@@ -254,7 +255,8 @@ impl<'brand, 'heap, T, P: AllocPolicy, B: HasSegmentPool + LocalAllocatorSelecto
     /// block when `len == 0`; otherwise reallocates down to `len` elements.
     /// Returns `Err(())` only if the shrinking realloc fails, leaving the vector
     /// valid and unchanged (the over-sized block is retained).
-    #[inline]
+    #[cold]
+    #[inline(never)]
     fn shrink_to_len<Permit>(&mut self, token: &mut Permit) -> Result<(), ()>
     where
         for<'token> &'token mut Permit: WritePermit<'brand>,

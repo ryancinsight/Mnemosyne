@@ -3,3 +3,5 @@
 mod deferred_chain;
 mod ownership;
 mod reclaim;
+
+pub use reclaim::QuiescentMaintenanceReport;

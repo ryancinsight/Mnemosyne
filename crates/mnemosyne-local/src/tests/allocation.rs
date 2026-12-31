@@ -48,7 +48,7 @@ fn small_alloc_returns_block_aligned_ptr_outside_metadata_page() {
 }
 
 #[test]
-fn reentrant_current_segment_local_free_uses_metadata_fast_path() {
+fn reentrant_current_segment_local_free_routes_to_thread_free() {
     let _guard = crate::local_alloc::TEST_LOCK.acquire();
     let ptr = unsafe { thread_alloc::<StandardPolicy, MemoryBackendWrapper>(32, 8) };
     assert!(
@@ -60,9 +60,6 @@ fn reentrant_current_segment_local_free_uses_metadata_fast_path() {
     let segment_addr = ptr_val & !(SEGMENT_SIZE - 1);
     let segment = segment_addr as *mut Segment;
     let page_index = (ptr_val >> PAGE_SHIFT) & (PAGES_PER_SEGMENT - 1);
-    // Raw, re-derived per assertion: the free below writes this page through
-    // the allocator's own tag, so a `&mut Page` held across it would be
-    // invalidated and every later read through it stale.
     let page = unsafe { &raw mut (*segment).pages[page_index] };
 
     assert_eq!(unsafe { (*page).alloc_count }, 1);
@@ -71,15 +68,31 @@ fn reentrant_current_segment_local_free_uses_metadata_fast_path() {
         "thread_free list should start empty before reentrant free"
     );
 
+    // While `is_allocating == true`, a re-entrant free must NOT mutate `Page`
+    // free lists or `alloc_count` in-place (which would alias an outer borrow);
+    // it queues safely into the lock-free `thread_free` list instead.
     MemoryBackendWrapper::with_allocator(|_| {
         unsafe { thread_free::<StandardPolicy, MemoryBackendWrapper>(ptr) };
     });
 
-    assert_eq!(unsafe { (*page).alloc_count }, 0);
+    assert_eq!(unsafe { (*page).alloc_count }, 1);
     assert!(
-        unsafe { (*page).thread_free.is_empty() },
-        "current-segment local free should not enqueue into page-local thread_free"
+        !unsafe { (*page).thread_free.is_empty() },
+        "reentrant free must enqueue into lock-free thread_free"
     );
+    assert!(
+        unsafe { (*page).free }.is_none(),
+        "reentrant free must not mutate page-local free head while gate is raised"
+    );
+
+    // Reclaiming after the outer borrow ends drains the queued block cleanly.
+    let reclaimed = unsafe {
+        mnemosyne_core::types::Page::reclaim_thread_free_in_segment(
+            segment, page_index, false, false,
+        )
+    };
+    assert_eq!(reclaimed, 1);
+    assert_eq!(unsafe { (*page).alloc_count }, 0);
     assert_eq!(
         unsafe { (*page).free }.map(NonNull::as_ptr),
         Some(ptr as *mut Block)
@@ -265,4 +278,158 @@ fn in_place_small_free_and_realloc_under_standard_and_hardened() {
     exercise::<StandardPolicy>();
     exercise::<SecurePolicy>();
     exercise::<HardenedPolicy>();
+}
+
+#[test]
+fn thread_alloc_zeroed_layout_zeroes_small_recycled_and_large_blocks() {
+    use mnemosyne_core::policy::SecurePolicy;
+
+    let _guard = crate::local_alloc::TEST_LOCK.acquire();
+
+    for (size, align) in [(24, 8), (128, 16), (128 * 1024, 64)] {
+        // Poison first so a subsequent recycled zeroed allocation must actually clear it.
+        let p1 = unsafe {
+            crate::thread_alloc_layout::<StandardPolicy, MemoryBackendWrapper>(size, align)
+        };
+        assert!(!p1.is_null());
+        unsafe { core::ptr::write_bytes(p1, 0xCC, size) };
+        unsafe {
+            crate::thread_free_layout::<StandardPolicy, MemoryBackendWrapper>(p1, size, align)
+        };
+
+        let p2 = unsafe {
+            crate::thread_alloc_zeroed_layout::<StandardPolicy, MemoryBackendWrapper>(size, align)
+        };
+        assert!(!p2.is_null());
+        assert!(
+            unsafe { core::slice::from_raw_parts(p2, size) }
+                .iter()
+                .all(|&b| b == 0)
+        );
+        unsafe {
+            crate::thread_free_layout::<StandardPolicy, MemoryBackendWrapper>(p2, size, align)
+        };
+
+        let p3 = unsafe {
+            crate::thread_alloc_zeroed_layout::<SecurePolicy, MemoryBackendWrapper>(size, align)
+        };
+        assert!(!p3.is_null());
+        assert!(
+            unsafe { core::slice::from_raw_parts(p3, size) }
+                .iter()
+                .all(|&b| b == 0)
+        );
+        unsafe { crate::thread_free_layout::<SecurePolicy, MemoryBackendWrapper>(p3, size, align) };
+    }
+}
+
+#[test]
+fn thread_realloc_fast_path_records_dealloc_and_rejects_oversized_request() {
+    use core::alloc::Layout;
+
+    let _guard = crate::local_alloc::TEST_LOCK.acquire();
+    let old_class = mnemosyne_core::size_class::size_to_class_nonzero(32).expect("class 32");
+    crate::bin_stats::flush_tls_stats();
+    let before = crate::bin_stats::bin_snapshot(old_class).expect("snapshot");
+
+    let anchor = unsafe { thread_alloc::<StandardPolicy, MemoryBackendWrapper>(32, 8) };
+    let target = unsafe { thread_alloc::<StandardPolicy, MemoryBackendWrapper>(32, 8) };
+    assert!(!anchor.is_null() && !target.is_null());
+    let grown = unsafe {
+        thread_realloc::<StandardPolicy, MemoryBackendWrapper>(
+            target,
+            Layout::from_size_align(32, 8).expect("layout"),
+            128,
+        )
+    };
+    assert!(!grown.is_null());
+    crate::bin_stats::flush_tls_stats();
+    let after = crate::bin_stats::bin_snapshot(old_class).expect("snapshot");
+    let delta = after.saturating_delta(&before);
+    assert_eq!(delta.alloc_count, 2);
+    assert_eq!(delta.dealloc_count, 1);
+
+    // Invalid oversized grow request must return null without touching the source block.
+    let rejected = unsafe {
+        thread_realloc::<StandardPolicy, MemoryBackendWrapper>(
+            grown,
+            Layout::from_size_align(128, 8).expect("layout"),
+            isize::MAX as usize,
+        )
+    };
+    assert!(rejected.is_null());
+
+    unsafe { thread_free::<StandardPolicy, MemoryBackendWrapper>(grown) };
+    unsafe { thread_free::<StandardPolicy, MemoryBackendWrapper>(anchor) };
+}
+
+#[test]
+fn bin_stats_summary_line_formats_fragmentation_as_percent() {
+    let _guard = crate::local_alloc::TEST_LOCK.acquire();
+    crate::bin_stats::reset_bin_stats();
+    let cls = mnemosyne_core::size_class::size_to_class_nonzero(64).expect("class 64");
+    // 32 requested out of 64-byte class => 50.0% internal fragmentation.
+    crate::bin_stats::record_alloc_with_size(cls, 32);
+    let line = crate::bin_stats::summary_line();
+    assert!(
+        line.contains("int_frag=50.0%"),
+        "expected percentage formatting, got: {line}"
+    );
+}
+
+#[test]
+fn periodic_sweep_reactivates_partially_drained_full_page() {
+    let _guard = crate::local_alloc::TEST_LOCK.acquire();
+    let class = mnemosyne_core::size_class::size_to_class_nonzero(4096).expect("class 4096");
+    let max_blocks = mnemosyne_core::size_class::class_to_max_blocks(class);
+
+    // Fill one page completely on the current segment, then allocate one more
+    // block on a second page so the first segment is no longer `current_segment`.
+    let mut ptrs = std::vec::Vec::with_capacity(max_blocks + 1);
+    for _ in 0..=max_blocks {
+        let p = unsafe { thread_alloc::<StandardPolicy, MemoryBackendWrapper>(4096, 8) };
+        assert!(!p.is_null());
+        ptrs.push(p);
+    }
+
+    // Force the first page onto `full_pages[class]` and simulate cross-thread
+    // frees of all but 1 block on it, then verify the sweep moves it back to
+    // `active_pages[class]` when its `alloc_count` drops below `max_blocks`.
+    MemoryBackendWrapper::with_allocator(|alloc| unsafe {
+        let first_ptr = ptrs[0];
+        let (first_seg, first_idx) = mnemosyne_core::types::locate_segment(first_ptr);
+        let first_page = mnemosyne_core::types::locate_page(first_seg, first_idx);
+        // Ensure a fresh segment becomes `current_segment` so `first_seg` is swept.
+        let extra_seg =
+            mnemosyne_arena::allocate_segment::<MemoryBackendWrapper>().expect("extra segment");
+        alloc.push_owned_segment_dynamic(extra_seg, false);
+        alloc.set_current_segment(Some(NonNull::new_unchecked(extra_seg)));
+        if (*first_page).list_state == 1 {
+            alloc.unlink_page(first_page, class);
+            alloc.push_full_page(NonNull::new_unchecked(first_page), class);
+        }
+        assert_eq!((*first_page).list_state, 2);
+
+        // Queue one remote free onto `first_page` (simulating cross-thread free).
+        let block = NonNull::new_unchecked(first_ptr.cast::<Block>());
+        (*first_page)
+            .thread_free
+            .push_located(block, first_seg, first_idx, false);
+        alloc.periodic_defragmentation_sweep();
+        assert_eq!(
+            (*first_page).list_state,
+            1,
+            "partially drained full page must be moved back to active_pages"
+        );
+        assert_eq!((*first_page).alloc_count as usize, max_blocks - 1);
+
+        // Reclaim the block we pushed so cleanup `thread_free` below doesn't double-free.
+        let popped = mnemosyne_core::types::Page::pop_block_dynamic(first_page, false, false);
+        assert_eq!(popped.as_ptr().cast::<u8>(), first_ptr);
+        (*first_page).alloc_count = max_blocks as u32;
+    });
+
+    for p in ptrs {
+        unsafe { thread_free::<StandardPolicy, MemoryBackendWrapper>(p) };
+    }
 }

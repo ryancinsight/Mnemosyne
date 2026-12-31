@@ -79,7 +79,8 @@ pub unsafe fn do_local_free_internal_policy<
 /// # Safety
 ///
 /// Same contract as `do_local_free_internal_policy`.
-#[inline(always)]
+#[cold]
+#[inline(never)]
 #[expect(
     clippy::too_many_arguments,
     reason = "the non-generic free path keeps policy inputs explicit for monomorphization"

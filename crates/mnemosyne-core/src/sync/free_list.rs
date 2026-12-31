@@ -165,7 +165,13 @@ impl AtomicFreeList {
         // SAFETY: the tests push live blocks of registered segments.
         let (segment, _) = unsafe { crate::types::locate_segment(block.as_ptr().cast()) };
         // SAFETY: `segment` was just located for `block`.
-        unsafe { self.push_raw_with::<SelectedHead>(block, segment) };
+        if unsafe { Segment::free_list_encrypted(segment.cast_const()) } {
+            crate::abort::abort_on_corruption(
+                "raw AtomicFreeList push used while segment free-list links are encrypted",
+            );
+        }
+        // SAFETY: mode was verified above as unencrypted.
+        unsafe { self.push_raw_unchecked_with::<SelectedHead>(block) };
     }
 
     /// Atomically removes all blocks from the list and returns the head and the
@@ -188,41 +194,30 @@ impl AtomicFreeList {
         self.drain::<SelectedHead, false>(false, 0)
     }
 
+    /// Pops the entire chain without a separate pre-validation walk.
+    ///
+    /// Internal-only: callers must perform a bounds-validated traversal of the
+    /// detached chain and verify its length matches the returned count.
+    #[inline]
+    pub(crate) fn pop_all_unverified(
+        &self,
+        encrypted: bool,
+        cookie: usize,
+    ) -> Option<(NonNull<Block>, usize)> {
+        self.drain::<SelectedHead, false>(encrypted, cookie)
+    }
+
     /// Checks if the atomic list is empty.
     #[inline]
     pub fn is_empty(&self) -> bool {
         SelectedHead::addr(SelectedHead::load(&self.head, Ordering::Relaxed)).is_null()
     }
 
-    /// Aborts when `block_ptr` is already the queue's head.
-    ///
-    /// The check is the head and only the head. Walking the chain would read
-    /// each block's `next` link, and those links are written non-atomically by
-    /// whichever thread pushed them -- a concurrent walk is a data race, which
-    /// is what Miri and ThreadSanitizer both reported here. The head is an
-    /// atomic load and races with nothing, and it is where a double push lands:
-    /// the second push of a block sees the first still on top. A block pushed
-    /// twice with other pushes interleaved escapes this guard, and no
-    /// race-free O(1) check catches that case -- the free-canary check on the
-    /// block itself is the mechanism that does (`Block::check_double_free`).
-    ///
-    /// It is also the only form that keeps a cross-thread free O(1); the walk
-    /// made every push cost the length of the queue.
-    #[inline]
-    fn assert_not_in_queue<C: HeadCodec>(&self, block_ptr: *mut Block) {
-        let head_ptr = C::addr(C::load(&self.head, Ordering::Relaxed));
-        if !head_ptr.is_null() && head_ptr == C::addr(block_ptr) {
-            crate::abort::abort_on_corruption("Double free detected in AtomicFreeList");
-        }
-    }
-
     /// The shared CAS push loop: link `block_ptr` to the observed head, then
     /// publish with a `Release` CAS.
     ///
-    /// `set_next` writes `block_ptr`'s next-link for the observed head before
-    /// publication; monomorphization keeps this zero-cost. A `Relaxed` failure
-    /// ordering is sound because the failure value is only re-stored into a
-    /// block this thread exclusively owns, never dereferenced.
+    /// Also enforces the head double-free guard on its first atomic load
+    /// without a redundant extra load.
     #[inline]
     fn push_loop<C: HeadCodec>(&self, block_ptr: *mut Block, mut set_next: impl FnMut(*mut Block)) {
         let mut current = C::load(&self.head, Ordering::Relaxed);
@@ -267,8 +262,8 @@ impl AtomicFreeList {
             );
         }
         if !encrypted {
-            // SAFETY: as above.
-            unsafe { self.push_raw_with::<C>(block, segment) };
+            // SAFETY: mode was verified above as unencrypted.
+            unsafe { self.push_raw_unchecked_with::<C>(block) };
             return;
         }
 
@@ -276,11 +271,10 @@ impl AtomicFreeList {
 
         // SAFETY: `segment` and `page_index` are `block`'s located header and
         // in-range page index (the caller's contract), satisfying
-        // `cookie_for`'s contract.
+        // `cookie_for_dynamic`'s contract.
         let cookie =
             unsafe { Segment::cookie_for_dynamic(segment.cast_const(), encrypted, page_index) };
 
-        self.assert_not_in_queue::<C>(block_ptr);
         self.push_loop::<C>(block_ptr, |current_ptr| {
             // SAFETY: block_ptr is valid, writeable, aligned memory, exclusive
             // to the pushing thread until the CAS publishes it.
@@ -290,25 +284,16 @@ impl AtomicFreeList {
         });
     }
 
-    /// Unencrypted push body for head codec `C`.
+    /// Unencrypted push body assuming the caller already verified raw mode.
     ///
     /// # Safety
     ///
-    /// `segment` must be `block`'s live header, carrying the mapping's
-    /// provenance.
+    /// Caller must have verified the owning segment uses raw free-list links.
     #[inline]
-    unsafe fn push_raw_with<C: HeadCodec>(&self, block: NonNull<Block>, segment: *mut Segment) {
+    unsafe fn push_raw_unchecked_with<C: HeadCodec>(&self, block: NonNull<Block>) {
         let block_ptr = block.as_ptr();
-        // SAFETY: `segment` is `block`'s live header (the caller's contract).
-        if unsafe { Segment::free_list_encrypted(segment.cast_const()) } {
-            crate::abort::abort_on_corruption(
-                "raw AtomicFreeList push used while segment free-list links are encrypted",
-            );
-        }
-
         C::assert_packable(block_ptr);
 
-        self.assert_not_in_queue::<C>(block_ptr);
         self.push_loop::<C>(block_ptr, |current_ptr| {
             // SAFETY: `block_ptr` is the caller's own block, not yet
             // published to the list, so no other thread can observe it; the
@@ -357,7 +342,7 @@ fn walked_chain_len(head: NonNull<Block>, encrypted: bool, cookie: usize) -> usi
     let mut current = Some(head);
     while let Some(node) = current {
         walked += 1;
-        if walked > crate::constants::ALLOC_PAGE_BYTES {
+        if walked > crate::constants::ALLOC_PAGE_BYTES / crate::constants::MIN_BLOCK_SIZE {
             crate::abort::abort_on_corruption("Cycle detected in AtomicFreeList");
         }
         // SAFETY: `node` came from the detached chain, so it is a live block;

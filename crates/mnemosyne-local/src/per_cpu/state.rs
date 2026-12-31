@@ -48,14 +48,45 @@ const _: () =
 
 pub(super) static DISABLE_CPU_CACHE: AtomicBool = AtomicBool::new(false);
 
-/// Dynamically disables the per-CPU cache.
+/// Dynamically disables the per-CPU cache and drains any cached blocks back
+/// to their owning pages' `thread_free` lists so they are never leaked.
 pub fn disable_cpu_cache() {
-    DISABLE_CPU_CACHE.store(true, Ordering::Relaxed);
+    DISABLE_CPU_CACHE.store(true, Ordering::Release);
+    drain_cpu_cache();
+}
+
+/// Returns every block currently held in `PER_CPU_CACHE` to its owning page's
+/// cross-thread `thread_free` list (no-op if the cache was never allocated).
+pub(super) fn drain_cpu_cache() {
+    let Some(cache) = PER_CPU_CACHE.storage.get() else {
+        return;
+    };
+    for slot in &cache.slots {
+        for class_slots in &slot.blocks {
+            for entry in class_slots {
+                let ptr = entry.swap(core::ptr::null_mut(), Ordering::AcqRel);
+                if ptr.is_null() {
+                    continue;
+                }
+                // SAFETY: `ptr` was stored in the per-CPU cache as a live
+                // unencrypted small block owned by its segment/page.
+                unsafe {
+                    let (segment, page_index) = mnemosyne_core::types::locate_segment(ptr);
+                    let page = mnemosyne_core::types::locate_page(segment, page_index);
+                    if let Some(block) = core::ptr::NonNull::new(ptr.cast()) {
+                        (*page)
+                            .thread_free
+                            .push_located(block, segment, page_index, false);
+                    }
+                }
+            }
+        }
+    }
 }
 
 /// Dynamically enables the per-CPU cache.
 pub fn enable_cpu_cache() {
-    DISABLE_CPU_CACHE.store(false, Ordering::Relaxed);
+    DISABLE_CPU_CACHE.store(false, Ordering::Release);
 }
 
 /// Returns the current CPU ID.

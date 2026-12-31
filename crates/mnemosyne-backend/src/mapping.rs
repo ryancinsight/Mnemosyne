@@ -61,7 +61,7 @@ pub(crate) fn account_mapping(ptr: *mut u8, size: usize) -> *mut u8 {
 /// the call site.
 #[inline(always)]
 pub(crate) fn do_deallocate<B: MemoryBackend>(ptr: *mut u8, size: usize) -> bool {
-    if ptr.is_null() {
+    if ptr.is_null() || size == 0 {
         return false;
     }
     let released = {

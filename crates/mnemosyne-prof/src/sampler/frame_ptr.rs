@@ -77,10 +77,10 @@ impl Hash for FramePtr {
     where
         Self: Sized,
     {
-        // Match `usize::hash_slice` (which writes the native-endian byte
-        // representation through `Hasher::write`) for byte-streaming hashers
-        // such as `FastHasher`, keeping slice hashing and interner shard
-        // selection bit-for-bit identical to `[usize]`.
+        // Match `usize::hash_slice` (native-endian bytes through `Hasher::write`);
+        // `FastHasher::write` processes word-sized chunks through `write_usize`,
+        // giving both word-level fmix64 speed/avalanche and bit-for-bit equality
+        // with `[usize]`.
         for frame in data {
             state.write(&frame.addr().to_ne_bytes());
         }

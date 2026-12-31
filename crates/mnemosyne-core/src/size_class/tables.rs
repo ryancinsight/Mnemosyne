@@ -59,6 +59,15 @@ pub(super) const SIZE_TO_CLASS: [u8; MAX_SMALL_ALLOC_SIZE / MIN_BLOCK_SIZE + 1] 
     arr
 };
 
+const _: () = {
+    assert!(MIN_BLOCK_SIZE == 16);
+    let mut i = 0;
+    while i < SIZE_TO_CLASS.len() {
+        assert!((SIZE_TO_CLASS[i] as usize) < NUM_SIZE_CLASSES);
+        i += 1;
+    }
+};
+
 // ── Lemire reciprocal division ─────────────────────────────────────────────
 //
 // Pre-computed `div_mult` per class eliminates the hardware division in

@@ -4,7 +4,7 @@ on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
   push:
-    branches: [main]
+    branches: [main, "ci/**"]
   # Full-fidelity Miri (every unsafe-bearing crate, both borrow models) is the
   # ~23 min long pole of the PR gate (measured on run 36352581620) and proves
   # nothing about untouched crates that the scoped `miri` job below does not
@@ -57,15 +57,26 @@ jobs:
         run: |
           set -euo pipefail
           if [[ "$EVENT_NAME" == schedule ]]; then
-            echo "code=true" >> "$GITHUB_OUTPUT"
-            echo "manifest=true" >> "$GITHUB_OUTPUT"
-            echo "fuzz=false" >> "$GITHUB_OUTPUT"
+            {
+              echo "code=true"
+              echo "manifest=true"
+              echo "fuzz=false"
+            } >> "$GITHUB_OUTPUT"
             exit 0
           fi
           if [[ "$EVENT_NAME" == pull_request ]]; then
             base="$BASE_SHA"
           else
             base="$BEFORE_SHA"
+          fi
+          if [[ -z "$base" || "$base" =~ ^0+$ ]]; then
+            {
+              echo "code=true"
+              echo "manifest=true"
+              echo "fuzz=true"
+            } >> "$GITHUB_OUTPUT"
+            echo "Verification scope: code=true manifest=true fuzz=true (initial branch push)"
+            exit 0
           fi
           git fetch --no-tags --depth=1 origin "$base"
           changed="$(git diff --name-only "$base" HEAD)"
@@ -90,9 +101,11 @@ jobs:
                 ;;
             esac
           done <<< "$changed"
-          echo "code=$code" >> "$GITHUB_OUTPUT"
-          echo "manifest=$manifest" >> "$GITHUB_OUTPUT"
-          echo "fuzz=$fuzz" >> "$GITHUB_OUTPUT"
+          {
+            echo "code=$code"
+            echo "manifest=$manifest"
+            echo "fuzz=$fuzz"
+          } >> "$GITHUB_OUTPUT"
           echo "Verification scope: code=$code manifest=$manifest fuzz=$fuzz"
 
   # Guards the one artifact whose correctness cannot be checked from inside the
@@ -178,8 +191,8 @@ jobs:
 
       - name: Qualify opt-in allocation attempts
         run: |
-          cargo clippy --locked -p mnemosyne-memory --features allocation-attempts --all-targets -- -D warnings
-          cargo test --locked -p mnemosyne-memory --features allocation-attempts --lib --test counting_allocator
+          cargo clippy --locked -p mnemosyne-memory --features allocation-attempts,counting-process,counting-sizes,counting-ledger --all-targets -- -D warnings
+          cargo test --locked -p mnemosyne-memory --features allocation-attempts,counting-process,counting-sizes,counting-ledger --lib --test counting_allocator
           cargo test --locked -p mnemosyne-memory --features allocation-attempts --doc
           cargo test --locked -p mnemosyne-memory --no-default-features --features allocation-attempts --lib --test counting_allocator
 
@@ -656,6 +669,50 @@ jobs:
       - name: Run native tests
         run: cargo nextest run --locked --workspace
 
+  verify-windows:
+    name: Native verification (Windows)
+    needs: changes
+    if: (github.event_name != 'pull_request' || github.event.pull_request.draft == false) && (github.event_name == 'schedule' || needs.changes.outputs.code == 'true')
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - name: Check out the tested revision
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install the pinned Rust toolchain
+        uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+          components: clippy, rustfmt
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@23869a5bd66c73db3c0ac40331f3206eb23791dc # v2.9.1
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Install cargo-nextest
+        uses: taiki-e/install-action@a6b2e2dcd845ddd7f509ce4f3ed3d922b80cc5d9 # v2.84.0
+        with:
+          tool: nextest@0.9.140
+
+      - name: Lint workspace (Windows)
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
+
+      - name: Qualify opt-in counting features (Windows)
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo clippy --locked -p mnemosyne-memory --features allocation-attempts,counting-process,counting-sizes,counting-ledger --all-targets -- -D warnings
+          cargo nextest run --locked -p mnemosyne-memory --features allocation-attempts,counting-process,counting-sizes,counting-ledger
+
+      - name: Run native tests (Windows)
+        run: cargo nextest run --locked --workspace
+
+      - name: Run documentation tests (Windows)
+        run: cargo test --locked --workspace --doc
+
   # The benchmark crate is first-class verification surface, not dead weight:
   # three Criterion targets and their shared harness modules are linted with
   # the workspace floor and compiled+executed once here so a broken bench
@@ -741,7 +798,7 @@ jobs:
   aggregate:
     name: CI aggregate
     if: always()
-    needs: [changes, lockfile, semver, verify, fuzz, supply-chain, loom, miri, test-aarch64, benchmark-hygiene, test-tsan]
+    needs: [changes, lockfile, semver, verify, verify-windows, fuzz, supply-chain, loom, miri, test-aarch64, benchmark-hygiene, test-tsan]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

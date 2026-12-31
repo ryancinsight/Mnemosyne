@@ -1,7 +1,9 @@
 use core::alloc::{GlobalAlloc, Layout};
 use core::marker::PhantomData;
 
-use mnemosyne_local::{thread_alloc_layout, thread_free_layout, thread_realloc};
+use mnemosyne_local::{
+    thread_alloc_layout, thread_alloc_zeroed_layout, thread_free_layout, thread_realloc,
+};
 
 use crate::{AllocPolicy, LocalAllocatorSelector, StandardPolicy};
 use mnemosyne_local::selector_traits::PolicySlotSelection;
@@ -23,6 +25,12 @@ unsafe impl GlobalAlloc for Mnemosyne {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
         // SAFETY: forwarded unchanged; the caller upholds `GlobalAlloc::alloc`.
         unsafe { STANDARD.alloc(layout) }
+    }
+
+    #[inline(always)]
+    unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
+        // SAFETY: forwarded unchanged; the caller upholds `GlobalAlloc::alloc_zeroed`.
+        unsafe { STANDARD.alloc_zeroed(layout) }
     }
 
     #[inline(always)]
@@ -85,6 +93,14 @@ unsafe impl<
         // SAFETY: size and alignment are derived from a valid Layout, and
         // the returned pointer is verified or null.
         unsafe { thread_alloc_layout::<P, B>(layout.size(), layout.align()) }
+    }
+
+    #[inline(always)]
+    unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
+        // SAFETY: `layout` satisfies `GlobalAlloc::alloc_zeroed`; avoids
+        // double-zeroing under `ZERO_INITIALIZE` and skips eager zeroing of
+        // fresh demand-zeroed OS mappings.
+        unsafe { thread_alloc_zeroed_layout::<P, B>(layout.size(), layout.align()) }
     }
 
     // SAFETY: The ptr must be valid and previously returned by alloc.

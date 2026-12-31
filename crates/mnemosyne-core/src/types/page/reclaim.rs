@@ -73,6 +73,28 @@ impl Page {
             );
         }
 
+        // SAFETY: `page` was projected from `segment`/`page_index` and the
+        // segment's free-list mode was verified above.
+        unsafe {
+            Self::reclaim_thread_free_checked(segment, page, page_index, encrypted, randomized)
+        }
+    }
+
+    /// Inner reclamation helper after `page` projection and mode verification.
+    ///
+    /// # Safety
+    ///
+    /// `segment` must be a valid parent segment header, `page` must be
+    /// `Self::page_in_segment(segment, page_index)`, and `encrypted` must
+    /// already have been verified against `Segment::free_list_mode_matches`.
+    #[inline]
+    unsafe fn reclaim_thread_free_checked(
+        segment: *mut Segment,
+        page: *mut Page,
+        page_index: usize,
+        encrypted: bool,
+        randomized: bool,
+    ) -> usize {
         // Hot path: when the segment is not using encrypted free-list links, the
         // cookie is irrelevant and can be kept at zero to avoid the parent-segment
         // walk on the standard allocator path. The encrypted branch preserves the
@@ -92,7 +114,7 @@ impl Page {
         // the unencrypted mode; if the metadata changed without going through the
         // dynamic path, this would bypass the XOR-encrypted node encoding.
         let reclaimed = if encrypted {
-            unsafe { (*page).thread_free.pop_all(encrypted, cookie) }
+            unsafe { (*page).thread_free.pop_all_unverified(encrypted, cookie) }
         } else {
             unsafe { (*page).thread_free.pop_all_raw() }
         };
@@ -260,8 +282,11 @@ impl Page {
         if unsafe { (*page).thread_free.is_empty() } {
             return 0;
         }
-        // SAFETY: preconditions forwarded unchanged.
-        unsafe { Self::reclaim_thread_free_in_segment(segment, page_index, encrypted, randomized) }
+        // SAFETY: `page` was projected from `segment`/`page_index` and the
+        // segment's free-list mode was verified above — skip redundant re-checks.
+        unsafe {
+            Self::reclaim_thread_free_checked(segment, page, page_index, encrypted, randomized)
+        }
     }
 
     /// Drains cross-thread frees only when the page-local queue is currently

@@ -8,6 +8,7 @@ use mnemosyne_backend::DefaultBackend;
 use mnemosyne_core::constants::NUM_SIZE_CLASSES;
 use mnemosyne_core::types::{OccupiedPageBits, Page, Segment};
 
+pub use segment::QuiescentMaintenanceReport;
 pub use stats::{SizeClassOccupancy, ThreadAllocatorStats};
 
 pub(crate) mod freelist_keys;
@@ -157,35 +158,22 @@ impl<B: HasSegmentPool> ThreadAllocator<B> {
     ///
     /// The caller must hold exclusive access to this thread allocator.
     #[inline(always)]
-    pub unsafe fn record_defrag_operation(&mut self, is_allocating: bool) {
+    pub unsafe fn record_defrag_operation(&mut self, _is_allocating: bool) {
         self.defrag_counter += 1;
         if self.defrag_counter >= 64 {
             // SAFETY: the caller holds exclusive access to this allocator per the
             // `# Safety` contract, which is the precondition the cold sweep needs.
-            unsafe { self.run_periodic_defragmentation(is_allocating) };
+            unsafe { self.run_periodic_defragmentation() };
         }
     }
 
     #[cold]
     #[inline(never)]
-    unsafe fn run_periodic_defragmentation(&mut self, is_allocating: bool) {
+    unsafe fn run_periodic_defragmentation(&mut self) {
         self.defrag_counter = 0;
-        if is_allocating {
-            // SAFETY: `&mut self` is the exclusive borrow of this thread-affine
-            // allocator; the sweep walks only this allocator's own page/segment
-            // lists. The early return preserves the in-progress `is_allocating`
-            // flag so the re-entrant caller restores it.
-            unsafe { self.periodic_defragmentation_sweep() };
-            return;
-        }
-
-        // Reached only when the caller's gate is lowered, so there is no
-        // re-entrancy window to bracket here: the gate now lives on the
-        // container that owns this allocator (`LocalAllocatorSlot`/`RawHeap`)
-        // and cannot be raised from inside the borrow it guards.
-        //
-        // SAFETY: as above, `&mut self` grants exclusive access to this
-        // allocator's lists.
+        // SAFETY: `&mut self` is the exclusive borrow of this thread-affine
+        // allocator; the sweep walks only this allocator's own page/segment
+        // lists.
         unsafe { self.periodic_defragmentation_sweep() };
     }
 
@@ -226,6 +214,15 @@ impl<B: HasSegmentPool> ThreadAllocator<B> {
         }
         self.current_segment = segment;
     }
+    /// Folds this thread's accumulated cross-thread reclaim count into the
+    /// process-global total and resets the local counter.
+    #[inline]
+    pub(crate) fn flush_cross_thread_reclaimed(&mut self) {
+        if self.cross_thread_reclaimed != 0 {
+            CROSS_THREAD_RECLAIMED_BLOCKS.fetch_add(self.cross_thread_reclaimed, Ordering::Relaxed);
+            self.cross_thread_reclaimed = 0;
+        }
+    }
 }
 
 impl<B: HasSegmentPool> Drop for ThreadAllocator<B> {
@@ -235,10 +232,7 @@ impl<B: HasSegmentPool> Drop for ThreadAllocator<B> {
         // reclaims. `reclaim_owned_segments` accumulates into
         // `cross_thread_reclaimed`, so drain the field after it runs.
         self.reclaim_owned_segments();
-        if self.cross_thread_reclaimed != 0 {
-            CROSS_THREAD_RECLAIMED_BLOCKS.fetch_add(self.cross_thread_reclaimed, Ordering::Relaxed);
-            self.cross_thread_reclaimed = 0;
-        }
+        self.flush_cross_thread_reclaimed();
     }
 }
 
