@@ -365,6 +365,7 @@ where
     F: for<'brand> FnOnce(TieredHeap<'brand, P>, ThreadLocalToken<'brand>) -> R,
 {
     thread_local_scope(|token| {
+        mnemosyne_local::internal::ensure_options_initialized();
         let heap: TieredHeap<'_, P> = TieredHeap {
             host: Heap {
                 raw: RawHeap::<P, mnemosyne_backend::MemoryBackendWrapper>::new(),

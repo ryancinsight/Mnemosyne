@@ -167,6 +167,11 @@ impl TaggedHead {
     }
 
     #[inline(always)]
+    pub(crate) fn store(&self, next: *mut Segment, order: core::sync::atomic::Ordering) {
+        self.value.store(next, order);
+    }
+
+    #[inline(always)]
     pub(crate) fn ptr(state: *mut Segment) -> *mut Segment {
         PackedTaggedPtr::<Segment>::ptr(state)
     }
@@ -181,18 +186,6 @@ impl TaggedHead {
             mnemosyne_core::abort::abort_on_corruption(reason);
         }
         PackedTaggedPtr::<Segment>::tagged_successor(ptr, current)
-    }
-
-    #[inline(always)]
-    pub(crate) fn compare_exchange_weak(
-        &self,
-        current: *mut Segment,
-        next: *mut Segment,
-        success: core::sync::atomic::Ordering,
-        failure: core::sync::atomic::Ordering,
-    ) -> Result<*mut Segment, *mut Segment> {
-        self.value
-            .compare_exchange_weak(current, next, success, failure)
     }
 
     #[inline(always)]

@@ -175,54 +175,8 @@ impl GlobalHugePool {
         band: HugeBucketBand,
         fits: &impl Fn(*mut Segment) -> bool,
     ) -> Option<*mut Segment> {
-        let mut rejected_head: *mut Segment = core::ptr::null_mut();
-        let mut rejected_tail: *mut Segment = core::ptr::null_mut();
-        let mut rejected_len = 0usize;
-        let mut rejected_bytes = 0usize;
-
-        let mut fit = None;
-        while let Some(segment) = bucket.pop_head(band) {
-            if fits(segment) {
-                fit = Some(segment);
-                break;
-            }
-            // SAFETY: `pop_head` transfers exclusive ownership of `segment`.
-            let block_size = unsafe { (*segment).huge_mapping_bytes.get() };
-
-            rejected_bytes += block_size;
-            // Append the reject at the private chain's tail, preserving walk
-            // order. `pop_head` already cleared `segment`'s own link, so the
-            // chain stays null-terminated at `rejected_tail`.
-            if rejected_tail.is_null() {
-                rejected_head = segment;
-            } else {
-                // SAFETY: `rejected_tail` was removed from the shared stack by
-                // this walk and is exclusively owned until the splice below.
-                unsafe {
-                    (*rejected_tail)
-                        .next_free_segment
-                        .store(segment, core::sync::atomic::Ordering::Relaxed);
-                }
-            }
-            rejected_tail = segment;
-            rejected_len += 1;
-        }
-
-        if !rejected_head.is_null() {
-            // SAFETY: every rejected segment was removed from the shared stack
-            // and linked only through this private chain; `rejected_head` /
-            // `rejected_tail` delimit exactly `rejected_len` nodes, whose
-            // ownership transfers back to the bucket in one CAS.
-            unsafe {
-                bucket.push_chain(
-                    band,
-                    rejected_head,
-                    rejected_tail,
-                    rejected_len,
-                    rejected_bytes,
-                );
-            }
-        }
-        fit
+        // SAFETY: single-lock walk unlinks the first matching segment in place,
+        // avoiding per-reject pop/re-push cycles and temporary visibility gaps.
+        unsafe { bucket.pop_first_matching(band, fits) }
     }
 }

@@ -6,7 +6,7 @@ use core::alloc::Layout;
 use mnemosyne_core::AllocPolicy;
 use mnemosyne_local::LocalAllocatorSelector;
 use mnemosyne_local::internal::{
-    HasSegmentPool, allocate_large_or_huge, ensure_options_initialized, initialize_allocated_bytes,
+    HasSegmentPool, allocate_large_or_huge, initialize_allocated_bytes,
     is_valid_layout_alloc_request, small_path_class,
 };
 
@@ -43,7 +43,6 @@ impl<P: AllocPolicy, B: HasSegmentPool + LocalAllocatorSelector<B>> RawHeap<P, B
     /// guaranteed by the brand-based thread-confinement on `Heap`.
     #[inline(always)]
     pub(super) unsafe fn alloc_inner(&self, layout: Layout) -> *mut u8 {
-        ensure_options_initialized();
         let size = layout.size();
         let align = layout.align();
         if !is_valid_layout_alloc_request(size, align) {
@@ -69,20 +68,35 @@ impl<P: AllocPolicy, B: HasSegmentPool + LocalAllocatorSelector<B>> RawHeap<P, B
             return unsafe { Self::alloc_large_or_huge_init(adjusted_size, align) };
         }
 
-        self.is_allocating.set(true);
         // SAFETY: by this function's `# Safety` contract and the gate above the
         // `UnsafeCell<ThreadAllocator>` is exclusively borrowable here.
         let alloc = unsafe { &mut *self.allocator.get() };
-        // SAFETY: `class` is a valid small size class produced by
-        // the shared routing helper. The allocator is exclusively borrowed,
-        // and the `is_allocating` flag set above guards against
-        // re-entrant small-path use during this call.
-        let ptr = unsafe { alloc.alloc_class::<P>(class) };
+        // Active-page local fast pop mirrors `thread_alloc_checked`: no
+        // `is_allocating` toggle on the hot path because it cannot re-enter.
+        // SAFETY: `class` is a valid small size-class index.
+        if let Some(page_ptr) = unsafe { *alloc.active_pages.get_unchecked(class) } {
+            let page = page_ptr.as_ptr();
+            // SAFETY: `page` is owned by this allocator; local free-list pop
+            // never invokes user code or re-enters `self`.
+            if let Some(block) =
+                unsafe { mnemosyne_local::local_alloc::try_allocate_page_local::<P>(page) }
+            {
+                let ptr = block.as_ptr() as *mut u8;
+                // SAFETY: `ptr` is a freshly allocated block for `class`.
+                unsafe { initialize_allocated_bytes::<P>(ptr, adjusted_size) };
+                return ptr;
+            }
+        }
+
+        self.is_allocating.set(true);
+        // SAFETY: `class` is a valid small size class; `is_allocating` guards
+        // against re-entrant small-path use during cold allocation.
+        let ptr = unsafe { alloc.alloc_cold::<P>(class) };
         self.is_allocating.set(false);
 
         if !ptr.is_null() {
             // SAFETY: `ptr` is the non-null block just returned by
-            // `alloc_class` for `class`, whose block size is at least
+            // `alloc_cold` for `class`, whose block size is at least
             // `adjusted_size`; initializing `adjusted_size` bytes stays within
             // it.
             unsafe { initialize_allocated_bytes::<P>(ptr, adjusted_size) };

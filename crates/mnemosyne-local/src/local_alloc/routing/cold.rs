@@ -107,6 +107,30 @@ impl<B: HasSegmentPool> ThreadAllocator<B> {
                 class,
                 P::ENABLE_FREE_LIST_ENCRYPTION,
                 P::RANDOMIZE_ALLOCATION,
+                false,
+            )
+        }
+    }
+
+    /// Cold allocation entry used after `thread_alloc_checked` already tried
+    /// reclaiming the head active page.
+    ///
+    /// # Safety
+    ///
+    /// Same contract as [`Self::alloc_cold`].
+    #[inline(never)]
+    pub(crate) unsafe fn alloc_cold_skip_head_reclaim<P: AllocPolicy>(
+        &mut self,
+        class: usize,
+        skip_head_reclaim: bool,
+    ) -> *mut u8 {
+        // SAFETY: forwarded — same contract.
+        unsafe {
+            self.alloc_cold_raw(
+                class,
+                P::ENABLE_FREE_LIST_ENCRYPTION,
+                P::RANDOMIZE_ALLOCATION,
+                skip_head_reclaim,
             )
         }
     }
@@ -126,24 +150,33 @@ impl<B: HasSegmentPool> ThreadAllocator<B> {
         class: usize,
         enable_encryption: bool,
         randomize: bool,
+        mut skip_first_reclaim: bool,
     ) -> *mut u8 {
         // SAFETY: this is an `unsafe fn`; the caller upholds the allocator
         // invariants, and `record_defrag_operation` only modifies bookkeeping.
         unsafe { self.record_defrag_operation(true) };
-        // 1. Move the current active page to full_pages if it is indeed full.
-        // SAFETY: `class` is a caller-validated size-class index.
-        if let Some(active_ptr) = unsafe { *self.active_pages.get_unchecked(class) } {
+        // 1. Walk exhausted active pages to `full_pages` until one can satisfy
+        //    the request or the active list is empty.
+        while let Some(active_ptr) = unsafe { *self.active_pages.get_unchecked(class) } {
             let active_page = active_ptr.as_ptr();
-            if let Some(block) = unsafe {
-                try_reclaim_and_allocate_dynamic(
-                    active_page,
-                    &mut self.cross_thread_reclaimed,
-                    enable_encryption,
-                    randomize,
-                )
-            } {
-                return block.as_ptr() as *mut u8;
+            if !skip_first_reclaim {
+                if let Some(block) = unsafe {
+                    try_allocate_page_local_dynamic(active_page, enable_encryption, randomize)
+                } {
+                    return block.as_ptr() as *mut u8;
+                }
+                if let Some(block) = unsafe {
+                    try_reclaim_and_allocate_dynamic(
+                        active_page,
+                        &mut self.cross_thread_reclaimed,
+                        enable_encryption,
+                        randomize,
+                    )
+                } {
+                    return block.as_ptr() as *mut u8;
+                }
             }
+            skip_first_reclaim = false;
             // Truly full — move to full_pages.
             // SAFETY: `active_ptr` is the live active page, `class` is valid.
             unsafe {
@@ -152,35 +185,13 @@ impl<B: HasSegmentPool> ThreadAllocator<B> {
             }
         }
 
-        // 1b. Check if the new head of active_pages can satisfy the allocation.
-        // SAFETY: same `class` bounds as above — valid index into `active_pages`.
-        if let Some(active_ptr) = unsafe { *self.active_pages.get_unchecked(class) } {
-            // SAFETY: as above; raw pointer keeps this off a `Unique` tag.
-            let active_page = active_ptr.as_ptr();
-            if let Some(block) = unsafe {
-                try_allocate_page_local_dynamic(active_page, enable_encryption, randomize)
-            } {
-                return block.as_ptr() as *mut u8;
-            }
-            if let Some(block) = unsafe {
-                try_reclaim_and_allocate_dynamic(
-                    active_page,
-                    &mut self.cross_thread_reclaimed,
-                    enable_encryption,
-                    randomize,
-                )
-            } {
-                return block.as_ptr() as *mut u8;
-            }
-        }
-
         // 2. Check if any page in full_pages has reclaimed cross-thread frees.
-        // Limit loop to 128 pages to bound search latency under threaded saturation.
+        // Bounded to 16 pages to avoid cache-missing 128 headers per refill.
         // SAFETY: `class` is a caller-validated size-class index.
         let mut curr_opt = unsafe { *self.full_pages.get_unchecked(class) };
         let mut checked = 0;
         while let Some(page_ptr) = curr_opt {
-            if checked >= 128 {
+            if checked >= 16 {
                 break;
             }
             checked += 1;

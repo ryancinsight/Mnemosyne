@@ -84,6 +84,7 @@ unsafe impl mnemosyne_core::MemoryBackend for DefaultBackend {
     const SUPPORTS_PAGE_RESET: bool = !cfg!(miri);
     const SUPPORTS_MAKE_GUARD: bool = !cfg!(miri);
     const SUPPORTS_DECOMMIT: bool = !cfg!(miri);
+    const FRESH_MAPPINGS_ZEROED: bool = !cfg!(miri);
 
     /// Reserves and commits virtual memory pages of the given size.
     ///

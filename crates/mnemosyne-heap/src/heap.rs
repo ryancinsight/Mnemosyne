@@ -340,11 +340,11 @@ impl<'brand, P: AllocPolicy, B: HasSegmentPool + LocalAllocatorSelector<B>> Heap
             }
         };
 
-        // ZSTs use dangling pointers absent from the ADR 0012 registry, so
-        // ownership lookup avoids forming `&T` on potentially uninitialized or
-        // poisoned source storage.
-        let is_zst = !Self::is_allocated_block(ptr);
-        if is_zst {
+        // Single registry lookup resolves both ZST/unregistered detection and
+        // usable capacity for live blocks (avoids double radix walk).
+        // SAFETY: `ptr` is either a live allocation owned by this heap or a
+        // ZST dangling pointer absent from the ADR 0012 registry.
+        let Some(usable_size) = (unsafe { mnemosyne_local::try_usable_size(ptr) }) else {
             if layout.size() != 0 {
                 return Err(ReallocError::new(
                     block,
@@ -359,12 +359,7 @@ impl<'brand, P: AllocPolicy, B: HasSegmentPool + LocalAllocatorSelector<B>> Heap
                 .alloc(permit, new_layout)
                 .map(Some)
                 .ok_or_else(|| ReallocError::new(block, ReallocFailure::AllocationFailed));
-        }
-
-        // SAFETY: non-ZST `block` is a live allocation returned by this heap;
-        // the brand preserves that ownership and `usable_size` only reads its
-        // originating segment metadata.
-        let usable_size = unsafe { mnemosyne_local::usable_size(ptr) };
+        };
         if layout.size() == 0
             || layout.size() > usable_size
             || ptr.align_offset(layout.align()) != 0

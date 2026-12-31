@@ -19,7 +19,12 @@ use mnemosyne_core::types::{OccupiedPageBits, Page, Segment};
 pub(super) fn drain_orphan_pool<B: HasSegmentPool>() -> usize {
     let mut released_bytes = 0usize;
     let pool = B::global_orphan_pool();
+    if pool.retained_count() == 0 {
+        return 0;
+    }
     let mut retained_head = core::ptr::null_mut::<Segment>();
+    let mut retained_tail = core::ptr::null_mut::<Segment>();
+    let mut retained_len = 0usize;
 
     while let Some(segment) = pool.pop() {
         // SAFETY: segment was exclusively obtained by popping from the pool.
@@ -59,32 +64,28 @@ pub(super) fn drain_orphan_pool<B: HasSegmentPool>() -> usize {
             }
         } else {
             // Live allocations remain — link into the local retain chain.
-            // SAFETY: `segment` is exclusively owned; `store` is the standard
-            // way to link it into a local chain before re-enqueuing.
+            // SAFETY: `segment` is exclusively owned; `store` links it into
+            // the private retain chain for a single batch re-push below.
             unsafe {
                 (*segment)
                     .next_free_segment
                     .store(retained_head, Ordering::Relaxed);
             }
+            if retained_tail.is_null() {
+                retained_tail = segment;
+            }
             retained_head = segment;
+            retained_len += 1;
         }
     }
 
-    // Re-enqueue segments that still had live allocations.
-    let mut curr = retained_head;
-    while !curr.is_null() {
-        // SAFETY: `curr` is a node of the locally-built retained chain;
-        // loading its `next_free_segment` before re-caching is sound.
-        let next = unsafe { (*curr).next_free_segment.load(Ordering::Relaxed) };
-        // SAFETY: `curr` is exclusively owned; clearing the link and pushing
-        // back to the orphan pool transfers ownership to the pool.
+    // Re-enqueue all retained live orphans in a single lock acquisition.
+    if !retained_head.is_null() {
+        // SAFETY: `retained_head..=retained_tail` is a private null-terminated
+        // chain of exactly `retained_len` exclusively-owned segments.
         unsafe {
-            (*curr)
-                .next_free_segment
-                .store(core::ptr::null_mut(), Ordering::Relaxed);
-            pool.push_unbounded(curr);
+            pool.push_chain_unbounded(retained_head, retained_tail, retained_len);
         }
-        curr = next;
     }
     released_bytes
 }

@@ -6,8 +6,8 @@ use core::ptr::NonNull;
 use mnemosyne_core::AllocPolicy;
 use mnemosyne_local::LocalAllocatorSelector;
 use mnemosyne_local::internal::{
-    Block, HasSegmentPool, Segment, do_local_free_internal_policy, ensure_options_initialized,
-    free_large_or_huge_raw, poison_freed_bytes,
+    Block, HasSegmentPool, Segment, do_local_free_internal_policy, free_large_or_huge_raw,
+    poison_freed_bytes,
 };
 
 impl<P: AllocPolicy, B: HasSegmentPool + LocalAllocatorSelector<B>> RawHeap<P, B> {
@@ -19,7 +19,6 @@ impl<P: AllocPolicy, B: HasSegmentPool + LocalAllocatorSelector<B>> RawHeap<P, B
     /// thread).
     #[inline(always)]
     pub(crate) unsafe fn free_owned_unchecked(&self, ptr: *mut u8) {
-        ensure_options_initialized();
         if ptr.is_null() {
             return;
         }
@@ -177,7 +176,7 @@ impl<P: AllocPolicy, B: HasSegmentPool + LocalAllocatorSelector<B>> RawHeap<P, B
                 }
                 (*block).set_next_dynamic(page_free, encrypted, cookie);
                 (*page).free = Some(block_nn);
-                mnemosyne_core::types::Page::decrement_alloc_count_in_segment(segment, page_index);
+                (*page).alloc_count = page_alloc_count - 1;
             }
             return;
         }

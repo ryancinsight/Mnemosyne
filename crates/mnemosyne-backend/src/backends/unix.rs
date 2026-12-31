@@ -175,6 +175,7 @@ unsafe impl mnemosyne_core::MemoryBackend for DefaultBackend {
         target_os = "macos",
         target_os = "freebsd"
     ));
+    const FRESH_MAPPINGS_ZEROED: bool = !cfg!(miri);
 
     /// Allocates virtual memory pages of the given size.
     ///

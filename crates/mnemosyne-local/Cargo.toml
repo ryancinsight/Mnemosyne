@@ -49,8 +49,8 @@ mnemosyne-build-util = { path = "../mnemosyne-build-util", version = "0.2.1" }
 [dependencies]
 mnemosyne-core = { package = "mnemosyne-memory-core", path = "../mnemosyne-core", version = "0.9.0" }
 mnemosyne-backend = { path = "../mnemosyne-backend", version = "0.11.1" }
-mnemosyne-arena = { path = "../mnemosyne-arena", version = "0.14.0" }
-mnemosyne-decay = { path = "../mnemosyne-decay", version = "0.10.0" }
+mnemosyne-arena = { path = "../mnemosyne-arena", version = "0.14.1" }
+mnemosyne-decay = { path = "../mnemosyne-decay", version = "0.10.1" }
 mnemosyne-prof = { path = "../mnemosyne-prof", version = "0.8.0" }
 themis = { workspace = true }
 melinoe = { workspace = true, features = ["std"] }
