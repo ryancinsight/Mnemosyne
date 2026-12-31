@@ -67,33 +67,22 @@ impl TaggedSegmentStack {
     #[inline]
     unsafe fn splice_locked(&self, head: *mut Segment, tail: *mut Segment, len: usize) {
         debug_assert!(!head.is_null() && !tail.is_null() && len >= 1);
-        let mut current = self.state.head.load(Ordering::Relaxed);
-        loop {
-            let current_ptr = TaggedHead::ptr(current);
-            // SAFETY: by contract the caller owns the whole chain exclusively
-            // until the publishing CAS succeeds, so linking `tail` to the
-            // observed stack head is unobservable to other threads until then.
-            unsafe {
-                (*tail)
-                    .next_free_segment
-                    .store(current_ptr, core::sync::atomic::Ordering::Relaxed);
-            }
-            let next = TaggedHead::tagged_successor(head, current);
-            match self.state.head.compare_exchange_weak(
-                current,
-                next,
-                Ordering::Release,
-                // Relaxed failure ordering is sound because the failure value
-                // is only re-linked into the exclusively-owned chain tail,
-                // never dereferenced. `pop` needs Acquire for the opposite
-                // reason.
-                Ordering::Relaxed,
-            ) {
-                Ok(_) => break,
-                Err(actual) => current = actual,
-            }
+        // `mutation_lock` serializes every stack mutation, so a plain load +
+        // Release store replaces the redundant CAS loop and `fetch_add` RMW.
+        let current = self.state.head.load(Ordering::Relaxed);
+        let current_ptr = TaggedHead::ptr(current);
+        // SAFETY: by contract the caller owns the whole chain exclusively and
+        // holds `mutation_lock`, so linking `tail` to the current head is
+        // unpublished until the Release store below.
+        unsafe {
+            (*tail)
+                .next_free_segment
+                .store(current_ptr, Ordering::Relaxed);
         }
-        self.state.count.fetch_add(len, Ordering::Relaxed);
+        let next = TaggedHead::tagged_successor(head, current);
+        self.state.head.store(next, Ordering::Release);
+        let count = self.state.count.load(Ordering::Relaxed);
+        self.state.count.store(count + len, Ordering::Release);
     }
 
     /// Pushes `segment` onto the stack and increments the count.
@@ -201,7 +190,10 @@ impl TaggedSegmentStack {
         let _guard = self.mutation_lock.lock();
         // SAFETY: forwarded contract, with the lock held by the guard above.
         unsafe { self.splice_locked(head, tail, len) };
-        self.state.bytes.fetch_add(bytes, Ordering::Relaxed);
+        let current_bytes = self.state.bytes.load(Ordering::Relaxed);
+        self.state
+            .bytes
+            .store(current_bytes + bytes, Ordering::Relaxed);
     }
 
     /// Pops the head segment, returning null when empty, decrementing the count
@@ -224,62 +216,97 @@ impl TaggedSegmentStack {
 
     #[inline]
     fn pop_inner<const TRACK_BYTES: bool>(&self) -> *mut Segment {
+        // Lock-free empty pre-check avoids spinning/acquiring `mutation_lock`
+        // across empty NUMA buckets on cold pool misses.
+        if self.state.count.load(Ordering::Acquire) == 0 {
+            return core::ptr::null_mut();
+        }
         let _guard = self.mutation_lock.lock();
         if self.state.count.load(Ordering::Relaxed) == 0 {
             return core::ptr::null_mut();
         }
-        let mut current = self.state.head.load(Ordering::Acquire);
-        loop {
-            let current_ptr = TaggedHead::ptr(current);
-            if current_ptr.is_null() {
-                return core::ptr::null_mut();
-            }
-            // SAFETY: `current_ptr` was published by `push` (which wrote
-            // `next_free_segment` before its Release CAS). Every load that can
-            // produce the `current` we dereference here is Acquire — the initial
-            // head load AND the CAS failure ordering below — so each synchronizes
-            // with the pushing thread's Release CAS before the link is read. A
-            // concurrent push/pop changes the head tag, so our CAS fails and
-            // retries rather than acting on a stale successor.
-            let next_ptr = unsafe {
-                (*current_ptr)
-                    .next_free_segment
-                    .load(core::sync::atomic::Ordering::Relaxed)
-            };
-            let next = TaggedHead::tagged_successor(next_ptr, current);
-            match self.state.head.compare_exchange_weak(
-                current,
-                next,
-                Ordering::Acquire,
-                // Acquire (not Relaxed): the failure value `actual` is
-                // dereferenced on the next iteration, so this load must also
-                // synchronize with the publishing push's Release CAS. `push`
-                // keeps a Relaxed failure ordering because its failure value is
-                // only stored into an exclusively-owned segment, never
-                // dereferenced.
-                Ordering::Acquire,
-            ) {
-                Ok(_) => {
-                    self.state.count.fetch_sub(1, Ordering::Relaxed);
-                    if TRACK_BYTES {
-                        // SAFETY: the successful CAS removed `current_ptr` under
-                        // `mutation_lock`, so its mapping size is readable before
-                        // releasing the lock.
-                        let bytes = unsafe { (*current_ptr).huge_mapping_bytes.get() };
-                        self.state.bytes.fetch_sub(bytes, Ordering::Relaxed);
-                    }
-                    // SAFETY: the successful CAS removed `current_ptr` from the
-                    // shared stack, so this thread now exclusively owns it.
-                    unsafe {
-                        (*current_ptr)
-                            .next_free_segment
-                            .store(core::ptr::null_mut(), core::sync::atomic::Ordering::Relaxed);
-                    }
-                    return current_ptr;
-                }
-                Err(actual) => current = actual,
-            }
+        let current = self.state.head.load(Ordering::Acquire);
+        let current_ptr = TaggedHead::ptr(current);
+        if current_ptr.is_null() {
+            return core::ptr::null_mut();
         }
+        // SAFETY: `mutation_lock` serializes stack mutations and keeps
+        // `current_ptr` alive while reading its link and detaching it.
+        let next_ptr = unsafe { (*current_ptr).next_free_segment.load(Ordering::Relaxed) };
+        let next = TaggedHead::tagged_successor(next_ptr, current);
+        self.state.head.store(next, Ordering::Release);
+        let count = self.state.count.load(Ordering::Relaxed);
+        self.state.count.store(count - 1, Ordering::Release);
+        if TRACK_BYTES {
+            // SAFETY: `current_ptr` was detached under `mutation_lock`.
+            let bytes = unsafe { (*current_ptr).huge_mapping_bytes.get() };
+            let current_bytes = self.state.bytes.load(Ordering::Relaxed);
+            self.state
+                .bytes
+                .store(current_bytes - bytes, Ordering::Relaxed);
+        }
+        // SAFETY: `current_ptr` is now exclusively owned by this thread.
+        unsafe {
+            (*current_ptr)
+                .next_free_segment
+                .store(core::ptr::null_mut(), Ordering::Relaxed);
+        }
+        current_ptr
+    }
+
+    /// Walks and unlinks the first segment satisfying `fits` under a single
+    /// `mutation_lock` acquisition, avoiding per-reject pop/re-push cycles.
+    ///
+    /// # Safety
+    ///
+    /// `fits` receives a live segment pinned by `mutation_lock` and must not
+    /// mutate stack links or re-enter this stack.
+    #[inline]
+    pub(crate) unsafe fn pop_first_matching<const TRACK_BYTES: bool>(
+        &self,
+        fits: &impl Fn(*mut Segment) -> bool,
+    ) -> *mut Segment {
+        if self.state.count.load(Ordering::Acquire) == 0 {
+            return core::ptr::null_mut();
+        }
+        let _guard = self.mutation_lock.lock();
+        let current = self.state.head.load(Ordering::Acquire);
+        let mut prev: *mut Segment = core::ptr::null_mut();
+        let mut node = TaggedHead::ptr(current);
+        while !node.is_null() {
+            // SAFETY: `node` is linked in this stack while `mutation_lock` is held.
+            let next = unsafe { (*node).next_free_segment.load(Ordering::Relaxed) };
+            // SAFETY: forwarded from caller contract; `node` is live under the lock.
+            if fits(node) {
+                if prev.is_null() {
+                    let next_head = TaggedHead::tagged_successor(next, current);
+                    self.state.head.store(next_head, Ordering::Release);
+                } else {
+                    // SAFETY: `prev` is the live predecessor under `mutation_lock`.
+                    unsafe { (*prev).next_free_segment.store(next, Ordering::Relaxed) };
+                }
+                let count = self.state.count.load(Ordering::Relaxed);
+                self.state.count.store(count - 1, Ordering::Release);
+                if TRACK_BYTES {
+                    // SAFETY: `node` is detached under `mutation_lock`.
+                    let bytes = unsafe { (*node).huge_mapping_bytes.get() };
+                    let current_bytes = self.state.bytes.load(Ordering::Relaxed);
+                    self.state
+                        .bytes
+                        .store(current_bytes - bytes, Ordering::Relaxed);
+                }
+                // SAFETY: `node` is now exclusively owned by this thread.
+                unsafe {
+                    (*node)
+                        .next_free_segment
+                        .store(core::ptr::null_mut(), Ordering::Relaxed);
+                }
+                return node;
+            }
+            prev = node;
+            node = next;
+        }
+        core::ptr::null_mut()
     }
 
     /// Detaches the entire chain in one atomic swap, returning its head (or

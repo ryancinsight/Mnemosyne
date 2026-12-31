@@ -133,10 +133,7 @@ fn validate_included_canonical_surface() {
     let pointer = TaggedHead::new();
     let state = pointer.load(Ordering::Relaxed);
     let address = TaggedHead::ptr(state);
-    let successor = TaggedHead::tagged_successor(address, state);
-    match pointer.compare_exchange_weak(state, successor, Ordering::AcqRel, Ordering::Acquire) {
-        Ok(value) | Err(value) => black_box(value),
-    };
+    black_box(TaggedHead::tagged_successor(address, state));
     black_box(pointer.swap_null(Ordering::AcqRel));
 
     let packed = TaggedStackState::new();

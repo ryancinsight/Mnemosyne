@@ -14,7 +14,9 @@ pub mod numa;
 pub mod scratch;
 pub mod segment;
 
-pub use arena::{allocate_large_or_huge, deallocate_large_or_huge};
+pub use arena::{
+    allocate_large_or_huge, allocate_large_or_huge_with_freshness, deallocate_large_or_huge,
+};
 pub use numa::{bind_segment_to_numa_node, current_numa_node};
 pub use scratch::{
     AlignedBuf, AlignedVec, DEFAULT_SCRATCH_ALIGN, Drain, IntoIter, ScratchBank, ScratchElement,

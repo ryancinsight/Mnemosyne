@@ -119,6 +119,7 @@ where
     // is shared with the `Heap` constructed under it, so the heap and its token
     // are provably the only pair for this brand and cannot escape the closure.
     thread_local_scope(|token| {
+        mnemosyne_local::internal::ensure_options_initialized();
         let heap = Heap {
             raw: RawHeap::new(),
             _phantom: PhantomData,
@@ -165,6 +166,7 @@ where
     F: for<'brand> FnOnce(Heap<'brand, P, B>, SyncRegionToken<'brand>) -> R,
 {
     sync_region_scope(|token| {
+        mnemosyne_local::internal::ensure_options_initialized();
         let heap = Heap {
             raw: RawHeap::new(),
             _phantom: PhantomData,

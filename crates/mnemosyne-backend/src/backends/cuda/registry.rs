@@ -6,15 +6,24 @@
 //! is full the owning backend releases the fresh driver allocation and
 //! returns null from `allocate`; there is no host-allocation fallback.
 
-use core::sync::atomic::{AtomicPtr, AtomicUsize, Ordering};
+#[cfg(test)]
+use core::sync::atomic::AtomicUsize;
+use core::sync::atomic::{AtomicPtr, Ordering};
 
 /// Capacity of each registry table. Registration fails (and the backend
 /// returns null) once a table holds this many live pointers.
 const MAX_TRACKED_CUDA_ALLOCATIONS: usize = 256;
 
+#[inline(always)]
+fn slot_hash(ptr: *mut u8) -> usize {
+    let addr = ptr.addr();
+    ((addr >> 21) ^ (addr >> 12)) & (MAX_TRACKED_CUDA_ALLOCATIONS - 1)
+}
+
 /// A bounded registry for tracking active CUDA allocations.
 pub struct CudaAllocationRegistry {
     slots: [AtomicPtr<u8>; MAX_TRACKED_CUDA_ALLOCATIONS],
+    #[cfg(test)]
     count: AtomicUsize,
 }
 
@@ -23,6 +32,7 @@ impl CudaAllocationRegistry {
     pub(super) const fn new() -> Self {
         Self {
             slots: [const { AtomicPtr::new(core::ptr::null_mut()) }; MAX_TRACKED_CUDA_ALLOCATIONS],
+            #[cfg(test)]
             count: AtomicUsize::new(0),
         }
     }
@@ -44,7 +54,7 @@ pub(super) fn register_cuda_ptr_in(registry: &CudaAllocationRegistry, ptr: *mut 
     if ptr.is_null() {
         return false;
     }
-    let start_idx = (ptr as usize >> 12) % MAX_TRACKED_CUDA_ALLOCATIONS;
+    let start_idx = slot_hash(ptr);
     for i in 0..MAX_TRACKED_CUDA_ALLOCATIONS {
         let idx = (start_idx + i) % MAX_TRACKED_CUDA_ALLOCATIONS;
         let slot = &registry.slots[idx];
@@ -59,6 +69,7 @@ pub(super) fn register_cuda_ptr_in(registry: &CudaAllocationRegistry, ptr: *mut 
                 )
                 .is_ok()
         {
+            #[cfg(test)]
             registry.count.fetch_add(1, Ordering::Release);
             return true;
         }
@@ -79,7 +90,7 @@ pub(super) fn unregister_cuda_ptr_in(registry: &CudaAllocationRegistry, ptr: *mu
     if ptr.is_null() {
         return false;
     }
-    let start_idx = (ptr as usize >> 12) % MAX_TRACKED_CUDA_ALLOCATIONS;
+    let start_idx = slot_hash(ptr);
     for i in 0..MAX_TRACKED_CUDA_ALLOCATIONS {
         let idx = (start_idx + i) % MAX_TRACKED_CUDA_ALLOCATIONS;
         let slot = &registry.slots[idx];
@@ -93,6 +104,7 @@ pub(super) fn unregister_cuda_ptr_in(registry: &CudaAllocationRegistry, ptr: *mu
                 )
                 .is_ok()
         {
+            #[cfg(test)]
             registry.count.fetch_sub(1, Ordering::Release);
             return true;
         }
@@ -109,7 +121,7 @@ mod tests {
     }
 
     fn is_cuda_ptr_in(registry: &CudaAllocationRegistry, ptr: *mut u8) -> bool {
-        let start_idx = (ptr as usize >> 12) % MAX_TRACKED_CUDA_ALLOCATIONS;
+        let start_idx = slot_hash(ptr);
         for i in 0..MAX_TRACKED_CUDA_ALLOCATIONS {
             let idx = (start_idx + i) % MAX_TRACKED_CUDA_ALLOCATIONS;
             if registry.slots[idx].load(Ordering::Relaxed) == ptr {
@@ -191,7 +203,7 @@ mod tests {
         let registry = test_registry();
         let mut page = Page([0; 4096]);
         let base = page.0.as_mut_ptr();
-        let start_idx = (base as usize >> 12) % MAX_TRACKED_CUDA_ALLOCATIONS;
+        let start_idx = slot_hash(base);
 
         // Fill the whole table from one page: pointer k lands in slot
         // (start_idx + k) % MAX.
@@ -250,5 +262,18 @@ mod tests {
         assert!(!register_cuda_ptr_in(&registry, core::ptr::null_mut()));
         assert!(!unregister_cuda_ptr_in(&registry, core::ptr::null_mut()));
         assert_eq!(registry.count.load(Ordering::Acquire), 0);
+    }
+
+    #[test]
+    fn two_mib_aligned_pointers_spread_across_all_slots() {
+        let mut seen = [false; MAX_TRACKED_CUDA_ALLOCATIONS];
+        for i in 0..MAX_TRACKED_CUDA_ALLOCATIONS {
+            let ptr = core::ptr::without_provenance_mut::<u8>(0x1000_0000 + (i << 21));
+            seen[slot_hash(ptr)] = true;
+        }
+        assert!(
+            seen.iter().all(|&hit| hit),
+            "2 MiB-aligned CUDA pointers must hash uniformly across all 256 slots"
+        );
     }
 }

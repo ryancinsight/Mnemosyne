@@ -124,9 +124,8 @@ impl<T: ScratchElement> ScratchPool<T> {
             let slice = &mut vec.as_mut_slice()[..n];
             f(slice)
         } else {
-            // All slots exhausted; allocate owned fallback.
-            let mut owned = AlignedVec::with_capacity(n);
-            owned.ensure_len(n);
+            // All slots exhausted; allocate owned zeroed fallback.
+            let mut owned = AlignedVec::zeroed(n);
             f(owned.as_mut_slice())
         }
     }
@@ -148,7 +147,11 @@ impl<T: ScratchElement> ScratchPool<T> {
             // SAFETY: borrow_depth tracking ensures exclusive access to this slot.
             let vec = unsafe { &mut *self.slots[idx].get() };
             if vec.capacity() < n {
-                vec.reserve_capacity(n);
+                if vec.is_empty() {
+                    vec.reallocate_uninit_discarding(n);
+                } else {
+                    vec.reserve_capacity(n);
+                }
                 self.slot_capacities[idx].set(vec.capacity());
             }
             let raw = core::ptr::slice_from_raw_parts_mut(vec.as_mut_ptr(), n);

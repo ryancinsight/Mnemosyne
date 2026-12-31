@@ -6,9 +6,7 @@ use super::RawHeap;
 use core::alloc::Layout;
 use mnemosyne_core::{AllocPolicy, constants::ALLOC_PAGE_BYTES, size_class::class_to_size};
 use mnemosyne_local::LocalAllocatorSelector;
-use mnemosyne_local::internal::{
-    HasSegmentPool, ensure_options_initialized, is_valid_layout_alloc_request, small_path_class,
-};
+use mnemosyne_local::internal::{HasSegmentPool, is_valid_layout_alloc_request, small_path_class};
 
 impl<P: AllocPolicy, B: HasSegmentPool + LocalAllocatorSelector<B>> RawHeap<P, B> {
     /// # Safety
@@ -28,7 +26,6 @@ impl<P: AllocPolicy, B: HasSegmentPool + LocalAllocatorSelector<B>> RawHeap<P, B
         new_layout: Layout,
         usable_size: usize,
     ) -> *mut u8 {
-        ensure_options_initialized();
         let new_size = new_layout.size();
         if new_size == 0 {
             if !ptr.is_null() {

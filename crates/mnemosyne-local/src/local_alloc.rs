@@ -325,6 +325,7 @@ impl Drop for TestLockGuard<'_> {
 pub(crate) static TEST_LOCK: TestLock = TestLock::new();
 
 pub(crate) mod page;
+pub use page::try_allocate_page_local;
 pub(crate) mod routing;
 pub(crate) mod segment;
 mod stats;

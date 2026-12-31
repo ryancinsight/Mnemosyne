@@ -11,8 +11,7 @@ pub use block::Block;
 pub use owner::SegmentOwner;
 #[cfg(all(windows, target_arch = "x86_64", not(miri)))]
 pub use owner::current_thread_id;
-pub use page::Page;
-pub use page::try_pop_bump_block;
+pub use page::{Page, try_pop_bump_block, try_pop_bump_block_when_lists_empty};
 pub use segment::{
     OccupiedPageBits, Segment, SegmentOwnership, huge_back_pointer, huge_back_pointer_with_donor,
     locate_page, locate_segment,

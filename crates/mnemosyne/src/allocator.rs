@@ -1,7 +1,9 @@
 use core::alloc::{GlobalAlloc, Layout};
 use core::marker::PhantomData;
 
-use mnemosyne_local::{thread_alloc_layout, thread_free_layout, thread_realloc};
+use mnemosyne_local::{
+    thread_alloc_layout, thread_alloc_layout_zeroed, thread_free_layout, thread_realloc,
+};
 
 use crate::{AllocPolicy, LocalAllocatorSelector, StandardPolicy};
 use mnemosyne_local::selector_traits::PolicySlotSelection;
@@ -23,6 +25,12 @@ unsafe impl GlobalAlloc for Mnemosyne {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
         // SAFETY: forwarded unchanged; the caller upholds `GlobalAlloc::alloc`.
         unsafe { STANDARD.alloc(layout) }
+    }
+
+    #[inline(always)]
+    unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
+        // SAFETY: forwarded unchanged; the caller upholds `GlobalAlloc::alloc_zeroed`.
+        unsafe { STANDARD.alloc_zeroed(layout) }
     }
 
     #[inline(always)]
@@ -85,6 +93,19 @@ unsafe impl<
         // SAFETY: size and alignment are derived from a valid Layout, and
         // the returned pointer is verified or null.
         unsafe { thread_alloc_layout::<P, B>(layout.size(), layout.align()) }
+    }
+
+    #[inline(always)]
+    unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
+        if P::ZERO_INITIALIZE {
+            // Avoid double-zeroing when the policy already guarantees zeroed output.
+            // SAFETY: forwarded unchanged; `P::ZERO_INITIALIZE` guarantees zeroes.
+            unsafe { self.alloc(layout) }
+        } else {
+            // SAFETY: size and alignment come from a valid `Layout`; returns
+            // null on failure or a zero-initialized block.
+            unsafe { thread_alloc_layout_zeroed::<P, B>(layout.size(), layout.align()) }
+        }
     }
 
     // SAFETY: The ptr must be valid and previously returned by alloc.
@@ -162,5 +183,33 @@ pub fn warm_current_thread() {
         // SAFETY: `ptr` is a valid allocation from the `Mnemosyne` allocator
         // with `layout`, and is freed exactly once immediately here.
         unsafe { Mnemosyne.dealloc(ptr, layout) };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn alloc_zeroed_clears_small_and_reused_huge_blocks() {
+        for size in [32usize, 1024, 512 * 1024, 2 * 1024 * 1024] {
+            let layout = Layout::from_size_align(size, 64).expect("valid layout");
+            // SAFETY: valid non-zero layout; pointer checked non-null before use.
+            unsafe {
+                let dirty = Mnemosyne.alloc(layout);
+                assert!(!dirty.is_null());
+                dirty.write_bytes(0xA5, size);
+                Mnemosyne.dealloc(dirty, layout);
+
+                let zeroed = Mnemosyne.alloc_zeroed(layout);
+                assert!(!zeroed.is_null());
+                let slice = core::slice::from_raw_parts(zeroed, size);
+                assert!(
+                    slice.iter().all(|&b| b == 0),
+                    "alloc_zeroed({size}) returned non-zero bytes after dirty reuse"
+                );
+                Mnemosyne.dealloc(zeroed, layout);
+            }
+        }
     }
 }

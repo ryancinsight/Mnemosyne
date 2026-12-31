@@ -3,6 +3,45 @@ use mnemosyne_arena::HasSegmentPool;
 use mnemosyne_core::policy::AllocPolicy;
 use mnemosyne_core::types::locate_segment;
 
+/// Single-lookup variant of [`usable_size`]: returns `Some(usable_bytes)` if
+/// `ptr` lies inside a registered Mnemosyne mapping, or `None` otherwise
+/// (e.g. for ZST dangling pointers).
+///
+/// # Safety
+///
+/// Same contract as [`usable_size`], except unregistered non-null pointers
+/// return `None` instead of aborting.
+#[inline(always)]
+pub unsafe fn try_usable_size(ptr: *mut u8) -> Option<usize> {
+    if ptr.is_null() {
+        return None;
+    }
+    let addr = ptr.addr();
+    let donor = mnemosyne_core::types::segment::registry::mapping_donor(addr);
+    if donor.is_null() {
+        return None;
+    }
+    let segment = donor
+        .with_addr(addr & !(mnemosyne_core::constants::SEGMENT_SIZE - 1))
+        .cast::<mnemosyne_core::types::Segment>();
+    let page_index = (addr >> mnemosyne_core::constants::PAGE_SHIFT)
+        & (mnemosyne_core::constants::PAGES_PER_SEGMENT - 1);
+    if page_index > 0 {
+        // SAFETY: `donor` came from the live registry entry covering `ptr`, so
+        // `page_index` indexes an initialized page inside `segment`.
+        let size = unsafe {
+            (*mnemosyne_core::types::Page::page_in_segment(segment, page_index)).block_size
+        }
+        .as_usize();
+        if size > 0 {
+            return Some(size);
+        }
+    }
+    // SAFETY: `page.block_size == 0` or `page_index == 0` identifies a live
+    // large/huge allocation whose donor provenance covers its back-pointer.
+    Some(unsafe { huge_allocation_size_with_donor(donor, ptr) })
+}
+
 /// Returns the actual usable byte count of the allocation at `ptr`.
 ///
 /// For small allocations this returns the size-class block size (which
@@ -25,6 +64,7 @@ use mnemosyne_core::types::locate_segment;
 /// originated from a different allocator is undefined behavior; the
 /// function uses the same segment-rounding classification as
 /// `thread_free` and dereferences the resulting segment header.
+///
 /// # Examples
 ///
 /// ```

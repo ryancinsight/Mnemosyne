@@ -1,6 +1,6 @@
 use core::ptr::NonNull;
 use mnemosyne_core::policy::AllocPolicy;
-use mnemosyne_core::types::{Block, Page, Segment, try_pop_bump_block};
+use mnemosyne_core::types::{Block, Page, Segment, try_pop_bump_block_when_lists_empty};
 
 /// Allocates one block from a page-local free list or from that page's lazy
 /// bump range. Returns `None` when the page has no local free block and no
@@ -10,9 +10,7 @@ use mnemosyne_core::types::{Block, Page, Segment, try_pop_bump_block};
 ///
 /// The caller must own `page` through the current thread allocator.
 #[inline(always)]
-pub(crate) unsafe fn try_allocate_page_local<P: AllocPolicy>(
-    page: *mut Page,
-) -> Option<NonNull<Block>> {
+pub unsafe fn try_allocate_page_local<P: AllocPolicy>(page: *mut Page) -> Option<NonNull<Block>> {
     // SAFETY: forwarded.
     unsafe {
         try_allocate_page_local_dynamic(
@@ -36,19 +34,25 @@ pub(crate) unsafe fn try_allocate_page_local_dynamic(
 ) -> Option<NonNull<Block>> {
     // SAFETY: caller guarantees `page` identifies a live page it owns.
     unsafe {
-        if (*page).free.is_none()
-            && (*page).secondary_free.is_none()
-            && (*page).initialized_blocks as usize >= (*page).max_blocks()
-        {
-            return None;
+        if !randomize && (*page).free.is_some() {
+            let block = Page::pop_from_free_list_dynamic(page, enable_encryption, false);
+            if (*page).alloc_count == 0 {
+                Page::increment_alloc_count(page);
+            } else {
+                (*page).alloc_count = ((*page).alloc_count as usize + 1) as u32;
+            }
+            return Some(block);
         }
-        let block = if let Some(block) = try_pop_bump_block(page) {
-            block
-        } else if (*page).free.is_some() || (*page).secondary_free.is_some() {
-            Page::pop_block_dynamic(page, enable_encryption, randomize)
-        } else {
-            return None;
-        };
+        if (*page).free.is_none() && (*page).secondary_free.is_none() {
+            let block = try_pop_bump_block_when_lists_empty(page)?;
+            if (*page).alloc_count == 0 {
+                Page::increment_alloc_count(page);
+            } else {
+                (*page).alloc_count = ((*page).alloc_count as usize + 1) as u32;
+            }
+            return Some(block);
+        }
+        let block = Page::pop_from_free_list_dynamic(page, enable_encryption, randomize);
         if (*page).alloc_count == 0 {
             // SAFETY: `page` is a live, exclusively-owned page; `increment_alloc_count`
             // derives the parent segment and index internally.

@@ -49,7 +49,7 @@ impl GlobalHugePool {
         pool_node
             .total_count
             .value
-            .fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+            .fetch_add(1, core::sync::atomic::Ordering::Release);
         pool_node
             .total_bytes
             .value

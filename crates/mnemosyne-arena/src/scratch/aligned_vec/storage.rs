@@ -210,6 +210,32 @@ impl<T: ScratchElement> AlignedVec<T> {
         self.capacity = new_capacity;
     }
 
+    /// Replaces the backing buffer with a fresh uninitialized allocation of at
+    /// least `needed` elements (doubling the current capacity when larger),
+    /// discarding prior contents without copying them and resetting `len = 0`.
+    ///
+    /// Allocates before freeing so OOM leaves `self` valid.
+    #[cold]
+    #[inline(never)]
+    pub(in crate::scratch) fn reallocate_uninit_discarding(&mut self, needed: usize) {
+        let new_capacity = self.capacity.saturating_mul(2).max(needed);
+        let new_layout = Self::layout_for(new_capacity);
+        // SAFETY: `new_layout` has non-zero size (`layout_for` clamps >= 1);
+        // null check precedes replacing `self.ptr`.
+        let new_ptr = unsafe { alloc::alloc::alloc(new_layout) as *mut T };
+        if new_ptr.is_null() {
+            alloc::alloc::handle_alloc_error(new_layout);
+        }
+        if self.capacity != 0 {
+            let old_layout = Self::layout_for(self.capacity);
+            // SAFETY: `self.ptr` was allocated with `old_layout` and is now replaced.
+            unsafe { alloc::alloc::dealloc(self.ptr as *mut u8, old_layout) };
+        }
+        self.ptr = new_ptr;
+        self.capacity = new_capacity;
+        self.len = 0;
+    }
+
     /// Applies the shared geometric growth policy to a required capacity.
     ///
     /// A virgin allocation is exact because `capacity` is zero; an existing

@@ -78,6 +78,14 @@ pub unsafe trait MemoryBackend: Send + Sync + 'static {
     /// Indicates whether the backend enables the lock-free per-CPU block cache.
     const ENABLE_CPU_CACHE: bool = false;
 
+    /// Indicates whether fresh OS mappings returned by `allocate` /
+    /// `allocate_unadvised` are guaranteed to be zero-initialized.
+    ///
+    /// When `true`, `alloc_zeroed` and `SecurePolicy::alloc` may skip eager
+    /// `write_bytes(0)` on fresh mappings (never on pool cache hits), avoiding
+    /// double-zeroing and eager page faulting.
+    const FRESH_MAPPINGS_ZEROED: bool = false;
+
     /// Allocates page-aligned memory from the OS.
     ///
     /// # Safety

@@ -49,7 +49,7 @@ mod validation;
 #[cfg(test)]
 mod tests;
 
-pub use alloc::{thread_alloc, thread_alloc_layout};
+pub use alloc::{thread_alloc, thread_alloc_layout, thread_alloc_layout_zeroed};
 pub use bin_stats::{
     BinSnapshot, all_bin_snapshots, alloc_distribution, bin_snapshot, flush_tls_stats,
     hottest_class, reset_bin_stats, reset_generation_count, summary_line, total_alloc_count,
@@ -62,7 +62,7 @@ pub use selector_traits::{LocalAllocatorSelector, PolicySlotSelection};
 pub use tls_slot::LocalAllocatorSlot;
 #[cfg(nightly_tls_active)]
 pub use tls_slot::{ThreadExitReclaim, arm_thread_exit};
-pub use usable_size::{thread_allocator_stats, usable_size};
+pub use usable_size::{thread_allocator_stats, try_usable_size, usable_size};
 
 // Root duplicates of the `internal` seam, kept as deprecated forwarders until
 // Mnemosyne 0.19.0. A `#[deprecated]` on a `pub use` warns no one, so each is

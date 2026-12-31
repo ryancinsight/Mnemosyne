@@ -78,30 +78,20 @@ impl NodeHugeBucket {
         (!popped.is_null()).then_some(popped)
     }
 
-    /// Splices a pre-linked chain of `len` segments onto one ordered-band stack
-    /// in a single tagged CAS, preserving the chain's `head → tail` order at
-    /// the top of the stack.
+    /// Walks and unlinks the first segment matching `fits` under one lock acquisition.
     ///
     /// # Safety
     ///
-    /// Same contract as [`TaggedSegmentStack::push_chain`]: `head`/`tail` are
-    /// non-null, exclusively-owned segments linked through `next_free_segment`
-    /// with `tail` reached from `head` in exactly `len - 1` hops; ownership of
-    /// every chain node transfers to this bucket. `retained_bytes` must equal
-    /// the sum of the page-0 block sizes for all chain nodes.
+    /// Same contract as [`TaggedSegmentStack::pop_first_matching`].
     #[inline]
-    pub(super) unsafe fn push_chain(
+    pub(super) unsafe fn pop_first_matching(
         &self,
         band: HugeBucketBand,
-        head: *mut Segment,
-        tail: *mut Segment,
-        len: usize,
-        retained_bytes: usize,
-    ) {
-        // SAFETY: forwarded contract — see this method's `# Safety`.
-        unsafe {
-            self.stacks[band.index()].push_chain_with_bytes(head, tail, len, retained_bytes);
-        }
+        fits: &impl Fn(*mut Segment) -> bool,
+    ) -> Option<*mut Segment> {
+        // SAFETY: forwarded from caller contract.
+        let popped = unsafe { self.stacks[band.index()].pop_first_matching::<true>(fits) };
+        (!popped.is_null()).then_some(popped)
     }
 
     #[inline(always)]

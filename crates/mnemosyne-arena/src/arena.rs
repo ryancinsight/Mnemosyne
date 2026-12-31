@@ -308,9 +308,25 @@ pub unsafe fn allocate_large_or_huge<B: HasSegmentPool>(
     align: usize,
     decommit_slack: bool,
 ) -> *mut u8 {
+    // SAFETY: forwarded unchanged; callers ignore the freshness flag.
+    unsafe { allocate_large_or_huge_with_freshness::<B>(size, align, decommit_slack).0 }
+}
+
+/// Like [`allocate_large_or_huge`], also returning whether the allocation came
+/// from a fresh OS mapping (`true`) rather than a recycled huge-pool segment
+/// (`false`).
+///
+/// # Safety
+///
+/// Same contract as [`allocate_large_or_huge`].
+pub unsafe fn allocate_large_or_huge_with_freshness<B: HasSegmentPool>(
+    size: usize,
+    align: usize,
+    decommit_slack: bool,
+) -> (*mut u8, bool) {
     let (total_alloc_size, alignment) = match derive_large_or_huge_layout(size, align) {
         Some(val) => val,
-        None => return core::ptr::null_mut(),
+        None => return (core::ptr::null_mut(), false),
     };
 
     let numa_node = crate::numa::current_numa_node();
@@ -343,7 +359,7 @@ pub unsafe fn allocate_large_or_huge<B: HasSegmentPool>(
             // raw mapping primitive and the null result is handled below.
             let ptr = unsafe { crate::mapping::map_unadvised::<B>(total_alloc_size) };
             if ptr.is_null() {
-                return core::ptr::null_mut();
+                return (core::ptr::null_mut(), false);
             }
             // SAFETY: `ptr` is the fresh `total_alloc_size`-byte mapping
             // `derive_large_or_huge_layout` sized for this payload.
@@ -365,7 +381,7 @@ pub unsafe fn allocate_large_or_huge<B: HasSegmentPool>(
             // releasing it on the initialization-failure path matches the
             // allocating backend `B`.
             let _released = unsafe { crate::mapping::unmap::<B>(raw_ptr, block_size) };
-            return core::ptr::null_mut();
+            return (core::ptr::null_mut(), false);
         }
     };
 
@@ -389,7 +405,7 @@ pub unsafe fn allocate_large_or_huge<B: HasSegmentPool>(
         }
     }
 
-    user_ptr
+    (user_ptr, !is_cache_hit)
 }
 
 /// Resolves and validates the segment header for a large/huge deallocation.

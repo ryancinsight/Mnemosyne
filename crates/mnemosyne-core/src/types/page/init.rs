@@ -72,6 +72,42 @@ const fn next_residue(stride: usize, n: usize) -> usize {
     if stride + 1 == n { 1 } else { stride + 1 }
 }
 
+/// Carves the next block from `page`'s uninitialized bump range assuming the
+/// caller already verified both local free lists are empty.
+///
+/// # Safety
+///
+/// Same contract as [`try_pop_bump_block`], plus `(*page).free.is_none() &&
+/// (*page).secondary_free.is_none()`.
+#[inline(always)]
+pub unsafe fn try_pop_bump_block_when_lists_empty(page: *mut Page) -> Option<NonNull<Block>> {
+    // SAFETY: the caller guarantees `page` is a live, exclusively owned page
+    // whose local free lists are empty.
+    let (initialized, block_size, size_class, page_index) = unsafe {
+        (
+            (*page).initialized_blocks,
+            (*page).block_size,
+            (*page).size_class,
+            (*page).page_index as usize,
+        )
+    };
+    let max_blocks = crate::size_class::class_to_max_blocks(size_class.index());
+    if initialized as usize >= max_blocks {
+        return None;
+    }
+    // SAFETY: `initialized < max_blocks` keeps the next block inside this page.
+    unsafe { (*page).initialized_blocks = initialized + 1 };
+    let segment_addr = page.addr() & !(crate::constants::SEGMENT_SIZE - 1);
+    let segment = page.map_addr(|_| segment_addr).cast::<Segment>();
+    // SAFETY: `page` retains its parent segment mapping's provenance.
+    let page_start = unsafe { Page::page_start_in_segment(segment, page_index) };
+    // SAFETY: bump range bounds this offset within the page.
+    let block_ptr =
+        unsafe { page_start.add(initialized as usize * block_size.as_usize()) } as *mut Block;
+    // SAFETY: non-null in-bounds offset.
+    Some(unsafe { NonNull::new_unchecked(block_ptr) })
+}
+
 /// Tries to carve the next block from a page's uninitialized bump range.
 ///
 /// Non-generic: bump allocation needs only page-metadata arithmetic with no
@@ -88,41 +124,11 @@ const fn next_residue(stride: usize, n: usize) -> usize {
 pub unsafe fn try_pop_bump_block(page: *mut Page) -> Option<NonNull<Block>> {
     // SAFETY: the caller guarantees that `page` is a live initialized page
     // exclusively owned by this allocation path.
-    let (free, secondary, initialized, block_size, size_class, page_index) = unsafe {
-        (
-            (*page).free,
-            (*page).secondary_free,
-            (*page).initialized_blocks,
-            (*page).block_size,
-            (*page).size_class,
-            (*page).page_index as usize,
-        )
-    };
-    if free.is_some() || secondary.is_some() {
+    if unsafe { (*page).free.is_some() || (*page).secondary_free.is_some() } {
         return None;
     }
-
-    let max_blocks = crate::size_class::class_to_max_blocks(size_class.index());
-    if initialized as usize >= max_blocks {
-        return None;
-    }
-
-    // SAFETY: `initialized < max_blocks` means the next block remains
-    // inside this page, and the page metadata is exclusively owned here.
-    unsafe { (*page).initialized_blocks = initialized + 1 };
-
-    let segment_addr = page.addr() & !(crate::constants::SEGMENT_SIZE - 1);
-    let segment = page.map_addr(|_| segment_addr).cast::<Segment>();
-    // SAFETY: `page` retains its parent segment mapping's provenance and
-    // the initialized page index selects an in-range physical page.
-    let page_start = unsafe { Page::page_start_in_segment(segment, page_index) };
-    // SAFETY: the bump-range invariant established above bounds this block
-    // offset within the page and preserves the block's required alignment.
-    let block_ptr =
-        unsafe { page_start.add(initialized as usize * block_size.as_usize()) } as *mut Block;
-    // SAFETY: `page_start` is non-null and the in-bounds offset keeps the
-    // returned block pointer non-null.
-    Some(unsafe { NonNull::new_unchecked(block_ptr) })
+    // SAFETY: both local free lists were just observed empty.
+    unsafe { try_pop_bump_block_when_lists_empty(page) }
 }
 
 impl Page {
@@ -168,45 +174,69 @@ impl Page {
         if let Some(block) = unsafe { try_pop_bump_block(page) } {
             return block;
         }
-        let (head, use_secondary) =
-            unsafe { Self::choose_free_head(page, (*page).alloc_count as usize, randomize) };
+        // SAFETY: free list is non-empty when bump returned `None`.
+        unsafe { Self::pop_from_free_list_dynamic(page, enable_encryption, randomize) }
+    }
+
+    /// Pops one block directly from `page`'s local free lists, skipping any
+    /// bump-range check. Caller guarantees at least one local free list is
+    /// non-empty.
+    ///
+    /// # Safety
+    ///
+    /// Same contract as [`Self::pop_block`], plus a non-empty local free list.
+    #[inline(always)]
+    pub unsafe fn pop_from_free_list_dynamic(
+        page: *mut Self,
+        enable_encryption: bool,
+        randomize: bool,
+    ) -> NonNull<Block> {
+        let (head, use_secondary) = if !randomize {
+            // SAFETY: `page` is exclusively owned. Prefer the primary list;
+            // fall back to `secondary_free` when a caller keeps it active
+            // under a non-randomizing policy.
+            let primary = unsafe { (*page).free };
+            if primary.is_some() {
+                (primary, false)
+            } else {
+                (unsafe { (*page).secondary_free }, true)
+            }
+        } else {
+            unsafe { Self::choose_free_head(page, (*page).alloc_count as usize, true) }
+        };
         let Some(block) = head else {
             abort_on_corruption("pop_block called on an exhausted page");
         };
         let block_addr = block.as_ptr() as usize;
         let page_addr = page.addr();
         let segment_addr = page_addr & !(crate::constants::SEGMENT_SIZE - 1);
-        // SAFETY: `page` is exclusively owned; its `page_index` is initialized.
-        let page_start =
-            segment_addr + (unsafe { (*page).page_index as usize } << crate::constants::PAGE_SHIFT);
-        // SAFETY: `page` is exclusively owned; `block_size` is initialized.
-        let block_size = unsafe { (*page).block_size }.as_usize();
+        // SAFETY: `page` is exclusively owned; its `page_index` and `block_size`
+        // are initialized.
+        let (page_index, block_size) =
+            unsafe { ((*page).page_index as usize, (*page).block_size.as_usize()) };
+        let page_start = segment_addr + (page_index << crate::constants::PAGE_SHIFT);
+        let page_end = page_start + ALLOC_PAGE_BYTES;
         assert_block_in_page(
             block_addr,
             block_size,
             page_start,
-            page_start + ALLOC_PAGE_BYTES,
+            page_end,
             "pop_block found a free-list node outside its page or misaligned",
         );
         let segment = page.map_addr(|_| segment_addr).cast::<Segment>();
-        let page_index = unsafe { (*page).page_index as usize };
         // SAFETY: `page` retains the parent mapping provenance and its
         // initialized index is in range, satisfying `cookie_for_dynamic`.
         let cookie = unsafe { Segment::cookie_for_dynamic(segment, enable_encryption, page_index) };
         // SAFETY: `block` came from one of the page-local free chains, whose
         // nodes are validated above to lie within the page and be
-        // `MIN_BLOCK_SIZE`-aligned, so `block.as_ptr()` is a valid, aligned
-        // `Block` exclusively owned by this thread; reading its encoded
-        // next-link with the matching `cookie` is sound.
+        // `MIN_BLOCK_SIZE`-aligned.
         let next = unsafe { (*block.as_ptr()).get_next_dynamic(enable_encryption, cookie) };
         let next = match next {
             Some(next) => {
                 let next_addr = next.as_ptr() as usize;
-                let page_end = page_start + crate::constants::ALLOC_PAGE_BYTES;
-                let next_block_size = unsafe { (*page).block_size }.as_usize();
                 assert_block_in_page(
                     next_addr,
-                    next_block_size,
+                    block_size,
                     page_start,
                     page_end,
                     "pop_block found a corrupted free-list next pointer outside its page",
@@ -215,9 +245,7 @@ impl Page {
             }
             None => None,
         };
-        // SAFETY: `page` is this thread's own live page header for the
-        // whole pop, and `next` was decoded from the same list under the
-        // same cookie, so the head it replaces stays decodable.
+        // SAFETY: `page` is this thread's own live page header for the whole pop.
         if use_secondary {
             unsafe { (*page).secondary_free = next };
         } else {
@@ -226,7 +254,7 @@ impl Page {
         // Clear the backward-edge canary on the block being handed out.
         if enable_encryption {
             // SAFETY: `block.as_ptr()` is valid, MIN_BLOCK_SIZE-aligned per
-            // the bounds check above; the canary slot fits within that minimum.
+            // the bounds check above.
             unsafe { Block::clear_free_canary(block.as_ptr()) };
         }
         block

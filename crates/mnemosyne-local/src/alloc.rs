@@ -2,7 +2,7 @@ use crate::per_cpu;
 use crate::validation::init_bytes;
 use crate::validation::initialize_allocated_bytes;
 use crate::{LocalAllocatorSelector, ThreadAllocator};
-use mnemosyne_arena::{HasSegmentPool, allocate_large_or_huge};
+use mnemosyne_arena::{HasSegmentPool, allocate_large_or_huge_with_freshness};
 use mnemosyne_core::policy::AllocPolicy;
 use mnemosyne_core::validation::{is_valid_alloc_request, is_valid_layout_alloc_request};
 
@@ -67,7 +67,7 @@ pub unsafe fn thread_alloc<
     let ptr = {
         // SAFETY: `is_valid_alloc_request` validated `size` and `align` above,
         // satisfying `thread_alloc_checked`'s preconditions.
-        unsafe { thread_alloc_checked::<P, B>(size, align) }
+        unsafe { thread_alloc_checked::<P, B, false>(size, align) }
     };
     if !ptr.is_null() {
         mnemosyne_prof::on_alloc(ptr, mnemosyne_core::RequestedBytes::new(size));
@@ -127,7 +127,43 @@ pub unsafe fn thread_alloc_layout<
     );
     // SAFETY: `size` comes from a valid `Layout` (non-zero, checked above);
     // `align` is a non-zero power of two per the Layout contract.
-    let ptr = unsafe { thread_alloc_checked::<P, B>(size, align) };
+    let ptr = unsafe { thread_alloc_checked::<P, B, false>(size, align) };
+    if !ptr.is_null() {
+        mnemosyne_prof::on_alloc(ptr, mnemosyne_core::RequestedBytes::new(size));
+    }
+    ptr
+}
+
+/// Zero-initialized counterpart to [`thread_alloc_layout`].
+///
+/// Skips redundant zeroing on fresh OS mappings when
+/// `B::FRESH_MAPPINGS_ZEROED` is `true`, while always zeroing small blocks and
+/// recycled huge-pool segments.
+///
+/// # Safety
+///
+/// Same contract as [`thread_alloc_layout`].
+#[inline(always)]
+pub unsafe fn thread_alloc_layout_zeroed<
+    P: AllocPolicy + crate::selector_traits::PolicySlotSelection<B>,
+    B: HasSegmentPool + LocalAllocatorSelector<B>,
+>(
+    size: usize,
+    align: usize,
+) -> *mut u8 {
+    if !is_valid_layout_alloc_request(size, align) {
+        return core::ptr::null_mut();
+    }
+    if P::MAX_ALLOC_SIZE_LIMIT != 0 && size > P::MAX_ALLOC_SIZE_LIMIT {
+        return core::ptr::null_mut();
+    }
+    debug_assert!(
+        align != 0 && align.is_power_of_two(),
+        "Layout-validated allocation received invalid alignment {align}"
+    );
+    // SAFETY: `size` comes from a valid `Layout` (non-zero, checked above);
+    // `align` is a non-zero power of two per the Layout contract.
+    let ptr = unsafe { thread_alloc_checked::<P, B, true>(size, align) };
     if !ptr.is_null() {
         mnemosyne_prof::on_alloc(ptr, mnemosyne_core::RequestedBytes::new(size));
     }
@@ -164,6 +200,7 @@ pub fn small_path_class(size: usize, align: usize) -> Option<usize> {
 unsafe fn thread_alloc_checked<
     P: AllocPolicy + crate::selector_traits::PolicySlotSelection<B>,
     B: HasSegmentPool + LocalAllocatorSelector<B>,
+    const ZEROED: bool,
 >(
     size: usize,
     align: usize,
@@ -175,7 +212,7 @@ unsafe fn thread_alloc_checked<
         None => {
             // SAFETY: `adjusted_size` is non-zero and `align` is a power of two
             // — validated by `is_valid_alloc_request` upstream.
-            return unsafe { fallback_large_or_huge::<P, B>(adjusted_size, align) };
+            return unsafe { fallback_large_or_huge::<P, B, ZEROED>(adjusted_size, align) };
         }
     };
 
@@ -206,7 +243,12 @@ unsafe fn thread_alloc_checked<
                 {
                     // SAFETY: `block` is a freshly carved block owned by caller.
                     return unsafe {
-                        finalize_small_alloc::<P>(block.as_ptr() as *mut u8, class, adjusted_size)
+                        finalize_small_alloc::<P, ZEROED>(
+                            block.as_ptr() as *mut u8,
+                            class,
+                            size,
+                            adjusted_size,
+                        )
                     };
                 }
                 // SAFETY: same valid `page`; reclaim path adopts cross-thread
@@ -219,7 +261,12 @@ unsafe fn thread_alloc_checked<
                 } {
                     // SAFETY: reclaimed block is now owned by this allocation path.
                     return unsafe {
-                        finalize_small_alloc::<P>(block.as_ptr() as *mut u8, class, adjusted_size)
+                        finalize_small_alloc::<P, ZEROED>(
+                            block.as_ptr() as *mut u8,
+                            class,
+                            size,
+                            adjusted_size,
+                        )
                     };
                 }
             }
@@ -229,8 +276,9 @@ unsafe fn thread_alloc_checked<
         // without re-reading the TLS slot. Handed over as a pointer, not a
         // borrow: the cold path re-checks the gate before forming one.
         unsafe {
-            thread_alloc_cold::<P, B>(
+            thread_alloc_cold::<P, B, ZEROED>(
                 class,
+                size,
                 adjusted_size,
                 align,
                 Some(core::ptr::NonNull::new_unchecked(
@@ -241,7 +289,7 @@ unsafe fn thread_alloc_checked<
     } else {
         // SAFETY: `class`, `adjusted_size`, and `align` are all validated;
         // no TLS allocator slot is available so the cold path is used.
-        unsafe { thread_alloc_cold::<P, B>(class, adjusted_size, align, None) }
+        unsafe { thread_alloc_cold::<P, B, ZEROED>(class, size, adjusted_size, align, None) }
     }
 }
 
@@ -250,8 +298,10 @@ unsafe fn thread_alloc_checked<
 unsafe fn thread_alloc_cold<
     P: AllocPolicy + crate::selector_traits::PolicySlotSelection<B>,
     B: HasSegmentPool + LocalAllocatorSelector<B>,
+    const ZEROED: bool,
 >(
     class: usize,
+    requested_size: usize,
     adjusted_size: usize,
     align: usize,
     alloc_opt: Option<core::ptr::NonNull<ThreadAllocator<B>>>,
@@ -261,7 +311,9 @@ unsafe fn thread_alloc_cold<
         if !cpu_ptr.is_null() {
             // SAFETY: `cpu_ptr` is a freshly reserved block for `class`; the
             // initialization and accounting happen exactly once here.
-            return unsafe { finalize_small_alloc::<P>(cpu_ptr, class, adjusted_size) };
+            return unsafe {
+                finalize_small_alloc::<P, ZEROED>(cpu_ptr, class, requested_size, adjusted_size)
+            };
         }
     }
 
@@ -271,59 +323,79 @@ unsafe fn thread_alloc_cold<
     };
     if slot_ptr.is_null() {
         // SAFETY: `adjusted_size != 0` and `align` is a power of two.
-        return unsafe { fallback_large_or_huge::<P, B>(adjusted_size, align) };
+        return unsafe { fallback_large_or_huge::<P, B, ZEROED>(adjusted_size, align) };
     }
     // SAFETY: this thread's live TLS slot address (== the allocator address).
 
     // Gate before borrowing.
     if unsafe { crate::tls_slot::LocalAllocatorSlot::<B>::is_allocating(slot_ptr) } {
         // SAFETY: `adjusted_size != 0` and `align` is a power of two.
-        return unsafe { fallback_large_or_huge::<P, B>(adjusted_size, align) };
+        return unsafe { fallback_large_or_huge::<P, B, ZEROED>(adjusted_size, align) };
     }
 
     unsafe { crate::tls_slot::LocalAllocatorSlot::<B>::set_allocating(slot_ptr, true) };
     // SAFETY: the gate proves no other borrow of this thread's allocator is
     // live, and the slot is thread-affine.
     let alloc = unsafe { &mut *(slot_ptr as *mut ThreadAllocator<B>) };
-    let ptr = unsafe { alloc.alloc_cold::<P>(class) };
+    let ptr = unsafe { alloc.alloc_cold_skip_head_reclaim::<P>(class, alloc_opt.is_some()) };
     unsafe { crate::tls_slot::LocalAllocatorSlot::<B>::set_allocating(slot_ptr, false) };
 
     // SAFETY: either finalizes a freshly allocated `class` block or routes
     // the validated request through the large/huge fallback.
-    unsafe { finalize_small_alloc_or_fallback::<P, B>(ptr, class, adjusted_size, align) }
+    unsafe {
+        finalize_small_alloc_or_fallback::<P, B, ZEROED>(
+            ptr,
+            class,
+            requested_size,
+            adjusted_size,
+            align,
+        )
+    }
 }
 
 #[inline(always)]
-unsafe fn finalize_small_alloc<P: AllocPolicy>(
+unsafe fn finalize_small_alloc<P: AllocPolicy, const ZEROED: bool>(
     ptr: *mut u8,
     class: usize,
+    requested_size: usize,
     adjusted_size: usize,
 ) -> *mut u8 {
     // SAFETY: `ptr` is a freshly allocated block owned by the caller.
-    unsafe { initialize_allocated_bytes::<P>(ptr, adjusted_size) };
+    unsafe {
+        if ZEROED && !P::ZERO_INITIALIZE {
+            core::ptr::write_bytes(ptr, 0, requested_size);
+        } else {
+            initialize_allocated_bytes::<P>(ptr, adjusted_size);
+        }
+    }
     crate::bin_stats::record_alloc_with_size(class, adjusted_size);
     ptr
 }
 
 #[inline(always)]
-unsafe fn finalize_small_alloc_or_fallback<P: AllocPolicy, B: HasSegmentPool>(
+unsafe fn finalize_small_alloc_or_fallback<
+    P: AllocPolicy,
+    B: HasSegmentPool,
+    const ZEROED: bool,
+>(
     ptr: *mut u8,
     class: usize,
+    requested_size: usize,
     adjusted_size: usize,
     align: usize,
 ) -> *mut u8 {
     if ptr.is_null() {
         // SAFETY: caller guarantees `adjusted_size != 0` and a valid
         // power-of-two alignment.
-        unsafe { fallback_large_or_huge::<P, B>(adjusted_size, align) }
+        unsafe { fallback_large_or_huge::<P, B, ZEROED>(adjusted_size, align) }
     } else {
         // SAFETY: `ptr` is a freshly allocated small block for `class`.
-        unsafe { finalize_small_alloc::<P>(ptr, class, adjusted_size) }
+        unsafe { finalize_small_alloc::<P, ZEROED>(ptr, class, requested_size, adjusted_size) }
     }
 }
 
 #[inline(always)]
-unsafe fn fallback_large_or_huge<P: AllocPolicy, B: HasSegmentPool>(
+unsafe fn fallback_large_or_huge<P: AllocPolicy, B: HasSegmentPool, const ZEROED: bool>(
     adjusted_size: usize,
     align: usize,
 ) -> *mut u8 {
@@ -334,7 +406,7 @@ unsafe fn fallback_large_or_huge<P: AllocPolicy, B: HasSegmentPool>(
             adjusted_size,
             align,
             P::ENABLE_POISONING,
-            P::ZERO_INITIALIZE,
+            P::ZERO_INITIALIZE || ZEROED,
             P::POISON_ALLOC_BYTE,
         )
     }
@@ -355,14 +427,15 @@ unsafe fn allocate_large_or_huge_initialized<B: HasSegmentPool>(
     zero_init: bool,
     poison_alloc_byte: u8,
 ) -> *mut u8 {
-    let ptr = {
+    let (ptr, is_fresh_os_mapping) = {
         // SAFETY: `size != 0` and `align` is valid per the caller's contract.
-        unsafe { allocate_large_or_huge::<B>(size, align, enable_poisoning) }
+        unsafe { allocate_large_or_huge_with_freshness::<B>(size, align, enable_poisoning) }
     };
     if !ptr.is_null() {
+        let needs_zero = zero_init && !(is_fresh_os_mapping && B::FRESH_MAPPINGS_ZEROED);
         // SAFETY: `ptr` is a freshly allocated block; `size` bytes of
         // writes stay within the allocation.
-        unsafe { init_bytes(ptr, size, zero_init, enable_poisoning, poison_alloc_byte) };
+        unsafe { init_bytes(ptr, size, needs_zero, enable_poisoning, poison_alloc_byte) };
     }
     ptr
 }

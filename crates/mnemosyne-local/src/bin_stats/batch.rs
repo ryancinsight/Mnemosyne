@@ -51,13 +51,19 @@ pub(super) static DEALLOC_COUNTERS: [DeallocClassCounter; NUM_SIZE_CLASSES] =
 /// arrays.
 pub(super) static RESET_GENERATION: AtomicU32 = AtomicU32::new(0);
 
-// Eight direct-mapped entries cover the common case of one or a few active
-// size classes while keeping the per-thread footprint bounded at 192 bytes
-// (down from 256 bytes, while now batching `requested_bytes` as well).
+// Sixteen direct-mapped entries with a folded index keep all power-of-two
+// size classes (16 B..16 KiB) in distinct slots without mod-8 collision
+// thrashing, while keeping the per-thread footprint bounded at 384 bytes.
 // A class collision flushes the displaced entry; it never drops observations.
-const PENDING_SLOTS: usize = 8;
+const PENDING_SLOTS: usize = 16;
 pub(super) const FLUSH_BATCH: u16 = 64;
 const EMPTY_CLASS: u16 = u16::MAX;
+
+#[inline(always)]
+const fn slot_index(class: u16) -> usize {
+    let c = class as usize;
+    (c ^ (c >> 2)) & (PENDING_SLOTS - 1)
+}
 
 const _: () = assert!(PENDING_SLOTS.is_power_of_two());
 const _: () = assert!(FLUSH_BATCH > 0);
@@ -68,7 +74,7 @@ const _: () = assert!(align_of::<DeallocClassCounter>() == 64);
 const _: () = assert!(size_of::<DeallocClassCounter>() == 64);
 const _: () = assert!(size_of::<PendingAlloc>() == 16);
 const _: () = assert!(size_of::<PendingDealloc>() == 8);
-const _: () = assert!(size_of::<ThreadBinStats>() == 192);
+const _: () = assert!(size_of::<ThreadBinStats>() == 384);
 
 #[derive(Clone, Copy)]
 pub(super) struct PendingAlloc {
@@ -108,11 +114,12 @@ impl PendingAlloc {
         self.count += 1;
         self.requested_bytes = self.requested_bytes.saturating_add(adjusted_bytes);
         if self.count == FLUSH_BATCH {
-            self.flush(global);
+            self.flush_keep_class(global);
         }
     }
 
-    #[inline]
+    #[cold]
+    #[inline(never)]
     pub(super) fn flush(&mut self, global: &[AllocClassCounters; NUM_SIZE_CLASSES]) {
         if self.count != 0 {
             let current_gen = RESET_GENERATION.load(Ordering::Relaxed);
@@ -131,6 +138,25 @@ impl PendingAlloc {
             self.requested_bytes = 0;
             self.class = EMPTY_CLASS;
         }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn flush_keep_class(&mut self, global: &[AllocClassCounters; NUM_SIZE_CLASSES]) {
+        let current_gen = RESET_GENERATION.load(Ordering::Relaxed);
+        let class_idx = usize::from(self.class);
+        if current_gen == self.generation && class_idx < NUM_SIZE_CLASSES {
+            let entry = &global[class_idx];
+            entry
+                .alloc_count
+                .fetch_add(u64::from(self.count), Ordering::Relaxed);
+            entry
+                .requested_bytes
+                .fetch_add(self.requested_bytes, Ordering::Relaxed);
+        }
+        self.count = 0;
+        self.requested_bytes = 0;
+        self.generation = current_gen;
     }
 }
 
@@ -161,11 +187,12 @@ impl PendingDealloc {
 
         self.count += 1;
         if self.count == FLUSH_BATCH {
-            self.flush(global);
+            self.flush_keep_class(global);
         }
     }
 
-    #[inline]
+    #[cold]
+    #[inline(never)]
     pub(super) fn flush(&mut self, global: &[DeallocClassCounter; NUM_SIZE_CLASSES]) {
         if self.count != 0 {
             let current_gen = RESET_GENERATION.load(Ordering::Relaxed);
@@ -178,6 +205,20 @@ impl PendingDealloc {
             self.count = 0;
             self.class = EMPTY_CLASS;
         }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn flush_keep_class(&mut self, global: &[DeallocClassCounter; NUM_SIZE_CLASSES]) {
+        let current_gen = RESET_GENERATION.load(Ordering::Relaxed);
+        let class_idx = usize::from(self.class);
+        if current_gen == self.generation && class_idx < NUM_SIZE_CLASSES {
+            global[class_idx]
+                .dealloc_count
+                .fetch_add(u64::from(self.count), Ordering::Relaxed);
+        }
+        self.count = 0;
+        self.generation = current_gen;
     }
 }
 
@@ -196,16 +237,12 @@ impl ThreadBinStats {
 
     #[inline(always)]
     fn record_alloc(&mut self, class: u16, adjusted_bytes: u64) {
-        self.alloc[usize::from(class) & (PENDING_SLOTS - 1)].record(
-            class,
-            adjusted_bytes,
-            &ALLOC_COUNTERS,
-        );
+        self.alloc[slot_index(class)].record(class, adjusted_bytes, &ALLOC_COUNTERS);
     }
 
     #[inline(always)]
     fn record_dealloc(&mut self, class: u16) {
-        self.dealloc[usize::from(class) & (PENDING_SLOTS - 1)].record(class, &DEALLOC_COUNTERS);
+        self.dealloc[slot_index(class)].record(class, &DEALLOC_COUNTERS);
     }
 
     #[inline]
@@ -240,9 +277,7 @@ pub(super) fn allocation_bytes(alloc_count: u64, block_size: usize) -> u64 {
 
 #[inline(always)]
 fn with_thread_stats_ready(f: impl FnOnce(&mut ThreadBinStats)) -> bool {
-    let ptr = THREAD_STATS_PTR
-        .try_with(core::cell::Cell::get)
-        .unwrap_or(core::ptr::null_mut());
+    let ptr = THREAD_STATS_PTR.with(core::cell::Cell::get);
     if !ptr.is_null() {
         // SAFETY: `THREAD_STATS_PTR` is set on init and cleared at the start of
         // `ThreadBinStats::drop` before destruction; `ThreadBinStats` is `!Sync`
