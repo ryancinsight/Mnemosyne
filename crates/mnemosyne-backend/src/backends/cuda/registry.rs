@@ -20,7 +20,7 @@ pub struct CudaAllocationRegistry {
 
 impl CudaAllocationRegistry {
     /// Creates an empty registry with all slots free.
-    const fn new() -> Self {
+    pub(super) const fn new() -> Self {
         Self {
             slots: [const { AtomicPtr::new(core::ptr::null_mut()) }; MAX_TRACKED_CUDA_ALLOCATIONS],
             count: AtomicUsize::new(0),

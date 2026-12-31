@@ -48,7 +48,7 @@ fn small_alloc_returns_block_aligned_ptr_outside_metadata_page() {
 }
 
 #[test]
-fn reentrant_current_segment_local_free_uses_metadata_fast_path() {
+fn reentrant_current_segment_local_free_defers_to_thread_free_stack() {
     let _guard = crate::local_alloc::TEST_LOCK.acquire();
     let ptr = unsafe { thread_alloc::<StandardPolicy, MemoryBackendWrapper>(32, 8) };
     assert!(
@@ -60,9 +60,10 @@ fn reentrant_current_segment_local_free_uses_metadata_fast_path() {
     let segment_addr = ptr_val & !(SEGMENT_SIZE - 1);
     let segment = segment_addr as *mut Segment;
     let page_index = (ptr_val >> PAGE_SHIFT) & (PAGES_PER_SEGMENT - 1);
-    // Raw, re-derived per assertion: the free below writes this page through
-    // the allocator's own tag, so a `&mut Page` held across it would be
-    // invalidated and every later read through it stale.
+    // While `is_allocating` is true, an outer frame on this thread may hold
+    // `&Page`/`&mut Page` or cached `alloc_count`/`free` locals, so re-entrant
+    // frees always defer to the atomic `thread_free` stack (matching
+    // `RawHeap::free_owned`).
     let page = unsafe { &raw mut (*segment).pages[page_index] };
 
     assert_eq!(unsafe { (*page).alloc_count }, 1);
@@ -75,15 +76,12 @@ fn reentrant_current_segment_local_free_uses_metadata_fast_path() {
         unsafe { thread_free::<StandardPolicy, MemoryBackendWrapper>(ptr) };
     });
 
-    assert_eq!(unsafe { (*page).alloc_count }, 0);
+    assert_eq!(unsafe { (*page).alloc_count }, 1);
     assert!(
-        unsafe { (*page).thread_free.is_empty() },
-        "current-segment local free should not enqueue into page-local thread_free"
+        !unsafe { (*page).thread_free.is_empty() },
+        "reentrant local free must enqueue into page-local thread_free"
     );
-    assert_eq!(
-        unsafe { (*page).free }.map(NonNull::as_ptr),
-        Some(ptr as *mut Block)
-    );
+    assert_eq!(unsafe { (*page).free }.map(NonNull::as_ptr), None);
 }
 
 #[test]
