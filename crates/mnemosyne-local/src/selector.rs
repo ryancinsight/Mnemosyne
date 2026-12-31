@@ -64,7 +64,11 @@ macro_rules! impl_local_allocator_selector {
                         ) -> Option<R> {
                             #[cfg(nightly_tls_active)]
                             {
-                                Some(f(&$slot))
+                                if $slot.is_torn_down() {
+                                    None
+                                } else {
+                                    Some(f(&$slot))
+                                }
                             }
                             #[cfg(not(nightly_tls_active))]
                             {
@@ -88,7 +92,10 @@ macro_rules! impl_local_allocator_selector {
                         fn arm_thread_exit(slot: &$crate::LocalAllocatorSlot<$backend>) {
                             #[cfg(nightly_tls_active)]
                             {
-                                $crate::arm_thread_exit(slot, &$exit_guard);
+                                fn clear_quick() {
+                                    $slot_access::set_quick_allocator_ptr(core::ptr::null_mut());
+                                }
+                                $crate::arm_thread_exit(slot, &$exit_guard, clear_quick);
                             }
                             #[cfg(not(nightly_tls_active))]
                             {

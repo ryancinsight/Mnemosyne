@@ -272,10 +272,13 @@ pub unsafe fn thread_realloc<
                     let old_class = {
                         // SAFETY: `page` is the live page owning `ptr`;
                         // `size_class` and `block_size` are written once at
-                        // page activation.
-                        let page_meta = unsafe { &*page };
-                        old_block_size = Some(page_meta.block_size);
-                        page_meta.size_class.index()
+                        // page activation. Keep `page` as a raw segment-derived
+                        // pointer so `Page::parent_segment_of` retains full
+                        // 2 MiB segment provenance.
+                        unsafe {
+                            old_block_size = Some((*page).block_size);
+                            (*page).size_class.index()
+                        }
                     };
                     unsafe {
                         // SAFETY: `new_ptr` is a fresh block of at least
@@ -292,25 +295,24 @@ pub unsafe fn thread_realloc<
                         // SAFETY: `segment`/`page_index` identify the live,
                         // initialized, published parent segment and its key
                         // slot, satisfying both `cookie_for_dynamic` and
-                        // `free_list_mode_matches`. Read segment metadata
-                        // before materializing `page_ref`, because the
-                        // exclusive page borrow must not overlap this shared
-                        // parent-segment access.
+                        // `free_list_mode_matches`.
                         let cookie = if encrypted {
                             Segment::cookie_for_dynamic(segment, true, page_index)
                         } else {
                             debug_assert!(Segment::free_list_mode_matches(segment, false));
                             0
                         };
-                        // SAFETY: `page` is the exclusively-borrowed page
-                        // owning the old block; reborrowing yields the sole
-                        // live `&mut` for the free bookkeeping below.
-                        let page_ref = &mut *page;
+                        // SAFETY: `page` is the exclusively-owned live page
+                        // pointer with full segment provenance. Keep it raw
+                        // (do NOT retag to `&mut Page`), because
+                        // `do_local_free_internal_policy` calls
+                        // `Page::parent_segment_of` to update
+                        // `(*segment).page_linked_mask`.
                         let block = ptr as *mut Block;
-                        let page_free = page_ref.free;
-                        let page_alloc_count = page_ref.alloc_count;
+                        let page_free = (*page).free;
+                        let page_alloc_count = (*page).alloc_count;
                         let randomized = (P::RANDOMIZE_ALLOCATION && encrypted)
-                            || page_ref.secondary_free.is_some();
+                            || (*page).secondary_free.is_some();
                         if page_alloc_count == 0 {
                             mnemosyne_core::abort::abort_on_corruption(
                                 "realloc: page has no live allocations (double free)",
@@ -322,17 +324,17 @@ pub unsafe fn thread_realloc<
                         // double-free guard.
                         if Some(NonNull::new_unchecked(block)) == page_free
                             || (randomized
-                                && Some(NonNull::new_unchecked(block)) == page_ref.secondary_free)
+                                && Some(NonNull::new_unchecked(block)) == (*page).secondary_free)
                         {
                             mnemosyne_core::abort::abort_on_corruption(
                                 "realloc: block is the page free-list head (double free)",
                             );
                         }
-                        if page_ref.list_state != 2
+                        if (*page).list_state != 2
                             && (page_alloc_count != 1 || alloc.is_current_segment(segment))
                         {
                             // SAFETY: in-place free — `block` is the guarded
-                            // old block, `cookie` is `page_ref`'s encryption
+                            // old block, `cookie` is `page`'s encryption
                             // cookie (`0` when `!encrypted`), and
                             // `page_alloc_count` is its live count (`>= 1`);
                             // dispatch on the segment's owning policy so
@@ -340,7 +342,7 @@ pub unsafe fn thread_realloc<
                             if encrypted == P::ENABLE_FREE_LIST_ENCRYPTION {
                                 crate::free_helpers::commit_in_place_free::<P>(
                                     block,
-                                    page_ref,
+                                    page,
                                     cookie,
                                     encrypted,
                                     page_alloc_count,
@@ -350,36 +352,37 @@ pub unsafe fn thread_realloc<
                                 crate::free_helpers::commit_in_place_free::<
                                     mnemosyne_core::policy::HardenedPolicy,
                                 >(
-                                    block, page_ref, cookie, true, page_alloc_count, randomized
+                                    block, page, cookie, true, page_alloc_count, randomized
                                 );
                             } else {
                                 crate::free_helpers::commit_in_place_free::<
                                     mnemosyne_core::policy::StandardPolicy,
                                 >(
-                                    block, page_ref, 0, false, page_alloc_count, randomized
+                                    block, page, 0, false, page_alloc_count, randomized
                                 );
                             }
                         } else {
-                            // SAFETY: `block` belongs to `page_ref` in
-                            // `segment` at `page_index`, and `alloc` owns
-                            // them — dispatch on the segment's owning policy.
+                            // SAFETY: `block` belongs to `page` in `segment`
+                            // at `page_index`, and `alloc` owns them —
+                            // dispatch on the segment's owning policy. `page`
+                            // retains full segment provenance.
                             let _became_empty = if encrypted == P::ENABLE_FREE_LIST_ENCRYPTION {
                                 crate::free::do_local_free_internal_policy::<P, B>(
-                                    alloc, block, page_ref, segment, page_index,
+                                    alloc, block, page, segment, page_index,
                                 )
                             } else if encrypted {
                                 crate::free::do_local_free_internal_policy::<
                                     mnemosyne_core::policy::HardenedPolicy,
                                     B,
                                 >(
-                                    alloc, block, page_ref, segment, page_index
+                                    alloc, block, page, segment, page_index
                                 )
                             } else {
                                 crate::free::do_local_free_internal_policy::<
                                     mnemosyne_core::policy::StandardPolicy,
                                     B,
                                 >(
-                                    alloc, block, page_ref, segment, page_index
+                                    alloc, block, page, segment, page_index
                                 )
                             };
                         }
@@ -446,5 +449,69 @@ mod route_reuse_tests {
         // and this path returns before it would read `usable_size`.
         let layout = Layout::from_size_align(24_000, 8).expect("layout");
         assert!(!unsafe { realloc_can_reuse(core::ptr::null_mut(), layout, 16_000) });
+    }
+
+    #[test]
+    fn small_realloc_full_page_wake_preserves_segment_provenance() {
+        use crate::local_alloc::TEST_LOCK;
+        use crate::{thread_alloc_layout, thread_free_layout, thread_realloc};
+        use mnemosyne_backend::MemoryBackendWrapper as Backend;
+        use mnemosyne_core::StandardPolicy;
+
+        let _lock = TEST_LOCK.acquire();
+        std::thread::spawn(|| {
+            let layout_16k = Layout::from_size_align(16_384, 16).expect("layout 16k");
+            // Fill a 64 KiB page with 4 x 16 KiB blocks so `list_state == 2`
+            // and reallocating one block takes `do_local_free_internal_policy`.
+            let mut ptrs = [core::ptr::null_mut::<u8>(); 4];
+            for slot in &mut ptrs {
+                // SAFETY: valid non-zero layout, freed below.
+                *slot = unsafe {
+                    thread_alloc_layout::<StandardPolicy, Backend>(
+                        layout_16k.size(),
+                        layout_16k.align(),
+                    )
+                };
+                assert!(!slot.is_null());
+                // SAFETY: valid for 16 KiB.
+                unsafe { slot.write_bytes(0xAB, 16) };
+            }
+            // SAFETY: `ptrs[0]` is live with `layout_16k`.
+            let shrunk =
+                unsafe { thread_realloc::<StandardPolicy, Backend>(ptrs[0], layout_16k, 32) };
+            assert!(!shrunk.is_null());
+            // SAFETY: first 16 bytes copied from `ptrs[0]`.
+            assert_eq!(unsafe { *shrunk }, 0xAB);
+            for slot in ptrs.iter().skip(1) {
+                // SAFETY: remaining blocks are still live with `layout_16k`.
+                unsafe {
+                    thread_free_layout::<StandardPolicy, Backend>(
+                        *slot,
+                        layout_16k.size(),
+                        layout_16k.align(),
+                    );
+                }
+            }
+            // Allocate again from the woken page to exercise segment linkage.
+            // SAFETY: valid non-zero layout, freed immediately below.
+            let again = unsafe {
+                thread_alloc_layout::<StandardPolicy, Backend>(
+                    layout_16k.size(),
+                    layout_16k.align(),
+                )
+            };
+            assert!(!again.is_null());
+            // SAFETY: matching frees.
+            unsafe {
+                thread_free_layout::<StandardPolicy, Backend>(
+                    again,
+                    layout_16k.size(),
+                    layout_16k.align(),
+                );
+                thread_free_layout::<StandardPolicy, Backend>(shrunk, 32, layout_16k.align());
+            }
+        })
+        .join()
+        .expect("full-page realloc worker panicked");
     }
 }

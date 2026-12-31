@@ -105,16 +105,23 @@ pub(super) unsafe fn cuda_allocate<Ops: CudaAllocOps>(size: usize) -> *mut u8 {
 /// `ptr` must satisfy the `MemoryBackend::deallocate` contract.
 #[inline]
 pub(super) unsafe fn cuda_deallocate<Ops: CudaAllocOps>(ptr: *mut u8) -> bool {
-    if !unregister_cuda_ptr_in(Ops::registry(), ptr) {
-        return false;
-    }
     let free_sym = Ops::free_sym();
     if free_sym.is_null() {
         return false;
     }
+    if !unregister_cuda_ptr_in(Ops::registry(), ptr) {
+        return false;
+    }
     // SAFETY: `ptr` was registered by `cuda_allocate`, so it is a live
     // allocation from this strategy's matching allocation export.
-    unsafe { Ops::raw_free(free_sym, ptr) == 0 }
+    if unsafe { Ops::raw_free(free_sym, ptr) == 0 } {
+        true
+    } else {
+        // Re-register so callers can retry the release later instead of
+        // leaking the allocation and wedging pool purges.
+        let _restored = register_cuda_ptr_in(Ops::registry(), ptr);
+        false
+    }
 }
 
 /// Raw `cuMemAllocManaged` call shared by the unified and device strategies.
@@ -241,4 +248,52 @@ pub fn is_cuda_available() -> bool {
     !loader::CU_MEM_ALLOC_MANAGED
         .load(Ordering::Acquire)
         .is_null()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core::sync::atomic::AtomicBool;
+
+    static TEST_REG: CudaAllocationRegistry = CudaAllocationRegistry::new();
+    static FAIL_FIRST: AtomicBool = AtomicBool::new(true);
+    static DUMMY_SYM: u8 = 0;
+
+    struct FailingOnceOps;
+
+    impl CudaAllocOps for FailingOnceOps {
+        fn registry() -> &'static CudaAllocationRegistry {
+            &TEST_REG
+        }
+
+        fn alloc_sym() -> *mut c_void {
+            core::ptr::addr_of!(DUMMY_SYM).cast_mut().cast()
+        }
+
+        fn free_sym() -> *mut c_void {
+            core::ptr::addr_of!(DUMMY_SYM).cast_mut().cast()
+        }
+
+        unsafe fn raw_alloc(_alloc_sym: *mut c_void, _size: usize) -> *mut u8 {
+            core::ptr::null_mut()
+        }
+
+        unsafe fn raw_free(_free_sym: *mut c_void, _ptr: *mut u8) -> core::ffi::c_int {
+            i32::from(FAIL_FIRST.swap(false, Ordering::SeqCst))
+        }
+    }
+
+    #[test]
+    fn cuda_deallocate_reregisters_ptr_when_driver_free_fails() {
+        FAIL_FIRST.store(true, Ordering::SeqCst);
+        let mut dummy = 0_u8;
+        let ptr = core::ptr::addr_of_mut!(dummy);
+        assert!(register_cuda_ptr_in(&TEST_REG, ptr));
+        // SAFETY: mock driver never dereferences `ptr`.
+        unsafe {
+            assert!(!cuda_deallocate::<FailingOnceOps>(ptr));
+            assert!(cuda_deallocate::<FailingOnceOps>(ptr));
+            assert!(!cuda_deallocate::<FailingOnceOps>(ptr));
+        }
+    }
 }

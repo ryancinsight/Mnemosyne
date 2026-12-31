@@ -148,18 +148,39 @@ unsafe fn managed_alloc(size: usize) -> *mut u8 {
     ptr.cast::<u8>()
 }
 
-unsafe fn managed_free(ptr: *mut u8) -> bool {
-    if !unregister_rocm_ptr_in(&ROCM_DEVICE_ALLOCATIONS, ptr) {
-        return false;
-    }
-    let free_sym = loader::HIP_FREE.load(Ordering::Acquire);
+unsafe fn rocm_deallocate_with(
+    registry: &super::registry::RocmAllocationRegistry,
+    free_sym: *mut c_void,
+    ptr: *mut u8,
+    raw_free: unsafe fn(*mut c_void, *mut u8) -> core::ffi::c_int,
+) -> bool {
     if free_sym.is_null() {
         return false;
     }
+    if !unregister_rocm_ptr_in(registry, ptr) {
+        return false;
+    }
+    // SAFETY: `ptr` was registered in `registry` and `free_sym` is non-null.
+    if unsafe { raw_free(free_sym, ptr) == 0 } {
+        true
+    } else {
+        let _restored = register_rocm_ptr_in(registry, ptr);
+        false
+    }
+}
+
+unsafe fn call_hip_free(free_sym: *mut c_void, ptr: *mut u8) -> core::ffi::c_int {
     type HipFreeFn = unsafe extern "C" fn(*mut c_void) -> core::ffi::c_int;
-    // SAFETY: resolved `hipFree` entry point.
+    // SAFETY: resolved `hipFree`/`hipHostFree` entry point.
     let hip_free: HipFreeFn = unsafe { core::mem::transmute(free_sym) };
-    unsafe { hip_free(ptr.cast::<c_void>()) == 0 }
+    // SAFETY: caller provides a live allocation matching `free_sym`.
+    unsafe { hip_free(ptr.cast::<c_void>()) }
+}
+
+unsafe fn managed_free(ptr: *mut u8) -> bool {
+    let free_sym = loader::HIP_FREE.load(Ordering::Acquire);
+    // SAFETY: `ROCM_DEVICE_ALLOCATIONS` pairs with `HIP_FREE`.
+    unsafe { rocm_deallocate_with(&ROCM_DEVICE_ALLOCATIONS, free_sym, ptr, call_hip_free) }
 }
 
 unsafe fn pinned_alloc(size: usize) -> *mut u8 {
@@ -197,17 +218,9 @@ unsafe fn pinned_alloc(size: usize) -> *mut u8 {
 }
 
 unsafe fn pinned_free(ptr: *mut u8) -> bool {
-    if !unregister_rocm_ptr_in(&ROCM_HOST_PINNED_ALLOCATIONS, ptr) {
-        return false;
-    }
     let free_sym = loader::HIP_HOST_FREE.load(Ordering::Acquire);
-    if free_sym.is_null() {
-        return false;
-    }
-    type HipHostFreeFn = unsafe extern "C" fn(*mut c_void) -> core::ffi::c_int;
-    // SAFETY: resolved `hipHostFree` entry point.
-    let hip_host_free: HipHostFreeFn = unsafe { core::mem::transmute(free_sym) };
-    unsafe { hip_host_free(ptr.cast::<c_void>()) == 0 }
+    // SAFETY: `ROCM_HOST_PINNED_ALLOCATIONS` pairs with `HIP_HOST_FREE`.
+    unsafe { rocm_deallocate_with(&ROCM_HOST_PINNED_ALLOCATIONS, free_sym, ptr, call_hip_free) }
 }
 
 /// Zero-sized ROCm/HIP device-memory backend (`hipMallocManaged` + preferred location).
@@ -302,5 +315,33 @@ mod tests {
         assert!(register_rocm_ptr_in(&reg, ptr));
         assert!(unregister_rocm_ptr_in(&reg, ptr));
         assert!(!unregister_rocm_ptr_in(&reg, ptr));
+    }
+
+    #[test]
+    fn rocm_deallocate_preserves_registration_on_null_or_failed_free() {
+        use core::sync::atomic::AtomicBool;
+        static FAIL_FIRST: AtomicBool = AtomicBool::new(true);
+        unsafe fn mock_free(_sym: *mut c_void, _ptr: *mut u8) -> core::ffi::c_int {
+            i32::from(FAIL_FIRST.swap(false, Ordering::SeqCst))
+        }
+
+        FAIL_FIRST.store(true, Ordering::SeqCst);
+        let reg = RocmAllocationRegistry::new();
+        let mut dummy = 0_u8;
+        let ptr = core::ptr::addr_of_mut!(dummy);
+        let sym = core::ptr::addr_of_mut!(dummy).cast::<c_void>();
+        assert!(register_rocm_ptr_in(&reg, ptr));
+        // SAFETY: mock free never dereferences `sym` or `ptr`.
+        unsafe {
+            assert!(!rocm_deallocate_with(
+                &reg,
+                core::ptr::null_mut(),
+                ptr,
+                mock_free
+            ));
+            assert!(!rocm_deallocate_with(&reg, sym, ptr, mock_free));
+            assert!(rocm_deallocate_with(&reg, sym, ptr, mock_free));
+            assert!(!rocm_deallocate_with(&reg, sym, ptr, mock_free));
+        }
     }
 }

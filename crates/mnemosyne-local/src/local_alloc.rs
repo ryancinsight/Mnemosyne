@@ -226,19 +226,21 @@ impl<B: HasSegmentPool> ThreadAllocator<B> {
         }
         self.current_segment = segment;
     }
-}
-
-impl<B: HasSegmentPool> Drop for ThreadAllocator<B> {
-    fn drop(&mut self) {
-        // Fold this thread's lifetime reclaim count into the process-global
-        // total exactly once, before the owned-segment teardown adds any final
-        // reclaims. `reclaim_owned_segments` accumulates into
-        // `cross_thread_reclaimed`, so drain the field after it runs.
+    /// Reclaims owned segments and folds lifetime `cross_thread_reclaimed` into
+    /// the global counter during thread teardown. Idempotent once owned
+    /// segments are drained and `cross_thread_reclaimed` is zeroed.
+    pub(crate) fn teardown_for_thread_exit(&mut self) {
         self.reclaim_owned_segments();
         if self.cross_thread_reclaimed != 0 {
             CROSS_THREAD_RECLAIMED_BLOCKS.fetch_add(self.cross_thread_reclaimed, Ordering::Relaxed);
             self.cross_thread_reclaimed = 0;
         }
+    }
+}
+
+impl<B: HasSegmentPool> Drop for ThreadAllocator<B> {
+    fn drop(&mut self) {
+        self.teardown_for_thread_exit();
     }
 }
 

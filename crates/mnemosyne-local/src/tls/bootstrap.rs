@@ -152,4 +152,62 @@ mod tests {
         .join()
         .expect("fallback thread_free_layout thread panicked");
     }
+
+    #[test]
+    fn panic_inside_with_allocator_clears_reentrancy_gate() {
+        let _lock = TEST_LOCK.acquire();
+        std::thread::spawn(|| {
+            let panicked = std::panic::catch_unwind(|| {
+                let _ = Backend::with_allocator_for_policy::<StandardPolicy, _>(|_| -> () {
+                    panic!("boom");
+                });
+            });
+            assert!(panicked.is_err());
+            assert_eq!(
+                Backend::with_allocator_for_policy::<StandardPolicy, _>(|_| 42_u8),
+                Some(42)
+            );
+        })
+        .join()
+        .expect("with_allocator unwind worker panicked");
+    }
+
+    #[test]
+    fn reentrant_thread_free_defers_to_thread_free_stack() {
+        let _lock = TEST_LOCK.acquire();
+        std::thread::spawn(|| {
+            // SAFETY: two live 64-byte blocks allocated on the same page.
+            let (p1, p2) = unsafe {
+                let p1 = thread_alloc::<StandardPolicy, Backend>(64, 16);
+                let p2 = thread_alloc::<StandardPolicy, Backend>(64, 16);
+                assert!(!p1.is_null() && !p2.is_null());
+                (p1, p2)
+            };
+            let class = match mnemosyne_core::route(
+                core::alloc::Layout::from_size_align(64, 16).expect("layout"),
+            ) {
+                mnemosyne_core::Route::Small(sc) => sc.index(),
+                _ => panic!("64-byte layout must be small"),
+            };
+            let outcome = Backend::with_allocator_for_policy::<StandardPolicy, _>(|alloc| {
+                let page_ptr = alloc.active_pages[class]
+                    .expect("active page for class 64")
+                    .as_ptr();
+                // SAFETY: `is_allocating` is true and `thread_free` must defer
+                // to `thread_free` stack without mutating `alloc_count` or
+                // conflicting with this shared borrow of `page_ref`.
+                let page_ref = unsafe { &*page_ptr };
+                let before = page_ref.alloc_count;
+                unsafe { thread_free::<StandardPolicy, Backend>(p1) };
+                assert_eq!(page_ref.alloc_count, before);
+                assert!(!page_ref.thread_free.is_empty());
+            });
+            assert!(outcome.is_some());
+            // SAFETY: `p2` is still live; freeing it after `with_allocator`
+            // keeps accounting consistent.
+            unsafe { thread_free::<StandardPolicy, Backend>(p2) };
+        })
+        .join()
+        .expect("reentrant thread_free worker panicked");
+    }
 }

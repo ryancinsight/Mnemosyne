@@ -82,11 +82,35 @@ impl<P: AllocPolicy, B: HasSegmentPool + LocalAllocatorSelector<B>> RawHeap<P, B
         let encrypted = unsafe { mnemosyne_core::types::Segment::free_list_encrypted(segment) };
         // Gate before borrowing, as in `alloc_small`.
         if self.is_allocating.get() {
+            let cookie = if encrypted {
+                // SAFETY: `segment` and `page_index` identify the live
+                // initialized segment and its key slot for this block.
+                unsafe { Segment::cookie_for_dynamic(segment, true, page_index) }
+            } else {
+                0
+            };
+            if encrypted {
+                // SAFETY: `block` is a live small block of `page`; checking the
+                // backward-edge canary before poisoning catches re-entrant
+                // double frees under `HardenedPolicy`.
+                if unsafe { Block::check_double_free(block, cookie) } {
+                    mnemosyne_core::abort::abort_on_corruption(
+                        "free: backward-edge canary intact (double free)",
+                    );
+                }
+            }
             if P::ENABLE_POISONING {
                 // SAFETY: `block` is a live small block of `page`; poisoning
                 // stays within `block_size` bytes before pushing to the remote stack.
                 unsafe {
                     poison_freed_bytes::<P>(block.cast::<u8>(), (*page).block_size.as_usize());
+                }
+            }
+            if encrypted {
+                // SAFETY: written after poisoning and before `push_located`
+                // publishes `block` onto the atomic `thread_free` stack.
+                unsafe {
+                    Block::write_free_canary(block, cookie);
                 }
             }
             // SAFETY: re-entrant free while the allocator is mid-operation;
@@ -235,4 +259,42 @@ unsafe fn record_free_profile(
     // reads metadata inside the live segment/mapping.
     let freed = unsafe { allocation_size(ptr, segment, page, page_index) };
     mnemosyne_prof::on_free(ptr, freed);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core::alloc::Layout;
+    use mnemosyne_backend::MemoryBackendWrapper as Backend;
+    use mnemosyne_core::HardenedPolicy;
+    use mnemosyne_local::internal::{PAGE_SHIFT, PAGES_PER_SEGMENT, SEGMENT_SIZE};
+
+    #[test]
+    fn reentrant_hardened_free_writes_canary_before_pushing_thread_free() {
+        let heap = RawHeap::<HardenedPolicy, Backend>::new();
+        let layout = Layout::from_size_align(64, 16).expect("layout");
+        let ptr = heap.alloc(layout);
+        assert!(!ptr.is_null());
+
+        let ptr_val = ptr as usize;
+        let segment = (ptr_val & !(SEGMENT_SIZE - 1)) as *mut Segment;
+        let page_index = (ptr_val >> PAGE_SHIFT) & (PAGES_PER_SEGMENT - 1);
+        // SAFETY: `ptr` is a live small block owned by `heap` under `HardenedPolicy`.
+        let cookie = unsafe { Segment::cookie_for_dynamic(segment, true, page_index) };
+
+        heap.is_allocating.set(true);
+        // SAFETY: `ptr` is a live block allocated by `heap` above.
+        unsafe { heap.free_owned_unchecked(ptr) };
+        heap.is_allocating.set(false);
+
+        // SAFETY: `ptr` is a valid small block (>= 16 bytes) now carrying a
+        // backward-edge free canary written before `push_located`.
+        assert!(unsafe { Block::check_double_free(ptr.cast::<Block>(), cookie) });
+
+        // Drain via normal alloc so segment teardown stays clean.
+        let again = heap.alloc(layout);
+        assert!(!again.is_null());
+        // SAFETY: `again` is a live block allocated by `heap`.
+        unsafe { heap.free_owned_unchecked(again) };
+    }
 }
