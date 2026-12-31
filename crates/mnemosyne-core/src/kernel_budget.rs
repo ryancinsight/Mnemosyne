@@ -84,6 +84,7 @@ const fn div_capacity_or_max(capacity: u64, per_block: u64) -> u32 {
 
 impl KernelResourceBudget {
     /// Construct a budget. Returns `None` when `threads_per_block` is zero.
+    #[inline]
     #[must_use]
     pub const fn new(
         registers_per_thread: u32,
@@ -138,6 +139,7 @@ impl KernelResourceBudget {
     /// Unconstrained (`u32::MAX`) when the kernel uses no registers or the
     /// capacity is unreported (zero) — an unreported capacity must surface as
     /// "no information" for the planner, never a fabricated bound.
+    #[inline]
     #[must_use]
     pub const fn blocks_limited_by_registers(self, unit_registers: u32) -> u32 {
         div_capacity_or_max(unit_registers as u64, self.registers_per_block())
@@ -145,6 +147,7 @@ impl KernelResourceBudget {
 
     /// Blocks per unit limited by `unit_shared_mem_bytes` of shared memory.
     /// Same unconstrained semantics as the register limiter.
+    #[inline]
     #[must_use]
     pub const fn blocks_limited_by_shared_mem(self, unit_shared_mem_bytes: usize) -> u32 {
         div_capacity_or_max(
@@ -155,6 +158,7 @@ impl KernelResourceBudget {
 
     /// Blocks per unit limited by `max_threads_per_unit` resident threads.
     /// Unconstrained when the capacity is unreported (zero).
+    #[inline]
     #[must_use]
     pub const fn blocks_limited_by_threads(self, max_threads_per_unit: u32) -> u32 {
         if max_threads_per_unit == 0 {
@@ -170,6 +174,7 @@ impl KernelResourceBudget {
     /// `max_threads_per_unit()`), passed as plain quantities so this crate
     /// stays `no_std` and dependency-free; the typed pairing lives in
     /// moirai's occupancy planner.
+    #[inline]
     #[must_use]
     pub const fn occupancy_limits(
         self,

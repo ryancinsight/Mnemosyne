@@ -8,10 +8,10 @@ fn test_snmalloc_message_passing() {
     use std::thread;
 
     // Purge global segment pool to ensure we must allocate from the OS.
-    unsafe {
-        mnemosyne_arena::purge_segment_pool::<DefaultBackend>();
-        mnemosyne_arena::purge_segment_pool::<mnemosyne_backend::MemoryBackendWrapper>();
-    }
+    // SAFETY: TEST_LOCK is held; drain orphaned segments as well as pooled
+    // segments so `owner.alloc` starts on a fresh segment instead of adopting
+    // an orphan carrying cross-thread frees from an earlier test.
+    unsafe { super::super::fixtures::drain_all_pools() };
 
     let mut alloc_a = ThreadAllocator::<DefaultBackend>::new();
     // SAFETY: alloc_a is initialized and valid.
@@ -231,10 +231,10 @@ fn allocation_side_reclaim_counts_cross_thread_blocks_exactly() {
     let _guard = TEST_LOCK.acquire();
     use std::thread;
 
-    unsafe {
-        mnemosyne_arena::purge_segment_pool::<DefaultBackend>();
-        mnemosyne_arena::purge_segment_pool::<mnemosyne_backend::MemoryBackendWrapper>();
-    }
+    // SAFETY: TEST_LOCK is held; drain orphaned segments as well as pooled
+    // segments so `owner.alloc` starts on a fresh segment instead of adopting
+    // an orphan carrying cross-thread frees from an earlier test.
+    unsafe { super::super::fixtures::drain_all_pools() };
 
     let mut owner = ThreadAllocator::<DefaultBackend>::new();
 
@@ -298,6 +298,132 @@ fn allocation_side_reclaim_counts_cross_thread_blocks_exactly() {
         crate::thread_free::<mnemosyne_core::StandardPolicy, DefaultBackend>(reclaimed_ptr);
     }
     owner.reclaim_owned_segments();
+}
+
+/// Quiescent defragmentation sweeps drain cross-thread frees and reactivate
+/// drained full pages even inside `current_segment`, without unlinking or
+/// releasing `current_segment` itself.
+#[test]
+fn periodic_defragmentation_sweep_drains_and_reactivates_current_segment_full_pages() {
+    let _guard = TEST_LOCK.acquire();
+    use std::thread;
+
+    struct SendPtr(*mut u8);
+    // SAFETY: ownership of each allocated block moves to the remote worker
+    // thread solely for `thread_free` while preserving strict pointer provenance.
+    unsafe impl Send for SendPtr {}
+
+    // SAFETY: TEST_LOCK is held; start from empty global pools so `owner`
+    // acquires a fresh `current_segment`.
+    unsafe { super::super::fixtures::drain_all_pools() };
+
+    let mut owner = ThreadAllocator::<DefaultBackend>::new();
+
+    // Fill an entire page and trigger one more allocation so the first page
+    // moves into `full_pages` while still residing inside `current_segment`.
+    let first = unsafe { owner.alloc::<StandardPolicy>(32) };
+    assert!(!first.is_null(), "owner anchor allocation failed");
+    let (segment, page_index) = unsafe { mnemosyne_core::types::locate_segment(first) };
+    assert!(
+        owner.is_current_segment(segment),
+        "first allocation must reside in current_segment"
+    );
+    let max_blocks = unsafe { (*segment).pages[page_index].max_blocks() };
+
+    let mut page_blocks = std::vec::Vec::with_capacity(max_blocks);
+    page_blocks.push(SendPtr(first));
+    for _ in 1..max_blocks {
+        let p = unsafe { owner.alloc::<StandardPolicy>(32) };
+        assert!(!p.is_null());
+        page_blocks.push(SendPtr(p));
+    }
+    // Allocate one more block so the full first page transitions to `full_pages`
+    // (`list_state == 2`) while staying inside `current_segment`.
+    let overflow_block = unsafe { owner.alloc::<StandardPolicy>(32) };
+    assert!(!overflow_block.is_null());
+    assert!(
+        owner.is_current_segment(segment),
+        "segment must remain current_segment after spilling one page"
+    );
+    assert_eq!(
+        unsafe { (*segment).pages[page_index].list_state },
+        2,
+        "first page must be in full_pages before cross-thread frees"
+    );
+
+    // Free all blocks from the first page on a remote worker thread.
+    thread::spawn(move || unsafe {
+        for SendPtr(ptr) in page_blocks {
+            crate::thread_free::<StandardPolicy, DefaultBackend>(ptr);
+        }
+    })
+    .join()
+    .expect("remote free worker panicked");
+
+    owner.defrag_counter = 63;
+    let report = unsafe { owner.periodic_defragmentation_sweep_summary() };
+    assert_eq!(
+        owner.defrag_counter, 0,
+        "quiescent sweep must reset defrag_counter so wakeup avoids a redundant sweep"
+    );
+    assert_eq!(
+        report.blocks_reclaimed, max_blocks,
+        "sweep must drain remote frees from current_segment"
+    );
+    assert_eq!(
+        report.pages_reactivated, 1,
+        "drained full page on current_segment must be reactivated to active_pages"
+    );
+    assert_eq!(
+        report.segments_released, 0,
+        "current_segment itself must not be released during quiescent sweep"
+    );
+    assert_eq!(
+        unsafe { (*segment).pages[page_index].list_state },
+        1,
+        "reactivated page must now reside in active_pages"
+    );
+    assert_eq!(unsafe { (*segment).pages[page_index].alloc_count }, 0);
+    assert!(owner.is_current_segment(segment));
+
+    unsafe {
+        crate::thread_free::<StandardPolicy, DefaultBackend>(overflow_block);
+    }
+    owner.reclaim_owned_segments();
+}
+
+/// `quiescent_thread_maintenance` must sweep initialized `HardenedPolicy` TLS
+/// slots as well as `StandardPolicy` slots without initializing unused slots.
+#[test]
+fn quiescent_thread_maintenance_sweeps_hardened_policy_slot() {
+    let _guard = TEST_LOCK.acquire();
+    use mnemosyne_core::policy::HardenedPolicy;
+    use std::thread;
+
+    struct SendPtr(*mut u8);
+    // SAFETY: ownership transfers to the remote free thread with provenance intact.
+    unsafe impl Send for SendPtr {}
+
+    // SAFETY: TEST_LOCK is held; drain global pools before allocating.
+    unsafe { super::super::fixtures::drain_all_pools() };
+
+    let ptr = unsafe { crate::thread_alloc::<HardenedPolicy, DefaultBackend>(32, 8) };
+    assert!(!ptr.is_null(), "hardened allocation failed");
+    assert!(crate::has_initialized_local_allocator::<DefaultBackend>());
+
+    let send_ptr = SendPtr(ptr);
+    thread::spawn(move || unsafe {
+        let send_ptr = send_ptr;
+        crate::thread_free::<HardenedPolicy, DefaultBackend>(send_ptr.0);
+    })
+    .join()
+    .expect("remote hardened free worker panicked");
+
+    let report = crate::quiescent_thread_maintenance::<DefaultBackend>();
+    assert_eq!(
+        report.blocks_reclaimed, 1,
+        "quiescent_thread_maintenance must reclaim cross-thread frees on the hardened slot"
+    );
 }
 
 /// Whether `block` is reachable by decoding its owner page's free chains.

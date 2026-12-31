@@ -97,9 +97,9 @@ unsafe impl mnemosyne_core::MemoryBackend for DefaultBackend {
             // SAFETY: callers guarantee a non-zero page-size multiple, so this
             // layout is valid. Calling `System` directly avoids recursive use
             // of Mnemosyne as the process global allocator while giving Miri a
-            // provenance-tracked backing allocation.
+            // zeroed, provenance-tracked backing allocation.
             let layout = unsafe { Layout::from_size_align_unchecked(size, OS_PAGE_ALIGN) };
-            return unsafe { System.alloc(layout) };
+            return unsafe { System.alloc_zeroed(layout) };
         }
 
         #[cfg(not(miri))]
@@ -128,8 +128,9 @@ unsafe impl mnemosyne_core::MemoryBackend for DefaultBackend {
     ///
     /// The `ptr` must be the exact base address returned by `allocate` and
     /// cannot be used after release.
-    unsafe fn deallocate(ptr: *mut u8, _size: usize) -> bool {
-        if ptr.is_null() {
+    #[inline]
+    unsafe fn deallocate(ptr: *mut u8, size: usize) -> bool {
+        if ptr.is_null() || size == 0 {
             return false;
         }
         #[cfg(miri)]
@@ -137,7 +138,7 @@ unsafe impl mnemosyne_core::MemoryBackend for DefaultBackend {
             const OS_PAGE_ALIGN: usize = mnemosyne_core::OS_PAGE_BYTES;
             // SAFETY: `ptr` came from the Miri `allocate` branch with this
             // exact size and alignment by the MemoryBackend contract.
-            let layout = unsafe { Layout::from_size_align_unchecked(_size, OS_PAGE_ALIGN) };
+            let layout = unsafe { Layout::from_size_align_unchecked(size, OS_PAGE_ALIGN) };
             unsafe { System.dealloc(ptr, layout) };
             return true;
         }
@@ -147,7 +148,6 @@ unsafe impl mnemosyne_core::MemoryBackend for DefaultBackend {
             // SAFETY: Raw system call to VirtualFree. The ptr must have been previously
             // returned by VirtualAlloc and not yet freed. MEM_RELEASE releases the whole region.
             let res = unsafe { VirtualFree(ptr as *mut c_void, 0, MEM_RELEASE) };
-            debug_assert_ne!(res, 0, "VirtualFree failed");
             res != 0
         }
     }

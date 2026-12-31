@@ -117,11 +117,17 @@ impl GlobalSegmentPool {
     /// Pops a segment from the calling thread's NUMA node pool, stealing from other nodes if empty.
     #[inline]
     pub fn pop(&self) -> Option<*mut Segment> {
-        let mut node = numa_bucket(current_numa_node());
+        let node = numa_bucket(current_numa_node());
         // 1. Try local node first
         if let Some(segment) = self.nodes[bucket_slot(node)].pop() {
             return Some(segment);
         }
+        self.pop_slow(node)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn pop_slow(&self, mut node: usize) -> Option<*mut Segment> {
         // Local node cache miss: refresh our TLS cached NUMA node ID in case we migrated,
         // but rate-limit the OS query to avoid system call overhead under high contention/miss rates.
         #[cfg(feature = "std")]

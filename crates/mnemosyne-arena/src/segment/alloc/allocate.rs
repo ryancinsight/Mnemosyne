@@ -133,13 +133,17 @@ pub(crate) unsafe fn decommit_mapping_slack<B: mnemosyne_core::MemoryBackend>(
         let _ = unsafe { B::decommit(raw_ptr, head_slack) };
     }
     if tail_slack_start < mapping_end {
-        // SAFETY: per this function's contract, `[tail_slack_start,
-        // mapping_end)` is a data-free subrange of the live mapping. Deriving
-        // the subrange pointer from `raw_ptr` retains the mapping provenance.
-        let tail_len = mapping_end - tail_slack_start;
-        let tail_slack = raw_ptr.map_addr(|_| tail_slack_start);
-        if unsafe { B::decommit(tail_slack, tail_len) } {
-            return tail_len;
+        let os_page = crate::numa::os_page_size().unwrap_or(mnemosyne_core::OS_PAGE_BYTES);
+        let tail_len = (mapping_end - tail_slack_start) & !(os_page - 1);
+        if tail_len > 0 {
+            // SAFETY: per this function's contract, `[tail_slack_start,
+            // tail_slack_start + tail_len)` is an OS-page-aligned, data-free
+            // subrange of the live mapping. Deriving the subrange pointer from
+            // `raw_ptr` retains the mapping provenance.
+            let tail_slack = raw_ptr.map_addr(|_| tail_slack_start);
+            if unsafe { B::decommit(tail_slack, tail_len) } {
+                return tail_len;
+            }
         }
     }
     0

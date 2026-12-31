@@ -250,6 +250,19 @@ fn test_c_shim_leak_detector() {
 
         let content = std::fs::read_to_string(&path).expect("failed to read leak report");
         assert!(
+            content.contains("Leak of 64 bytes at "),
+            "Leak report missing expected byte size entry: {}",
+            content
+        );
+        assert!(
+            content.contains("  #0: "),
+            "Leak report missing frame #0: {}",
+            content
+        );
+        // Workspace `[profile.release]` sets `strip = "symbols"` and `debug = false`,
+        // so symbol names are only resolvable in debug-assert/unstripped builds.
+        #[cfg(debug_assertions)]
+        assert!(
             content.contains("do_c_shim_leak_alloc"),
             "Stack trace missing c_shim test function symbol: {}",
             content
@@ -276,7 +289,7 @@ fn test_c_shim_leak_detector() {
 /// An alignment larger than the allocator's segment ceiling (2 MiB). A valid
 /// power of two, so it passes the shim's own checks, but `thread_alloc` rejects
 /// it — the boundary must surface that as a clean null, never UB.
-const OVER_CEILING_ALIGN: usize = 4 * 1024 * 1024;
+pub(super) const OVER_CEILING_ALIGN: usize = 4 * 1024 * 1024;
 
 #[test]
 fn aligned_alloc_rejects_zero_and_non_power_of_two_alignment() {

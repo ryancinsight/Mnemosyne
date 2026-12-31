@@ -13,9 +13,7 @@ use mnemosyne_core::options::load_purge_cadence;
 use std::sync::{Condvar, Mutex};
 use std::time::Duration;
 
-use crate::state::{
-    DECAY_EVENT, DECAY_FINAL_EXIT_GENERATION, DECAY_STEP_GENERATION, DECAY_WAKE_EVENT,
-};
+use crate::state::{ACTIVE_WORKERS, DECAY_EVENT, DECAY_STEP_GENERATION, DECAY_WAKE_EVENT};
 
 /// Returns the shared (Mutex, Condvar) used for step and shutdown signals.
 pub(super) fn decay_step_event() -> &'static (Mutex<()>, Condvar) {
@@ -72,9 +70,9 @@ pub(super) fn publish_decay_step() {
 }
 
 /// Records the final exit of the worker at `worker_generation` and wakes shutdown-waiters.
-pub(super) fn publish_decay_worker_exit(worker_generation: usize) {
+pub(super) fn publish_decay_worker_exit(_worker_generation: usize) {
     let (lock, event) = decay_step_event();
     let _guard = lock.lock().unwrap_or_else(|p| p.into_inner());
-    DECAY_FINAL_EXIT_GENERATION.fetch_max(worker_generation, Ordering::Release);
+    ACTIVE_WORKERS.fetch_sub(1, Ordering::AcqRel);
     event.notify_all();
 }

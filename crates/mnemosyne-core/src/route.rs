@@ -38,6 +38,17 @@ impl SizeClass {
         }
     }
 
+    /// Constructs a `SizeClass` without bounds checking.
+    ///
+    /// # Safety
+    ///
+    /// `index` must be strictly less than `NUM_SIZE_CLASSES`.
+    #[inline(always)]
+    pub(crate) const unsafe fn from_index_unchecked(index: usize) -> Self {
+        debug_assert!(index < NUM_SIZE_CLASSES);
+        Self(index as u8)
+    }
+
     /// The class index, suitable for the fixed per-class arrays.
     #[inline(always)]
     #[must_use]
@@ -147,17 +158,16 @@ pub const fn route_parts(size: RequestedBytes, align: Align) -> Route {
 pub(crate) const fn classify(size: usize, align: usize) -> Route {
     let adjusted = if size > align { size } else { align };
     if align <= MIN_BLOCK_SIZE {
-        if let Some(index) = size_to_class_nonzero(adjusted)
-            && let Some(class) = SizeClass::from_index(index)
-        {
-            return Route::Small(class);
+        if let Some(index) = size_to_class_nonzero(adjusted) {
+            // SAFETY: `size_to_class_nonzero` only returns indices asserted `< NUM_SIZE_CLASSES`.
+            return Route::Small(unsafe { SizeClass::from_index_unchecked(index) });
         }
     } else if let Some(rounded) = crate::align::checked_align_up(adjusted, align)
         && let Some(index) = size_to_class_nonzero(rounded)
-        && let Some(class) = SizeClass::from_index(index)
         && class_to_size(index) & (align - 1) == 0
     {
-        return Route::Small(class);
+        // SAFETY: `size_to_class_nonzero` only returns indices asserted `< NUM_SIZE_CLASSES`.
+        return Route::Small(unsafe { SizeClass::from_index_unchecked(index) });
     }
     if adjusted > SEGMENT_SIZE {
         Route::Huge

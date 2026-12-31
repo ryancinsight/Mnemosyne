@@ -124,9 +124,8 @@ impl<T: ScratchElement> ScratchPool<T> {
             let slice = &mut vec.as_mut_slice()[..n];
             f(slice)
         } else {
-            // All slots exhausted; allocate owned fallback.
-            let mut owned = AlignedVec::with_capacity(n);
-            owned.ensure_len(n);
+            // All slots exhausted; allocate zeroed owned fallback directly.
+            let mut owned = AlignedVec::zeroed(n);
             f(owned.as_mut_slice())
         }
     }
@@ -140,6 +139,7 @@ impl<T: ScratchElement> ScratchPool<T> {
     /// The callback must initialize every element before returning normally.
     /// Reads require an initialized element. The pointer is valid only
     /// during the callback.
+    #[inline]
     pub unsafe fn with_scratch_uninit<R>(&self, n: usize, f: impl FnOnce(*mut [T]) -> R) -> R {
         let depth = self.borrow_depth.get();
         if depth < MAX_POOL_SLOTS as u8 {
@@ -156,8 +156,9 @@ impl<T: ScratchElement> ScratchPool<T> {
             // safe borrow zeroes any newly exposed elements.
             let result = f(raw);
             // SAFETY: `f` returned normally, discharging the caller's contract
-            // to initialize `[0, n)`; capacity >= n was established above.
-            unsafe { vec.set_len_unchecked(n) };
+            // to initialize `[0, n)`; preserving `n.max(vec.len())` avoids
+            // shrinking the initialized watermark.
+            unsafe { vec.set_len_unchecked(n.max(vec.len())) };
             result
         } else {
             let mut owned = AlignedVec::with_capacity(n);

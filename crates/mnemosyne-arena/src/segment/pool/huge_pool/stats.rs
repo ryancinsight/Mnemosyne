@@ -14,8 +14,8 @@ impl GlobalHugePool {
         self.nodes
             .iter()
             .map(|node| {
-                node.total_count
-                    .value
+                node.totals
+                    .count
                     .load(core::sync::atomic::Ordering::Relaxed)
             })
             .sum()
@@ -29,8 +29,8 @@ impl GlobalHugePool {
         self.nodes
             .iter()
             .map(|node| {
-                node.total_bytes
-                    .value
+                node.totals
+                    .bytes
                     .load(core::sync::atomic::Ordering::Relaxed)
             })
             .sum()

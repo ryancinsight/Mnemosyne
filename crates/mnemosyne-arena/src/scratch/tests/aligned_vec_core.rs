@@ -276,21 +276,45 @@ fn aligned_vec_from_fn() {
 }
 
 #[test]
-fn aligned_vec_clone_from_reuses_only_the_exact_capacity() {
+fn aligned_vec_clone_from_reuses_sufficient_capacity() {
     let source = AlignedVec::from_slice(&[10u32, 20, 30]);
-    let mut target = AlignedVec::with_capacity(3);
-    target.push(7);
-    let ptr = target.as_ptr();
-    target.clone_from(&source);
-    assert_eq!(target.as_ptr(), ptr);
-    assert_eq!(target.as_slice(), source.as_slice());
-
-    for capacity in [1, 7] {
+    for capacity in [3, 7] {
         let mut target = AlignedVec::with_capacity(capacity);
+        target.push(7);
+        let ptr = target.as_ptr();
         target.clone_from(&source);
-        assert_eq!(target.capacity(), 3);
+        assert_eq!(target.as_ptr(), ptr);
+        assert_eq!(target.capacity(), capacity);
         assert_eq!(target.as_slice(), source.as_slice());
     }
+
+    let mut small = AlignedVec::with_capacity(1);
+    small.clone_from(&source);
+    assert!(small.capacity() >= source.len());
+    assert_eq!(small.as_slice(), source.as_slice());
+}
+
+#[test]
+fn aligned_vec_partition_in_place_evaluates_each_element_once() {
+    let mut single_false = AlignedVec::from_slice(&[2u32]);
+    let mut calls = 0usize;
+    let pivot = single_false.partition_in_place(|&x| {
+        calls += 1;
+        x % 2 == 1
+    });
+    assert_eq!(pivot, 0);
+    assert_eq!(calls, 1);
+
+    let mut mixed = AlignedVec::from_slice(&[1u32, 2, 3, 4, 6, 5]);
+    let mut mixed_calls = 0usize;
+    let pivot = mixed.partition_in_place(|&x| {
+        mixed_calls += 1;
+        x % 2 == 1
+    });
+    assert_eq!(pivot, 3);
+    assert_eq!(mixed_calls, mixed.len());
+    assert!(mixed.as_slice()[..pivot].iter().all(|x| x % 2 == 1));
+    assert!(mixed.as_slice()[pivot..].iter().all(|x| x % 2 == 0));
 }
 
 #[test]

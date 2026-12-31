@@ -4,10 +4,10 @@ use super::*;
 #[cfg(target_os = "linux")]
 use crate::errno::get_errno;
 use crate::errno::os_page_size;
+#[cfg(target_os = "linux")]
+use crate::tests::OVER_CEILING_ALIGN;
 use crate::tests::SHIM_LOCK;
 use core::alloc::Layout;
-
-const OVER_CEILING_ALIGN: usize = 4 * 1024 * 1024;
 
 #[cfg(target_os = "linux")]
 fn clear_errno() {
@@ -193,4 +193,26 @@ fn posix_memalign_and_free_preserve_errno() {
         unsafe { free(huge) };
         assert_eq!(get_errno(), sentinel, "free(4 MiB) changed errno");
     }
+}
+
+#[test]
+fn realloc_shrinks_large_allocation_below_half_size() {
+    let _guard = SHIM_LOCK.lock().expect("shim test lock poisoned");
+    // SAFETY: valid non-zero allocation.
+    let big = unsafe { malloc(1024 * 1024) };
+    assert!(!big.is_null());
+    // SAFETY: `big` is live; write pattern verified after shrink.
+    unsafe { core::ptr::write_bytes(big.cast::<u8>(), 0x5A, 64) };
+    let old_usable = unsafe { malloc_usable_size(big) };
+    // SAFETY: shrinking live pointer to 64 bytes (< old_usable / 2).
+    let shrunk = unsafe { realloc(big, 64) };
+    assert!(!shrunk.is_null());
+    let new_usable = unsafe { malloc_usable_size(shrunk) };
+    assert!(
+        new_usable < old_usable,
+        "expected shrink to release oversized mapping: {new_usable} < {old_usable}"
+    );
+    let bytes = unsafe { core::slice::from_raw_parts(shrunk.cast::<u8>(), 64) };
+    assert!(bytes.iter().all(|&b| b == 0x5A));
+    unsafe { free(shrunk) };
 }

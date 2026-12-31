@@ -83,15 +83,20 @@ static INSTALLED_LEAVES: AtomicUsize = AtomicUsize::new(0);
 /// atomics on every free, about 100 ms each under Stacked Borrows; native
 /// code is identical either way.
 #[inline(always)]
-fn leaf_for(chunk: usize) -> *mut Leaf {
+fn leaf_for_with_ordering(chunk: usize, order: Ordering) -> *mut Leaf {
     let root_index = chunk >> LEAF_BITS;
     if root_index >= ROOT_LEN {
         return core::ptr::null_mut();
     }
+    ROOT.0[root_index].load(order)
+}
+
+#[inline(always)]
+fn leaf_for(chunk: usize) -> *mut Leaf {
     // Acquire: pairs with the installing compare-exchange's Release, so the
     // leaf's zeroing happens-before any donor or end load through it, even
     // when no other edge orders this lookup after the installation.
-    ROOT.0[root_index].load(Ordering::Acquire)
+    leaf_for_with_ordering(chunk, Ordering::Acquire)
 }
 
 /// Bytes of registry leaves installed so far.
@@ -276,6 +281,28 @@ pub fn mapping_donor(addr: usize) -> *mut u8 {
     unsafe { (*leaf).donors[chunk & (LEAF_LEN - 1)].load(Ordering::Relaxed) }
 }
 
+/// Variant of [`mapping_donor`] for callers that hold a live allocation
+/// whose hand-off already orders them after `register_mapping` and leaf
+/// installation. Uses `Ordering::Relaxed` on the root load to avoid an
+/// `ldar` acquire barrier on ARM64 on every `free()`.
+///
+/// # Safety
+///
+/// `addr` must fall inside a mapping previously registered via
+/// [`register_mapping`] whose installation happens-before this call.
+#[inline(always)]
+#[must_use]
+pub(super) unsafe fn mapping_donor_registered(addr: usize) -> *mut u8 {
+    let chunk = addr >> CHUNK_SHIFT;
+    let leaf = leaf_for_with_ordering(chunk, Ordering::Relaxed);
+    if leaf.is_null() {
+        return core::ptr::null_mut();
+    }
+    // SAFETY: a non-null root entry is an installed leaf, never freed; the
+    // index is masked to `LEAF_LEN`.
+    unsafe { (*leaf).donors[chunk & (LEAF_LEN - 1)].load(Ordering::Relaxed) }
+}
+
 /// Returns `true` when `addr` falls inside `[mapping, mapping + len)` of a
 /// live registered mapping in the chunk holding `addr`.
 #[inline]
@@ -287,18 +314,26 @@ pub fn is_registered_addr(addr: usize) -> bool {
         return false;
     }
     let idx = chunk & (LEAF_LEN - 1);
-    // SAFETY: a non-null root entry is an installed leaf, never freed; `idx` is
-    // masked to `LEAF_LEN`. Acquire on `donors[idx]` pairs with
-    // `register_mapping`'s Release store, so `ends[idx]` reflects at least that
-    // registration's bound.
-    let (donor, end) = unsafe {
-        let donor = (*leaf).donors[idx].load(Ordering::Acquire);
-        if donor.is_null() {
-            return false;
+    // Seqlock-style re-check on `donors[idx]` prevents tearing `(donor_old, end_new)`
+    // across a concurrent unregister + re-register of the same chunk slot.
+    loop {
+        // SAFETY: a non-null root entry is an installed leaf, never freed; `idx`
+        // is masked to `LEAF_LEN`.
+        let (donor1, end, donor2) = unsafe {
+            let donor1 = (*leaf).donors[idx].load(Ordering::Acquire);
+            if donor1.is_null() {
+                return false;
+            }
+            let end = (*leaf).ends[idx].load(Ordering::Relaxed);
+            crate::loom_shim::fence(Ordering::Acquire);
+            let donor2 = (*leaf).donors[idx].load(Ordering::Relaxed);
+            (donor1, end, donor2)
+        };
+        if donor1 == donor2 {
+            return addr >= donor1.addr() && addr < end;
         }
-        (donor, (*leaf).ends[idx].load(Ordering::Relaxed))
-    };
-    addr >= donor.addr() && addr < end
+        core::hint::spin_loop();
+    }
 }
 
 #[cfg(test)]

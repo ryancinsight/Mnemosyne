@@ -2,7 +2,7 @@ use crate::alloc::small_path_class;
 use crate::free_helpers::resolve_owner_slot;
 use crate::usable_size;
 use crate::validation::{init_bytes, initialize_allocated_bytes, poison_bytes};
-use crate::{LocalAllocatorSelector, ThreadAllocator, thread_alloc_layout, thread_free};
+use crate::{LocalAllocatorSelector, thread_alloc_layout, thread_free};
 use core::alloc::Layout;
 use core::ptr::NonNull;
 use mnemosyne_arena::HasSegmentPool;
@@ -167,7 +167,9 @@ pub unsafe fn thread_realloc<
     new_size: usize,
 ) -> *mut u8 {
     if !ptr.is_null() && new_size != 0 {
-        if P::MAX_ALLOC_SIZE_LIMIT != 0 && new_size > P::MAX_ALLOC_SIZE_LIMIT {
+        if !mnemosyne_core::validation::is_valid_layout_alloc_request(new_size, layout.align())
+            || (P::MAX_ALLOC_SIZE_LIMIT != 0 && new_size > P::MAX_ALLOC_SIZE_LIMIT)
+        {
             return core::ptr::null_mut();
         }
         // SAFETY: `ptr` is non-null and allocator-owned per the caller's
@@ -248,13 +250,12 @@ pub unsafe fn thread_realloc<
             // same thread. The holder of that slot remains the authoritative owner
             // for the segment-local free-list mutation below.
             if !unsafe { crate::tls_slot::LocalAllocatorSlot::<B>::is_allocating(owner_slot) } {
-                unsafe {
-                    crate::tls_slot::LocalAllocatorSlot::<B>::set_allocating(owner_slot, true)
-                };
+                let _gate = unsafe { crate::tls_slot::AllocGateGuard::<B>::enter(owner_slot) };
                 // SAFETY: gate was false and is now armed above; `owner_slot`
                 // holds full `LocalAllocatorSlot` provenance and allocator is
                 // at offset 0.
-                let alloc = unsafe { &mut *(owner_slot as *mut ThreadAllocator<B>) };
+                let alloc =
+                    unsafe { crate::tls_slot::LocalAllocatorSlot::<B>::allocator_mut(owner_slot) };
                 // SAFETY: `segment` owns the free-list encoding and page
                 // randomization bits, so a standard-policy caller may still
                 // need to allocate/free under the owning hardened mode.
@@ -278,17 +279,21 @@ pub unsafe fn thread_realloc<
                         page_meta.size_class.index()
                     };
                     unsafe {
-                        // SAFETY: `new_ptr` is a fresh block of at least
-                        // `new_adjusted` bytes; init writes only within it.
-                        initialize_allocated_bytes::<P>(new_ptr, new_adjusted);
+                        let copy_len = core::cmp::min(layout.size(), new_size);
                         // SAFETY: `ptr` (old, valid for `layout.size()`)
                         // and `new_ptr` (fresh, distinct block) are
-                        // non-overlapping; copy length is the smaller size.
-                        core::ptr::copy_nonoverlapping(
-                            ptr,
-                            new_ptr,
-                            core::cmp::min(layout.size(), new_size),
-                        );
+                        // non-overlapping; copy preserved payload first so
+                        // `initialize_allocated_bytes` only touches the grown
+                        // tail rather than double-writing preserved bytes.
+                        core::ptr::copy_nonoverlapping(ptr, new_ptr, copy_len);
+                        if new_adjusted > copy_len {
+                            // SAFETY: `new_ptr.add(copy_len)` is within the
+                            // fresh `new_adjusted`-byte block.
+                            initialize_allocated_bytes::<P>(
+                                new_ptr.add(copy_len),
+                                new_adjusted - copy_len,
+                            );
+                        }
                         // SAFETY: `segment`/`page_index` identify the live,
                         // initialized, published parent segment and its key
                         // slot, satisfying both `cookie_for_dynamic` and
@@ -387,12 +392,6 @@ pub unsafe fn thread_realloc<
                     crate::bin_stats::record_dealloc(old_class);
                     local_free_done = true;
                 }
-                // SAFETY: `owner_slot` is the owning allocator slot for the
-                // segment; clearing the gate on that slot is the matching
-                // release of the borrow above.
-                unsafe {
-                    crate::tls_slot::LocalAllocatorSlot::<B>::set_allocating(owner_slot, false)
-                };
             }
         }
     }

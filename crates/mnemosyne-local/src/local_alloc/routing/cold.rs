@@ -130,10 +130,18 @@ impl<B: HasSegmentPool> ThreadAllocator<B> {
         // SAFETY: this is an `unsafe fn`; the caller upholds the allocator
         // invariants, and `record_defrag_operation` only modifies bookkeeping.
         unsafe { self.record_defrag_operation(true) };
-        // 1. Move the current active page to full_pages if it is indeed full.
+        // 1. Drain active_pages[class] heads: try local free/bump FIRST
+        // (because `periodic_defragmentation_sweep` above may have drained
+        // `thread_free` into `free` or exposed a non-full successor), then
+        // cross-thread reclaim, and only move to `full_pages` when both fail.
         // SAFETY: `class` is a caller-validated size-class index.
-        if let Some(active_ptr) = unsafe { *self.active_pages.get_unchecked(class) } {
+        while let Some(active_ptr) = unsafe { *self.active_pages.get_unchecked(class) } {
             let active_page = active_ptr.as_ptr();
+            if let Some(block) = unsafe {
+                try_allocate_page_local_dynamic(active_page, enable_encryption, randomize)
+            } {
+                return block.as_ptr() as *mut u8;
+            }
             if let Some(block) = unsafe {
                 try_reclaim_and_allocate_dynamic(
                     active_page,
@@ -152,29 +160,8 @@ impl<B: HasSegmentPool> ThreadAllocator<B> {
             }
         }
 
-        // 1b. Check if the new head of active_pages can satisfy the allocation.
-        // SAFETY: same `class` bounds as above — valid index into `active_pages`.
-        if let Some(active_ptr) = unsafe { *self.active_pages.get_unchecked(class) } {
-            // SAFETY: as above; raw pointer keeps this off a `Unique` tag.
-            let active_page = active_ptr.as_ptr();
-            if let Some(block) = unsafe {
-                try_allocate_page_local_dynamic(active_page, enable_encryption, randomize)
-            } {
-                return block.as_ptr() as *mut u8;
-            }
-            if let Some(block) = unsafe {
-                try_reclaim_and_allocate_dynamic(
-                    active_page,
-                    &mut self.cross_thread_reclaimed,
-                    enable_encryption,
-                    randomize,
-                )
-            } {
-                return block.as_ptr() as *mut u8;
-            }
-        }
-
-        // 2. Check if any page in full_pages has reclaimed cross-thread frees.
+        // 2. Check if any page in full_pages has local free blocks (e.g.
+        // drained by a sweep) or pending cross-thread frees to reclaim.
         // Limit loop to 128 pages to bound search latency under threaded saturation.
         // SAFETY: `class` is a caller-validated size-class index.
         let mut curr_opt = unsafe { *self.full_pages.get_unchecked(class) };
@@ -188,17 +175,18 @@ impl<B: HasSegmentPool> ThreadAllocator<B> {
             // `full_pages[class]` list, so the page is live and exclusively
             // owned by this thread.
             let page = page_ptr.as_ptr();
-            // SAFETY: `page` is owned by this allocator. Since it is in full_pages,
-            // we know it has no local free blocks. We only need to check for cross-thread frees to reclaim.
             let block_opt = unsafe {
-                try_reclaim_and_allocate_dynamic(
-                    page,
-                    &mut self.cross_thread_reclaimed,
-                    enable_encryption,
-                    randomize,
-                )
+                try_allocate_page_local_dynamic(page, enable_encryption, randomize).or_else(|| {
+                    try_reclaim_and_allocate_dynamic(
+                        page,
+                        &mut self.cross_thread_reclaimed,
+                        enable_encryption,
+                        randomize,
+                    )
+                })
             };
             if let Some(block) = block_opt {
+                // SAFETY: `page` is live and exclusively owned by this thread allocator.
                 if unsafe { ((*page).alloc_count as usize) < (*page).max_blocks() } {
                     // Page is no longer full! Move it back to active list.
                     // SAFETY: `page_ptr` is a live `Page` owned by this
@@ -313,7 +301,12 @@ impl<B: HasSegmentPool> ThreadAllocator<B> {
                     unsafe {
                         self.push_owned_segment_dynamic(seg_ptr, enable_encryption);
 
-                        self.set_current_segment(Some(NonNull::new_unchecked(seg_ptr)));
+                        // Do NOT mark the exhausted orphan as `current_segment`
+                        // (`next_page_index = PAGES_PER_SEGMENT`): doing so
+                        // suppresses occupancy-bit clearing and empty-page
+                        // reclamation for the orphan until another segment is
+                        // acquired.
+                        self.set_current_segment(None);
                         self.next_page_index = PAGES_PER_SEGMENT;
 
                         (*seg_ptr).page_linked_mask = 0;
@@ -375,8 +368,15 @@ impl<B: HasSegmentPool> ThreadAllocator<B> {
                         return found_page;
                     }
 
-                    // When no empty page was found, loop back to acquire another
-                    // segment instead of recursing.
+                    // If adoption placed a non-full page onto `active_pages[class]`,
+                    // return it immediately instead of acquiring another segment.
+                    // SAFETY: `class` is validated by caller.
+                    if let Some(active_ptr) = unsafe { *self.active_pages.get_unchecked(class) } {
+                        return active_ptr.as_ptr();
+                    }
+
+                    // When no empty or usable active page was found, loop back
+                    // to acquire another segment instead of recursing.
                 }
                 AcquiredSegment::Free(seg_ptr) => {
                     self.fresh_segments += 1;

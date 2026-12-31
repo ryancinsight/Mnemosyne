@@ -81,7 +81,25 @@ fn policy_fingerprint_does_not_overlap_wake_denominator_and_warm_threshold() {
         const SEGMENT_POOL_WARM_THRESHOLD: usize = 256;
     }
 
+    struct Both;
+    impl private::Sealed for Both {}
+    impl AllocPolicy for Both {
+        const POLICY_NAME: &'static str = "both";
+        const ENABLE_POISONING: bool = false;
+        const ZERO_INITIALIZE: bool = false;
+        const WAKE_DENOMINATOR: u16 = 0x8000;
+        const SEGMENT_POOL_WARM_THRESHOLD: usize = 1;
+    }
+
     assert_ne!(HighWake::POLICY_FINGERPRINT, WarmOne::POLICY_FINGERPRINT);
+    assert_eq!(
+        HighWake::POLICY_FINGERPRINT & WarmOne::POLICY_FINGERPRINT,
+        0
+    );
+    assert_eq!(
+        Both::POLICY_FINGERPRINT,
+        HighWake::POLICY_FINGERPRINT | WarmOne::POLICY_FINGERPRINT
+    );
     assert_ne!(WarmHuge::POLICY_FINGERPRINT, 0);
     assert_eq!(
         (WarmHuge::POLICY_FINGERPRINT >> 21) & 0xFF,

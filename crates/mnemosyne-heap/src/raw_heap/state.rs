@@ -7,6 +7,23 @@ use mnemosyne_core::AllocPolicy;
 use mnemosyne_local::LocalAllocatorSelector;
 use mnemosyne_local::internal::{HasSegmentPool, ThreadAllocator};
 
+pub(super) struct AllocatingGuard<'a>(&'a core::cell::Cell<bool>);
+
+impl<'a> AllocatingGuard<'a> {
+    #[inline(always)]
+    pub(super) fn enter(gate: &'a core::cell::Cell<bool>) -> Self {
+        gate.set(true);
+        Self(gate)
+    }
+}
+
+impl Drop for AllocatingGuard<'_> {
+    #[inline(always)]
+    fn drop(&mut self) {
+        self.0.set(false);
+    }
+}
+
 pub(crate) struct RawHeap<P: AllocPolicy, B: HasSegmentPool + LocalAllocatorSelector<B>> {
     pub(super) allocator: core::cell::UnsafeCell<ThreadAllocator<B>>,
     /// Re-entrancy gate for `allocator`, a sibling rather than a field inside
@@ -17,25 +34,12 @@ pub(crate) struct RawHeap<P: AllocPolicy, B: HasSegmentPool + LocalAllocatorSele
     _policy: core::marker::PhantomData<P>,
 }
 
-// SAFETY: `RawHeap<P, B>` holds a single `UnsafeCell<ThreadAllocator<B>>`
-// and a ZST `PhantomData<P>`. `ThreadAllocator` is the per-thread
-// allocator state (free lists, page lists, current segment); the
-// `UnsafeCell` is what lets `&self` methods take the `&mut
-// ThreadAllocator` the allocation/free paths need. `RawHeap` is not
-// auto-`Send` only because `UnsafeCell<T>: !Sync` denies the auto-derive,
-// not because concurrent access is sound — these methods assume exclusive
-// access to the allocator and perform no internal synchronization.
-//
-// Cross-thread *transfer* is nonetheless sound, and required, because the
-// branded wrapper `Heap<'brand, P, B>` is the only constructor and it
-// confines the heap to one thread at runtime: the `'brand` invariant
-// lifetime is minted exclusively through `thread_local_scope`, whose
-// `ThreadLocalToken` is `!Send + !Sync`, so the heap and its token stay on
-// the spawning thread for the scope's lifetime. `Send` is the necessary
-// trait surface so the heap can move between threads in pathological call
-// patterns; the brand mint, not this impl, is what precludes two threads
-// touching the same `ThreadAllocator` concurrently. This mirrors the
-// `unsafe impl Send for TieredHeap` reasoning in `tiered_heap.rs`.
+// SAFETY: `RawHeap<P, B>` holds an `UnsafeCell<ThreadAllocator<B>>` accessed
+// exclusively through `&self` methods with no internal synchronization.
+// Exclusive cross-thread transfer (`Send`, without `Sync`) is sound because
+// `RawHeap` never dereferences `Segment::owner_allocator` or calls
+// `resolve_owner_slot`, and releases/orphans owned segments on `Drop`.
+// Both `thread_local_scope` and `sync_scope` preserve exclusive ownership.
 unsafe impl<P: AllocPolicy, B: HasSegmentPool + LocalAllocatorSelector<B>> Send for RawHeap<P, B> {}
 
 impl<P: AllocPolicy, B: HasSegmentPool + LocalAllocatorSelector<B>> Default for RawHeap<P, B> {
@@ -77,5 +81,11 @@ impl<P: AllocPolicy, B: HasSegmentPool + LocalAllocatorSelector<B>> RawHeap<P, B
         // test-only accessor, and thread-confinement precludes a concurrent
         // mutator, so the shared reference does not alias a live exclusive one.
         unsafe { (&*self.allocator.get()).stats() }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_reentrant_gate<R>(&self, f: impl FnOnce() -> R) -> R {
+        let _guard = AllocatingGuard::enter(&self.is_allocating);
+        f()
     }
 }

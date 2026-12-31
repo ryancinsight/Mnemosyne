@@ -25,8 +25,12 @@ pub fn try_alloc_cpu<P: AllocPolicy>(class: usize) -> *mut u8 {
 ///
 /// Extracted from `try_alloc_cpu<P>` so StandardPolicy and SecurePolicy — both
 /// non-encrypting — share one instantiation of the ~60-line body.
-#[inline(always)]
+#[cold]
+#[inline(never)]
 fn try_alloc_cpu_raw(class: usize) -> *mut u8 {
+    if class >= mnemosyne_core::constants::NUM_SIZE_CLASSES {
+        return core::ptr::null_mut();
+    }
     if DISABLE_CPU_CACHE.load(Ordering::Relaxed) || !PER_CPU_CACHE_ENABLED.load(Ordering::Relaxed) {
         return core::ptr::null_mut();
     }
@@ -100,7 +104,7 @@ pub fn try_free_cpu(ptr: *mut u8, class: usize, encrypted: bool) -> bool {
         return false;
     }
 
-    if encrypted {
+    if encrypted || class >= mnemosyne_core::constants::NUM_SIZE_CLASSES {
         return false;
     }
 

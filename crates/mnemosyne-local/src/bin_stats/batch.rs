@@ -108,11 +108,12 @@ impl PendingAlloc {
         self.count += 1;
         self.requested_bytes = self.requested_bytes.saturating_add(adjusted_bytes);
         if self.count == FLUSH_BATCH {
-            self.flush(global);
+            self.flush_keep_class(global);
         }
     }
 
-    #[inline]
+    #[cold]
+    #[inline(never)]
     pub(super) fn flush(&mut self, global: &[AllocClassCounters; NUM_SIZE_CLASSES]) {
         if self.count != 0 {
             let current_gen = RESET_GENERATION.load(Ordering::Relaxed);
@@ -131,6 +132,25 @@ impl PendingAlloc {
             self.requested_bytes = 0;
             self.class = EMPTY_CLASS;
         }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn flush_keep_class(&mut self, global: &[AllocClassCounters; NUM_SIZE_CLASSES]) {
+        let current_gen = RESET_GENERATION.load(Ordering::Relaxed);
+        let class_idx = usize::from(self.class);
+        if current_gen == self.generation && class_idx < NUM_SIZE_CLASSES {
+            let entry = &global[class_idx];
+            entry
+                .alloc_count
+                .fetch_add(u64::from(self.count), Ordering::Relaxed);
+            entry
+                .requested_bytes
+                .fetch_add(self.requested_bytes, Ordering::Relaxed);
+        }
+        self.count = 0;
+        self.requested_bytes = 0;
+        self.generation = current_gen;
     }
 }
 
@@ -161,11 +181,12 @@ impl PendingDealloc {
 
         self.count += 1;
         if self.count == FLUSH_BATCH {
-            self.flush(global);
+            self.flush_keep_class(global);
         }
     }
 
-    #[inline]
+    #[cold]
+    #[inline(never)]
     pub(super) fn flush(&mut self, global: &[DeallocClassCounter; NUM_SIZE_CLASSES]) {
         if self.count != 0 {
             let current_gen = RESET_GENERATION.load(Ordering::Relaxed);
@@ -178,6 +199,20 @@ impl PendingDealloc {
             self.count = 0;
             self.class = EMPTY_CLASS;
         }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn flush_keep_class(&mut self, global: &[DeallocClassCounter; NUM_SIZE_CLASSES]) {
+        let current_gen = RESET_GENERATION.load(Ordering::Relaxed);
+        let class_idx = usize::from(self.class);
+        if current_gen == self.generation && class_idx < NUM_SIZE_CLASSES {
+            global[class_idx]
+                .dealloc_count
+                .fetch_add(u64::from(self.count), Ordering::Relaxed);
+        }
+        self.count = 0;
+        self.generation = current_gen;
     }
 }
 

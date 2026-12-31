@@ -162,15 +162,21 @@ impl<T: ScratchElement> AlignedVec<T> {
                     break;
                 }
             }
-            while lo < hi {
+            if lo == hi {
+                break;
+            }
+            // `self[lo]` is already known to fail `predicate`; only scan `(lo, hi)`.
+            let mut found_true = false;
+            while lo + 1 < hi {
                 hi -= 1;
-                // SAFETY: `hi < self.len`.
+                // SAFETY: `lo < hi < self.len`.
                 let elem = unsafe { core::ptr::read(self.ptr.add(hi)) };
                 if predicate(&elem) {
+                    found_true = true;
                     break;
                 }
             }
-            if lo >= hi {
+            if !found_true {
                 break;
             }
             // SAFETY: lo and hi are distinct valid indices.

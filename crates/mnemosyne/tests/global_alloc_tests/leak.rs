@@ -78,6 +78,19 @@ fn test_leak_detector_integration() {
         // Verify the file was created and contains the backtrace info.
         let content = std::fs::read_to_string(&path).expect("failed to read leak report");
         assert!(
+            content.contains("Leak of 64 bytes at "),
+            "Leak report missing expected byte size entry: {}",
+            content
+        );
+        assert!(
+            content.contains("  #0: "),
+            "Leak report missing frame #0: {}",
+            content
+        );
+        // Workspace `[profile.release]` sets `strip = "symbols"` and `debug = false`,
+        // so symbol names are only resolvable in debug-assert/unstripped builds.
+        #[cfg(debug_assertions)]
+        assert!(
             content.contains("do_integration_alloc"),
             "Stack trace missing integration test function symbol: {}",
             content

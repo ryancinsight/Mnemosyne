@@ -26,16 +26,12 @@ pub const fn size_to_class_nonzero(size: usize) -> Option<usize> {
     if size > MAX_SMALL_ALLOC_SIZE {
         return None;
     }
-    // Every class size is a multiple of `MIN_BLOCK_SIZE`, so a request rounded
-    // up to the next multiple of 16 lands in the same class as the request
-    // itself. Indexing by that 16-byte granule keeps the table at one entry
-    // per granule (1 KiB at a 16 KiB ceiling) instead of one per byte.
-    let class = SIZE_TO_CLASS[size.div_ceil(MIN_BLOCK_SIZE)];
-    if class == u8::MAX {
-        None
-    } else {
-        Some(class as usize)
-    }
+    // Every class size is a multiple of `MIN_BLOCK_SIZE` (16, asserted at
+    // compile time in `tables.rs`), and `size <= MAX_SMALL_ALLOC_SIZE` keeps
+    // `size + 15` overflow-free. All entries in `SIZE_TO_CLASS` are compile-time
+    // asserted to be `< NUM_SIZE_CLASSES`.
+    let class = SIZE_TO_CLASS[(size + (MIN_BLOCK_SIZE - 1)) >> 4];
+    Some(class as usize)
 }
 
 /// Returns the rounded size-class block size for a given allocation size.

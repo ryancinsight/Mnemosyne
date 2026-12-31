@@ -164,17 +164,19 @@ impl DefaultBackend {
 // return unique page-aligned anonymous private mappings, deallocate returns
 // true only on munmap == 0, and advisory/guard ops keep the mapping reserved.
 unsafe impl mnemosyne_core::MemoryBackend for DefaultBackend {
-    const SUPPORTS_PAGE_RESET: bool = cfg!(any(
-        target_os = "linux",
-        target_os = "macos",
-        target_os = "freebsd"
-    ));
+    const SUPPORTS_PAGE_RESET: bool = !cfg!(miri)
+        && cfg!(any(
+            target_os = "linux",
+            target_os = "macos",
+            target_os = "freebsd"
+        ));
     const SUPPORTS_MAKE_GUARD: bool = true;
-    const SUPPORTS_DECOMMIT: bool = cfg!(any(
-        target_os = "linux",
-        target_os = "macos",
-        target_os = "freebsd"
-    ));
+    const SUPPORTS_DECOMMIT: bool = !cfg!(miri)
+        && cfg!(any(
+            target_os = "linux",
+            target_os = "macos",
+            target_os = "freebsd"
+        ));
 
     /// Allocates virtual memory pages of the given size.
     ///
@@ -219,15 +221,15 @@ unsafe impl mnemosyne_core::MemoryBackend for DefaultBackend {
     ///
     /// The `ptr` must be the exact base address returned by `allocate` and
     /// cannot be used after release.
+    #[inline]
     unsafe fn deallocate(ptr: *mut u8, size: usize) -> bool {
-        if ptr.is_null() {
+        if ptr.is_null() || size == 0 {
             return false;
         }
         let _errno = mnemosyne_core::os::ErrnoGuard::save();
         // SAFETY: Raw system call to munmap. The ptr must point to a valid mapped region
         // of the specified size.
         let res = unsafe { munmap(ptr as *mut c_void, size) };
-        debug_assert_eq!(res, 0, "munmap failed");
         res == 0
     }
 
@@ -262,11 +264,11 @@ unsafe impl mnemosyne_core::MemoryBackend for DefaultBackend {
         #[cfg(all(target_os = "linux", not(miri)))]
         {
             let _errno = mnemosyne_core::os::ErrnoGuard::save();
-            // THP guard: prefer MADV_FREE for sub-THP-unit ranges so the kernel
-            // does not need to split a 2MB huge page.  Full-segment resets
-            // (size >= SEGMENT_SIZE, SEGMENT_ALIGN-aligned base) are always
-            // THP-safe and use MADV_DONTNEED for guaranteed zeroing.
-            let is_full_segment = size >= SEGMENT_SIZE && ptr.addr().is_multiple_of(SEGMENT_SIZE);
+            // THP guard: prefer MADV_FREE for ranges that are not exact
+            // THP-unit multiples so the kernel does not split a trailing 2MB
+            // huge page.
+            let is_full_segment =
+                size.is_multiple_of(SEGMENT_SIZE) && ptr.addr().is_multiple_of(SEGMENT_SIZE);
             // Sub-THP range: lazy purge avoids THP splitting when supported.
             // SAFETY: caller guarantees `ptr` is page-aligned inside an
             // active mapping and `size` is a non-zero multiple of the

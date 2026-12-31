@@ -33,13 +33,18 @@ unsafe impl MemoryBackend for DefaultBackend {
     ///
     /// `size` must be non-zero and page-aligned, as required by
     /// [`MemoryBackend::allocate`].
+    #[inline]
     unsafe fn allocate(size: usize) -> *mut u8 {
+        if size == 0 {
+            return core::ptr::null_mut();
+        }
         let Ok(layout) = Layout::from_size_align(size, mnemosyne_core::PAGE_ALIGN) else {
             return core::ptr::null_mut();
         };
         // SAFETY: the caller supplies the non-zero, page-aligned size required
-        // by the trait contract; `layout` carries the matching alignment.
-        unsafe { alloc::alloc::alloc(layout) }
+        // by the trait contract; `layout` carries the matching alignment and
+        // `alloc_zeroed` matches the OS-zeroed page assumption.
+        unsafe { alloc::alloc::alloc_zeroed(layout) }
     }
 
     /// Releases memory previously returned by [`MemoryBackend::allocate`].
@@ -48,8 +53,9 @@ unsafe impl MemoryBackend for DefaultBackend {
     ///
     /// `ptr` must be a live allocation returned by this backend, and `size`
     /// must be the original page-aligned allocation size.
+    #[inline]
     unsafe fn deallocate(ptr: *mut u8, size: usize) -> bool {
-        if ptr.is_null() {
+        if ptr.is_null() || size == 0 {
             return false;
         }
         let Ok(layout) = Layout::from_size_align(size, mnemosyne_core::PAGE_ALIGN) else {

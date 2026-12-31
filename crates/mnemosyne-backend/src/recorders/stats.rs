@@ -8,19 +8,52 @@
 
 use core::sync::atomic::{AtomicUsize, Ordering};
 
-static CURRENT_MAPPED_BYTES: AtomicUsize = AtomicUsize::new(0);
-static PEAK_MAPPED_BYTES: AtomicUsize = AtomicUsize::new(0);
-static MAP_CALLS: AtomicUsize = AtomicUsize::new(0);
-static UNMAP_CALLS: AtomicUsize = AtomicUsize::new(0);
-static PAGE_RESET_CALLS: AtomicUsize = AtomicUsize::new(0);
-static PAGE_RESET_BYTES: AtomicUsize = AtomicUsize::new(0);
-static GUARD_INSTALL_CALLS: AtomicUsize = AtomicUsize::new(0);
-static GUARD_INSTALL_BYTES: AtomicUsize = AtomicUsize::new(0);
-static DECOMMIT_CALLS: AtomicUsize = AtomicUsize::new(0);
-static DECOMMIT_BYTES: AtomicUsize = AtomicUsize::new(0);
+#[cfg_attr(any(target_arch = "aarch64", target_arch = "x86_64"), repr(align(128)))]
+#[cfg_attr(
+    not(any(target_arch = "aarch64", target_arch = "x86_64")),
+    repr(align(64))
+)]
+struct PaddedCounter(AtomicUsize);
+
+impl PaddedCounter {
+    const fn new() -> Self {
+        Self(AtomicUsize::new(0))
+    }
+
+    #[inline(always)]
+    fn fetch_add(&self, val: usize, order: Ordering) -> usize {
+        self.0.fetch_add(val, order)
+    }
+
+    #[inline(always)]
+    fn fetch_sub(&self, val: usize, order: Ordering) -> usize {
+        self.0.fetch_sub(val, order)
+    }
+
+    #[inline(always)]
+    fn fetch_max(&self, val: usize, order: Ordering) -> usize {
+        self.0.fetch_max(val, order)
+    }
+
+    #[inline(always)]
+    fn load(&self, order: Ordering) -> usize {
+        self.0.load(order)
+    }
+}
+
+static CURRENT_MAPPED_BYTES: PaddedCounter = PaddedCounter::new();
+static PEAK_MAPPED_BYTES: PaddedCounter = PaddedCounter::new();
+static MAP_CALLS: PaddedCounter = PaddedCounter::new();
+static UNMAP_CALLS: PaddedCounter = PaddedCounter::new();
+static PAGE_RESET_CALLS: PaddedCounter = PaddedCounter::new();
+static PAGE_RESET_BYTES: PaddedCounter = PaddedCounter::new();
+static GUARD_INSTALL_CALLS: PaddedCounter = PaddedCounter::new();
+static GUARD_INSTALL_BYTES: PaddedCounter = PaddedCounter::new();
+static DECOMMIT_CALLS: PaddedCounter = PaddedCounter::new();
+static DECOMMIT_BYTES: PaddedCounter = PaddedCounter::new();
 /// Bytes decommitted with MADV_FREE (lazy, no IPI) — subset of DECOMMIT_BYTES.
-static PURGE_BYTES: AtomicUsize = AtomicUsize::new(0);
-static HUGEPAGE_HINT_CALLS: AtomicUsize = AtomicUsize::new(0);
+static PURGE_BYTES: PaddedCounter = PaddedCounter::new();
+static HUGEPAGE_HINT_CALLS: PaddedCounter = PaddedCounter::new();
 
 /// Snapshot of OS mappings requested by Mnemosyne.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -43,7 +76,7 @@ pub struct BackendMemoryStats {
     /// Against [`Self::unmap_calls`], a persistent gap is expected rather
     /// than a leak: decay deliberately retains cold segments for reuse.
     pub map_calls: usize,
-    /// Number of successful unmap requests to the OS.
+    /// Number of unmap requests attempted against the OS (includes failed calls).
     pub unmap_calls: usize,
     /// Number of `page_reset` calls that the OS confirmed.
     ///
@@ -97,7 +130,7 @@ pub struct BackendMemoryStats {
 /// perform exactly these two relaxed increments; sharing the body removes the
 /// duplication while keeping each public recorder a clearly-named function.
 #[inline(always)]
-fn record_counter_and_bytes(calls: &AtomicUsize, bytes: &AtomicUsize, size: usize) {
+fn record_counter_and_bytes(calls: &PaddedCounter, bytes: &PaddedCounter, size: usize) {
     calls.fetch_add(1, Ordering::Relaxed);
     bytes.fetch_add(size, Ordering::Relaxed);
 }
@@ -105,7 +138,9 @@ fn record_counter_and_bytes(calls: &AtomicUsize, bytes: &AtomicUsize, size: usiz
 #[inline]
 pub(crate) fn record_map(size: usize) {
     MAP_CALLS.fetch_add(1, Ordering::Relaxed);
-    let current = CURRENT_MAPPED_BYTES.fetch_add(size, Ordering::Relaxed) + size;
+    let current = CURRENT_MAPPED_BYTES
+        .fetch_add(size, Ordering::Relaxed)
+        .wrapping_add(size);
     if current > PEAK_MAPPED_BYTES.load(Ordering::Relaxed) {
         PEAK_MAPPED_BYTES.fetch_max(current, Ordering::Relaxed);
     }

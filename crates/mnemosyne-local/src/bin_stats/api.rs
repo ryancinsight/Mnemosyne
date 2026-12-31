@@ -127,16 +127,41 @@ pub fn flush_tls_stats() {
 /// One-line human-readable summary of process-wide bin stats.
 #[must_use]
 pub fn summary_line() -> std::string::String {
-    let total_allocs = total_alloc_count();
-    let live = total_live_bytes();
-    let int_frag = total_internal_fragmentation();
-    match hottest_class() {
+    let snapshots = all_bin_snapshots();
+    let total_allocs: u64 = snapshots
+        .iter()
+        .map(|s| s.alloc_count)
+        .fold(0, u64::saturating_add);
+    let live: u64 = snapshots
+        .iter()
+        .map(BinSnapshot::live_bytes)
+        .fold(0, u64::saturating_add);
+    let alloc_bytes: u64 = snapshots
+        .iter()
+        .map(|s| s.alloc_bytes)
+        .fold(0, u64::saturating_add);
+    let requested_bytes: u64 = snapshots
+        .iter()
+        .map(|s| s.requested_bytes)
+        .fold(0, u64::saturating_add);
+    let int_frag_pct = if alloc_bytes == 0 || requested_bytes == 0 {
+        0.0
+    } else {
+        (alloc_bytes.saturating_sub(requested_bytes) as f64 / alloc_bytes as f64).min(1.0) * 100.0
+    };
+    let hottest = snapshots
+        .iter()
+        .enumerate()
+        .filter(|(_, s)| s.alloc_count > 0)
+        .max_by_key(|(_, s)| s.alloc_count)
+        .map(|(cls, _)| cls);
+    match hottest {
         Some(cls) => std::format!(
-            "allocs={total_allocs} live_bytes={live} int_frag={int_frag:.1}% hottest_class={cls}({}b)",
+            "allocs={total_allocs} live_bytes={live} int_frag={int_frag_pct:.1}% hottest_class={cls}({}b)",
             class_to_size(cls)
         ),
         None => std::format!(
-            "allocs={total_allocs} live_bytes={live} int_frag={int_frag:.1}% hottest_class=none"
+            "allocs={total_allocs} live_bytes={live} int_frag={int_frag_pct:.1}% hottest_class=none"
         ),
     }
 }

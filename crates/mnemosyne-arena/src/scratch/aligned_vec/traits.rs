@@ -8,6 +8,7 @@ use super::AlignedVec;
 use super::ScratchElement;
 
 impl<T: ScratchElement> Drop for AlignedVec<T> {
+    #[inline]
     fn drop(&mut self) {
         if self.capacity > 0 {
             let layout = Self::layout_for(self.capacity);
@@ -30,17 +31,15 @@ impl<T: ScratchElement + core::fmt::Debug> core::fmt::Debug for AlignedVec<T> {
 }
 
 impl<T: ScratchElement> Clone for AlignedVec<T> {
+    #[inline]
     fn clone(&self) -> Self {
         Self::from_slice(self.as_slice())
     }
 
+    #[inline]
     fn clone_from(&mut self, source: &Self) {
-        if self.capacity == source.len {
-            self.clear();
-            self.extend_from_slice(source.as_slice());
-        } else {
-            *self = source.clone();
-        }
+        self.clear();
+        self.extend_from_slice(source.as_slice());
     }
 }
 
@@ -52,12 +51,14 @@ impl<T: ScratchElement> Default for AlignedVec<T> {
 }
 
 impl<T: ScratchElement + PartialEq> PartialEq for AlignedVec<T> {
+    #[inline]
     fn eq(&self, other: &Self) -> bool {
         self.as_slice() == other.as_slice()
     }
 }
 
 impl<T: ScratchElement + PartialEq> PartialEq<[T]> for AlignedVec<T> {
+    #[inline]
     fn eq(&self, other: &[T]) -> bool {
         self.as_slice() == other
     }

@@ -21,7 +21,9 @@ impl<B: HasSegmentPool, S: TlsSlotAccess<B>> TlsProvider<B> for NightlyTls<B, S>
         #[cfg(nightly_tls_active)]
         {
             S::get_slot_nightly(|slot| {
-                S::arm_thread_exit(slot);
+                if !S::try_arm_thread_exit(slot) {
+                    return None;
+                }
                 // SAFETY: `allocator_ptr` returns this slot's own live address.
                 unsafe { LocalAllocatorSlot::<B>::with_allocator(slot.allocator_ptr(), f) }
             })
@@ -40,6 +42,9 @@ impl<B: HasSegmentPool, S: TlsSlotAccess<B>> TlsProvider<B> for NightlyTls<B, S>
         #[cfg(nightly_tls_active)]
         {
             S::get_slot_nightly(|slot| {
+                if !S::try_arm_thread_exit(slot) {
+                    return None;
+                }
                 // SAFETY: `allocator_ptr` returns this slot's own live address,
                 // and the caller's no-re-entry contract is forwarded unchanged.
                 unsafe {
@@ -63,7 +68,9 @@ impl<B: HasSegmentPool, S: TlsSlotAccess<B>> TlsProvider<B> for NightlyTls<B, S>
                 ptr
             } else {
                 S::get_slot_nightly(|slot| {
-                    S::arm_thread_exit(slot);
+                    if !S::try_arm_thread_exit(slot) {
+                        return core::ptr::null_mut();
+                    }
                     let alloc_ptr = slot.allocator_ptr();
                     S::set_quick_allocator_ptr(alloc_ptr);
                     alloc_ptr

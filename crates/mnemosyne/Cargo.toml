@@ -1,7 +1,7 @@
 [package]
 name = "mnemosyne-memory"
 license = "MIT OR Apache-2.0"
-version = "0.17.0"
+version = "0.17.1"
 edition = "2024"
 rust-version.workspace = true
 repository.workspace = true
@@ -15,23 +15,29 @@ categories.workspace = true
 name = "mnemosyne"
 
 [dependencies]
-mnemosyne-local = { path = "../mnemosyne-local", version = "0.14.0" }
-mnemosyne-heap = { path = "../mnemosyne-heap", version = "0.14.0", optional = true }
-mnemosyne-arena = { path = "../mnemosyne-arena", version = "0.14.0" }
-mnemosyne-backend = { path = "../mnemosyne-backend", version = "0.11.0" }
-mnemosyne-core = { package = "mnemosyne-memory-core", path = "../mnemosyne-core", version = "0.9.0" }
-mnemosyne-decay = { path = "../mnemosyne-decay", version = "0.10.0" }
-mnemosyne-prof = { path = "../mnemosyne-prof", version = "0.8.0" }
+mnemosyne-local = { path = "../mnemosyne-local", version = "0.14.1" }
+mnemosyne-heap = { path = "../mnemosyne-heap", version = "0.14.1", optional = true }
+mnemosyne-arena = { path = "../mnemosyne-arena", version = "0.14.1" }
+mnemosyne-backend = { path = "../mnemosyne-backend", version = "0.11.1" }
+mnemosyne-core = { package = "mnemosyne-memory-core", path = "../mnemosyne-core", version = "0.9.1" }
+mnemosyne-decay = { path = "../mnemosyne-decay", version = "0.10.1" }
+mnemosyne-prof = { path = "../mnemosyne-prof", version = "0.8.1" }
 eunomia = { workspace = true, optional = true }
 
 [dev-dependencies]
 # The integration tests reset the profiler through the gated hook.
-mnemosyne-prof = { path = "../mnemosyne-prof", version = "0.8.0", features = ["test-hooks"] }
+mnemosyne-prof = { path = "../mnemosyne-prof", version = "0.8.1", features = ["test-hooks"] }
 
 [features]
 default = ["mnemosyne-memory", "std_tls"]
 ## Test-only request telemetry, independent of successful allocation accounting.
 allocation-attempts = []
+## Opt-in process-wide (cross-thread) allocation counting for parallel test harnesses.
+counting-process = []
+## Opt-in per-thread allocation size recording for bounded-buffer test contracts.
+counting-sizes = []
+## Opt-in pointer-identity allocation ledger for global + direct Mnemosyne footprint attribution.
+counting-ledger = []
 mnemosyne-memory = ["branded"]
 branded = ["dep:mnemosyne-heap"]
 nightly_tls = ["mnemosyne-local/nightly_tls", "mnemosyne-prof/nightly_tls"]

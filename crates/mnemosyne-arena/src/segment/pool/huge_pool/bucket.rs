@@ -51,11 +51,16 @@ pub(crate) const fn huge_bucket_index(size: usize) -> usize {
 /// satisfies an upper-band request, so exact-bucket lookup walks the request's
 /// own band first; a shorter mapping can still hold the payload when its base
 /// address needed little alignment room.
+/// Midpoint separating the lower and upper bands of `bucket_idx`.
+#[inline(always)]
+pub(super) const fn huge_bucket_midpoint(bucket_idx: usize) -> usize {
+    let lower_bound = 1usize << (bucket_idx + 13);
+    lower_bound + lower_bound / 2
+}
+
 #[inline(always)]
 pub(super) const fn huge_bucket_band(size: usize, bucket_idx: usize) -> HugeBucketBand {
-    let lower_bound = 1usize << (bucket_idx + 13);
-    let midpoint = lower_bound + lower_bound / 2;
-    if size > midpoint {
+    if size > huge_bucket_midpoint(bucket_idx) {
         HugeBucketBand::Upper
     } else {
         HugeBucketBand::Lower

@@ -18,9 +18,22 @@ impl<T: ScratchElement> AlignedVec<T> {
     #[inline]
     #[must_use]
     pub fn zeroed(len: usize) -> Self {
-        let mut v = Self::with_capacity(len);
-        v.ensure_len(len);
-        v
+        if len == 0 {
+            return Self::dangling();
+        }
+        let layout = Self::layout_for(len);
+        // SAFETY: `len != 0` and `layout_for` clamps byte size to >= 1. Using
+        // `alloc_zeroed` avoids eagerly faulting and double-zeroing fresh pages.
+        let ptr = unsafe { alloc::alloc::alloc_zeroed(layout) } as *mut T;
+        if ptr.is_null() {
+            alloc::alloc::handle_alloc_error(layout);
+        }
+        Self {
+            ptr,
+            len,
+            capacity: len,
+            _phantom: core::marker::PhantomData,
+        }
     }
 
     /// Ensures capacity for at least `min_len` elements. Only grows; never
@@ -196,6 +209,11 @@ impl<T: ScratchElement> AlignedVec<T> {
     /// contiguous source slice is available.
     #[inline]
     pub fn extend_from_iter(&mut self, iter: impl IntoIterator<Item = T>) {
+        let iter = iter.into_iter();
+        let (lower, _) = iter.size_hint();
+        if lower > 0 {
+            self.reserve(lower);
+        }
         for value in iter {
             self.push(value);
         }
@@ -240,6 +258,7 @@ impl<T: ScratchElement> Iterator for Drain<'_, T> {
 impl<T: ScratchElement> ExactSizeIterator for Drain<'_, T> {}
 
 impl<T: ScratchElement> Drop for Drain<'_, T> {
+    #[inline]
     fn drop(&mut self) {
         let drain_len = self.end - self.start;
         if drain_len == 0 {

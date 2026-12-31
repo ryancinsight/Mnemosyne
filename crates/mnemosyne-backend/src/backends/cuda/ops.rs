@@ -105,6 +105,9 @@ pub(super) unsafe fn cuda_allocate<Ops: CudaAllocOps>(size: usize) -> *mut u8 {
 /// `ptr` must satisfy the `MemoryBackend::deallocate` contract.
 #[inline]
 pub(super) unsafe fn cuda_deallocate<Ops: CudaAllocOps>(ptr: *mut u8) -> bool {
+    if ptr.is_null() {
+        return false;
+    }
     if !unregister_cuda_ptr_in(Ops::registry(), ptr) {
         return false;
     }

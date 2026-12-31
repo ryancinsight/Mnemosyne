@@ -114,17 +114,18 @@ pub unsafe extern "C" fn calloc(nmemb: usize, size: usize) -> *mut c_void {
         return core::ptr::null_mut();
     };
     let request = if total == 0 { 1 } else { total };
-    // SAFETY: MALLOC_ALIGN is a valid alignment; thread_alloc returns null on failure.
-    let ptr =
-        unsafe { thread_alloc::<StandardPolicy, MemoryBackendWrapper>(request, MALLOC_ALIGN) };
+    // SAFETY: MALLOC_ALIGN is a valid alignment; `thread_alloc_zeroed_layout`
+    // avoids eager page-faulting memset on fresh OS mappings.
+    let ptr = unsafe {
+        mnemosyne_local::thread_alloc_zeroed_layout::<StandardPolicy, MemoryBackendWrapper>(
+            request,
+            MALLOC_ALIGN,
+        )
+    };
     if ptr.is_null() {
         set_errno(ENOMEM);
         return core::ptr::null_mut();
     }
-    // Zero only the requested span. The user observes `total` bytes;
-    // the size-class slack beyond it is irrelevant to the caller.
-    // SAFETY: ptr is valid for writes of `total` bytes (<= request when total > 0).
-    unsafe { core::ptr::write_bytes(ptr, 0, total) };
     ptr.cast::<c_void>()
 }
 
@@ -167,20 +168,15 @@ pub unsafe extern "C" fn realloc(ptr: *mut c_void, new_size: usize) -> *mut c_vo
 
     // SAFETY: `is_owned_ptr` confirmed `ptr` falls inside a live registered mapping.
     let current_usable = unsafe { usable_size(ptr.cast::<u8>()) };
-    if new_size <= current_usable {
-        // The existing block already satisfies the request.
+    if new_size <= current_usable && new_size >= current_usable / 2 {
+        // The existing block satisfies the request without excessive slack.
         return ptr;
     }
 
     // SAFETY: `malloc` sets `errno = ENOMEM` on failure.
     let new_ptr = unsafe { malloc(new_size) };
     if !new_ptr.is_null() {
-        // C semantics: preserve the lesser of the old usable region and the
-        // new size. The `new_size <= current_usable` case already returned
-        // above, so here `new_size > current_usable` and
-        // `min(current_usable, new_size)` is exactly `current_usable` — copy
-        // the whole old usable region (a C caller may have written all of it).
-        let copy_len = current_usable;
+        let copy_len = current_usable.min(new_size);
         // SAFETY: both pointers are valid for `copy_len` bytes and do not
         // overlap (malloc returned a fresh block).
         unsafe {

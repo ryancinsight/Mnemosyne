@@ -39,6 +39,9 @@ impl<P: AllocPolicy, B: HasSegmentPool + LocalAllocatorSelector<B>> RawHeap<P, B
             }
             return core::ptr::null_mut();
         }
+        if P::MAX_ALLOC_SIZE_LIMIT != 0 && new_size > P::MAX_ALLOC_SIZE_LIMIT {
+            return core::ptr::null_mut();
+        }
         if ptr.is_null() {
             return self.alloc(new_layout);
         }

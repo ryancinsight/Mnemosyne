@@ -1,4 +1,10 @@
-static OPTIONS_INIT: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+use core::sync::atomic::{AtomicU8, Ordering};
+
+const OPTIONS_UNINIT: u8 = 0;
+const OPTIONS_INITING: u8 = 1;
+const OPTIONS_DONE: u8 = 2;
+
+static OPTIONS_INIT: AtomicU8 = AtomicU8::new(OPTIONS_UNINIT);
 
 #[cfg(any(miri, target_arch = "wasm32"))]
 fn get_env_var_stack(_name: &str, _buf: &mut [u8]) -> Option<usize> {
@@ -100,7 +106,7 @@ fn parse_env_bool(name: &str) -> Option<bool> {
 /// only on the first call.
 #[inline(always)]
 pub fn ensure_options_initialized() {
-    if !OPTIONS_INIT.load(core::sync::atomic::Ordering::Acquire) {
+    if OPTIONS_INIT.load(Ordering::Acquire) != OPTIONS_DONE {
         init_options_from_env();
     }
 }
@@ -108,7 +114,20 @@ pub fn ensure_options_initialized() {
 #[cold]
 #[inline(never)]
 fn init_options_from_env() {
-    if OPTIONS_INIT.swap(true, core::sync::atomic::Ordering::Acquire) {
+    if OPTIONS_INIT
+        .compare_exchange(
+            OPTIONS_UNINIT,
+            OPTIONS_INITING,
+            Ordering::AcqRel,
+            Ordering::Acquire,
+        )
+        .is_err()
+    {
+        // Another thread is initializing (or already finished); wait until
+        // DONE is published with Release ordering before reading options.
+        while OPTIONS_INIT.load(Ordering::Acquire) == OPTIONS_INITING {
+            core::hint::spin_loop();
+        }
         return;
     }
 
@@ -117,22 +136,19 @@ fn init_options_from_env() {
             parsed,
             mnemosyne_core::constants::MAX_RETAINED_SEGMENTS_LIMIT,
         );
-        mnemosyne_core::options::MAX_RETAINED_SEGMENTS
-            .store(clamped, core::sync::atomic::Ordering::Release);
+        mnemosyne_core::options::MAX_RETAINED_SEGMENTS.store(clamped, Ordering::Release);
     }
 
     if let Some(parsed) = parse_env_bool("MNEMOSYNE_ENABLE_HUGEPAGE_HINT") {
-        mnemosyne_core::options::ENABLE_HUGEPAGE_HINT
-            .store(parsed, core::sync::atomic::Ordering::Release);
+        mnemosyne_core::options::ENABLE_HUGEPAGE_HINT.store(parsed, Ordering::Release);
     }
 
+    let mut start_decay = false;
     if let Some(parsed) = parse_env_usize("MNEMOSYNE_PURGE_CADENCE_MS") {
         mnemosyne_core::options::store_purge_cadence(core::time::Duration::from_millis(
             parsed as u64,
         ));
-        if parsed > 0 {
-            mnemosyne_decay::init_decay_engine();
-        }
+        start_decay = parsed > 0;
     }
 
     if let Some(true) = parse_env_bool("MNEMOSYNE_PROF") {
@@ -142,6 +158,13 @@ fn init_options_from_env() {
 
     if let Some(true) = parse_env_bool("MNEMOSYNE_LEAK_DETECTOR") {
         mnemosyne_prof::enable_leak_detector();
+    }
+
+    // Publish DONE *before* spawning the decay thread so thread creation
+    // allocating through `Mnemosyne` cannot spin-deadlock on OPTIONS_INITING.
+    OPTIONS_INIT.store(OPTIONS_DONE, Ordering::Release);
+    if start_decay {
+        mnemosyne_decay::init_decay_engine();
     }
 }
 
@@ -153,7 +176,7 @@ fn init_options_from_env() {
 /// 0.16.0. Reaching for it outside a test means resetting global tuning under
 /// a running allocator, including re-arming environment parsing.
 pub(crate) fn reset_options_state() {
-    OPTIONS_INIT.store(false, core::sync::atomic::Ordering::Release);
+    OPTIONS_INIT.store(OPTIONS_UNINIT, Ordering::Release);
     mnemosyne_core::options::MAX_RETAINED_SEGMENTS.store(
         mnemosyne_core::constants::MAX_RETAINED_SEGMENTS_LIMIT,
         core::sync::atomic::Ordering::Release,
@@ -189,5 +212,5 @@ fn reset_profiler() {
 /// is that cross-crate seam rather than something a consumer calls directly.
 #[doc(hidden)]
 pub fn mark_options_initialized() {
-    OPTIONS_INIT.store(true, core::sync::atomic::Ordering::Release);
+    OPTIONS_INIT.store(OPTIONS_DONE, Ordering::Release);
 }

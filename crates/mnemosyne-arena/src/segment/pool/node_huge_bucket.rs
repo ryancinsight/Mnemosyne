@@ -4,10 +4,39 @@
 //! node and decides what to retain; these types are the storage it decides
 //! over, and they know nothing about that policy.
 
-use super::cache_aligned::CacheAlignedAtomicUsize;
 use super::huge_pool::HUGE_SIZE_BUCKETS;
 use super::tagged_stack::TaggedSegmentStack;
+use core::sync::atomic::{AtomicUsize, Ordering};
 use mnemosyne_core::types::Segment;
+
+/// Co-mutated retained block and byte totals packed onto one 64-byte line so
+/// every push/pop/purge dirties one cache line instead of two.
+#[repr(C, align(64))]
+pub(crate) struct NodeHugeTotals {
+    pub(crate) count: AtomicUsize,
+    pub(crate) bytes: AtomicUsize,
+}
+
+impl NodeHugeTotals {
+    pub(crate) const fn new() -> Self {
+        Self {
+            count: AtomicUsize::new(0),
+            bytes: AtomicUsize::new(0),
+        }
+    }
+
+    #[inline(always)]
+    pub(crate) fn add(&self, block_size: usize) {
+        self.count.fetch_add(1, Ordering::Relaxed);
+        self.bytes.fetch_add(block_size, Ordering::Relaxed);
+    }
+
+    #[inline(always)]
+    pub(crate) fn sub(&self, count: usize, block_size: usize) {
+        self.count.fetch_sub(count, Ordering::Relaxed);
+        self.bytes.fetch_sub(block_size, Ordering::Relaxed);
+    }
+}
 
 /// Number of ordered bands within one logarithmic huge-size bucket.
 pub(super) const HUGE_BUCKET_BANDS: usize = 2;
@@ -78,30 +107,14 @@ impl NodeHugeBucket {
         (!popped.is_null()).then_some(popped)
     }
 
-    /// Splices a pre-linked chain of `len` segments onto one ordered-band stack
-    /// in a single tagged CAS, preserving the chain's `head → tail` order at
-    /// the top of the stack.
-    ///
-    /// # Safety
-    ///
-    /// Same contract as [`TaggedSegmentStack::push_chain`]: `head`/`tail` are
-    /// non-null, exclusively-owned segments linked through `next_free_segment`
-    /// with `tail` reached from `head` in exactly `len - 1` hops; ownership of
-    /// every chain node transfers to this bucket. `retained_bytes` must equal
-    /// the sum of the page-0 block sizes for all chain nodes.
+    /// Unlinks the first segment matching `fits` under a single lock acquisition.
     #[inline]
-    pub(super) unsafe fn push_chain(
+    pub(super) fn pop_matching(
         &self,
         band: HugeBucketBand,
-        head: *mut Segment,
-        tail: *mut Segment,
-        len: usize,
-        retained_bytes: usize,
-    ) {
-        // SAFETY: forwarded contract — see this method's `# Safety`.
-        unsafe {
-            self.stacks[band.index()].push_chain_with_bytes(head, tail, len, retained_bytes);
-        }
+        fits: &impl Fn(*mut Segment) -> bool,
+    ) -> Option<*mut Segment> {
+        self.stacks[band.index()].pop_matching_with_bytes(fits)
     }
 
     #[inline(always)]
@@ -127,10 +140,8 @@ impl Default for NodeHugeBucket {
 /// A reclamation-safe pool of cached huge allocations for a single NUMA node.
 pub struct NodeHugePool {
     pub(crate) buckets: [NodeHugeBucket; HUGE_SIZE_BUCKETS],
-    pub(crate) total_count: CacheAlignedAtomicUsize,
-    /// Advisory total bytes of huge blocks retained on this node, maintained
-    /// with one `Relaxed` add/sub alongside every `total_count` update.
-    pub(crate) total_bytes: CacheAlignedAtomicUsize,
+    /// Co-mutated retained block and byte counts sharing one cache line.
+    pub(crate) totals: NodeHugeTotals,
 }
 
 impl Default for NodeHugePool {
@@ -145,8 +156,7 @@ impl NodeHugePool {
     pub const fn new() -> Self {
         Self {
             buckets: [const { NodeHugeBucket::new() }; HUGE_SIZE_BUCKETS],
-            total_count: CacheAlignedAtomicUsize::new(0),
-            total_bytes: CacheAlignedAtomicUsize::new(0),
+            totals: NodeHugeTotals::new(),
         }
     }
 }

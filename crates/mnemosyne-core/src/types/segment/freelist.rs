@@ -53,8 +53,10 @@ impl Segment {
         if page_index >= PAGES_PER_SEGMENT {
             abort_on_corruption("free-list cookie page index out of range");
         }
-        // SAFETY: the guards above discharge the precondition on `segment`.
-        if !unsafe { Self::free_list_mode_matches(segment, encrypted) } {
+        // SAFETY: `assert_segment_ptr` above discharged the null and alignment
+        // preconditions on `segment`; read the mode flag directly to avoid a
+        // redundant second `assert_segment_ptr` inside `free_list_mode_matches`.
+        if unsafe { Self::free_list_encrypted(segment) } != encrypted {
             abort_on_corruption(
                 "free-list mode mismatch: raw/decode path does not match the segment",
             );
@@ -83,11 +85,9 @@ impl Segment {
     /// The const `P::ENABLE_FREE_LIST_ENCRYPTION` const-propagates into
     /// [`Segment::cookie_for_dynamic`], so the branch resolves at compile time.
     ///
-    /// Debug builds additionally enforce that the static policy agrees with
-    /// this segment's recorded mode. This remains a diagnostic guard for
-    /// lower-level direct `ThreadAllocator` callers; the public thread-local
-    /// selector prevents the mismatch by assigning each mode its own cache.
-    /// Release builds compile the check out.
+    /// Unconditionally enforces that the static policy agrees with this
+    /// segment's recorded mode inside [`Segment::cookie_for_dynamic`] after
+    /// validating `segment` for null/alignment and `page_index` bounds.
     ///
     /// # Safety
     ///
@@ -97,13 +97,8 @@ impl Segment {
         segment: *const Segment,
         page_index: usize,
     ) -> usize {
-        // SAFETY: caller guarantees a valid header; reading one field by
-        // projection avoids retagging the whole segment.
-        let recorded = unsafe { Self::free_list_encrypted(segment) };
-        if recorded != P::ENABLE_FREE_LIST_ENCRYPTION {
-            abort_on_corruption("free-list mode mismatch: policy vs segment (ADR 0001)");
-        }
         // SAFETY: forwarded unchanged from this method's `# Safety` contract.
+        // `cookie_for_dynamic` validates `segment` before reading `free_list_encrypted`.
         unsafe { Self::cookie_for_dynamic(segment, P::ENABLE_FREE_LIST_ENCRYPTION, page_index) }
     }
 

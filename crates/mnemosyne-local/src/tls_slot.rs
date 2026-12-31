@@ -106,12 +106,56 @@ pub struct LocalAllocatorSlot<B: HasSegmentPool> {
     /// Placed ahead of `os_key` so both `Cell<bool>` flags share one word on
     /// 64-bit targets.
     #[cfg(nightly_tls_active)]
-    pub(crate) exit_armed: core::cell::Cell<bool>,
+    pub(crate) exit_state: core::cell::Cell<u8>,
     pub(crate) os_key: core::cell::Cell<mnemosyne_core::os_tls::OsTlsKey>,
     /// Teardown hook registered by `CachedCellTls` to null out the fast-path
     /// pointer cache cell when this slot drops, preventing a dangling pointer
     /// on late thread-local destructor allocations.
     pub(crate) clear_cache: core::cell::Cell<Option<fn()>>,
+    /// Teardown hook clearing the `#[thread_local]` quick pointer cache when
+    /// `ThreadExitReclaim` drops, preventing late TLS destructors from
+    /// allocating into a torn-down slot.
+    #[cfg(nightly_tls_active)]
+    pub(crate) clear_quick: core::cell::Cell<Option<fn()>>,
+}
+
+#[cfg(nightly_tls_active)]
+const EXIT_UNARMED: u8 = 0;
+#[cfg(nightly_tls_active)]
+const EXIT_ARMED: u8 = 1;
+#[cfg(nightly_tls_active)]
+const EXIT_TORN_DOWN: u8 = 2;
+
+/// Panic-safe RAII guard around `LocalAllocatorSlot::set_allocating(true/false)`.
+pub(crate) struct AllocGateGuard<B: HasSegmentPool> {
+    slot_ptr: *mut core::ffi::c_void,
+    _marker: core::marker::PhantomData<B>,
+}
+
+impl<B: HasSegmentPool> AllocGateGuard<B> {
+    /// Raises the gate and returns a guard that lowers it on drop.
+    ///
+    /// # Safety
+    ///
+    /// `slot_ptr` must satisfy [`LocalAllocatorSlot::gate`] and remain live
+    /// until this guard drops.
+    #[inline(always)]
+    pub(crate) unsafe fn enter(slot_ptr: *mut core::ffi::c_void) -> Self {
+        // SAFETY: forwarded to caller contract.
+        unsafe { LocalAllocatorSlot::<B>::set_allocating(slot_ptr, true) };
+        Self {
+            slot_ptr,
+            _marker: core::marker::PhantomData,
+        }
+    }
+}
+
+impl<B: HasSegmentPool> Drop for AllocGateGuard<B> {
+    #[inline(always)]
+    fn drop(&mut self) {
+        // SAFETY: slot remains live for the guard's lifetime per `enter`'s contract.
+        unsafe { LocalAllocatorSlot::<B>::set_allocating(self.slot_ptr, false) };
+    }
 }
 
 impl<B: HasSegmentPool> Default for LocalAllocatorSlot<B> {
@@ -213,7 +257,9 @@ impl<B: HasSegmentPool> LocalAllocatorSlot<B> {
             os_key: core::cell::Cell::new(mnemosyne_core::os_tls::NO_KEY),
             clear_cache: core::cell::Cell::new(None),
             #[cfg(nightly_tls_active)]
-            exit_armed: core::cell::Cell::new(false),
+            exit_state: core::cell::Cell::new(EXIT_UNARMED),
+            #[cfg(nightly_tls_active)]
+            clear_quick: core::cell::Cell::new(None),
         }
     }
 
@@ -237,8 +283,8 @@ impl<B: HasSegmentPool> LocalAllocatorSlot<B> {
         if unsafe { Self::is_allocating(ptr) } {
             return None;
         }
-        // SAFETY: forwarded to the caller.
-        unsafe { Self::set_allocating(ptr, true) };
+        // SAFETY: forwarded to the caller; `_gate` clears the flag on unwind too.
+        let _gate = unsafe { AllocGateGuard::<B>::enter(ptr) };
         // SAFETY: this slot is thread-affine, so no other thread can reach the
         // cache, and the gate above rejected nested access on this thread
         // before any second mutable reference could be created.
@@ -246,8 +292,6 @@ impl<B: HasSegmentPool> LocalAllocatorSlot<B> {
         #[cfg(all(windows, target_arch = "x86_64", not(miri), feature = "std_tls"))]
         let _owner_guard = ActiveOwnerSlotGuard::enter(ptr);
         let result = f(alloc);
-        // SAFETY: forwarded to the caller.
-        unsafe { Self::set_allocating(ptr, false) };
         Some(result)
     }
 
@@ -344,7 +388,7 @@ impl<B: HasSegmentPool> Drop for LocalAllocatorSlot<B> {
 #[cfg(nightly_tls_active)]
 #[doc(hidden)]
 pub struct ThreadExitReclaim<B: HasSegmentPool> {
-    cache: core::cell::Cell<*mut ThreadAllocator<B>>,
+    slot: core::cell::Cell<*mut LocalAllocatorSlot<B>>,
 }
 
 #[cfg(nightly_tls_active)]
@@ -352,13 +396,13 @@ impl<B: HasSegmentPool> ThreadExitReclaim<B> {
     /// Creates an unbound sentinel.
     pub const fn new() -> Self {
         Self {
-            cache: core::cell::Cell::new(core::ptr::null_mut()),
+            slot: core::cell::Cell::new(core::ptr::null_mut()),
         }
     }
 
     #[inline(always)]
-    pub fn bind(&self, cache: *mut ThreadAllocator<B>) {
-        self.cache.set(cache);
+    pub fn bind(&self, slot: *mut LocalAllocatorSlot<B>) {
+        self.slot.set(slot);
     }
 }
 
@@ -372,15 +416,26 @@ impl<B: HasSegmentPool> Default for ThreadExitReclaim<B> {
 #[cfg(nightly_tls_active)]
 impl<B: HasSegmentPool> Drop for ThreadExitReclaim<B> {
     fn drop(&mut self) {
-        let cache = self.cache.get();
-        if !cache.is_null() {
-            // SAFETY: `cache` was bound to the address of this thread's
-            // `#[thread_local]` allocator slot, whose storage outlives every
-            // standard thread-local destructor on the same thread. The slot is
-            // exclusive to this thread and `reclaim_owned_segments` clears the
-            // owned-segment head, so the operation is single-shot and unaliased.
-            unsafe {
-                (*cache).reclaim_owned_segments();
+        let slot = self.slot.get();
+        if slot.is_null() {
+            return;
+        }
+        // SAFETY: `slot` points to this thread's `#[thread_local]` slot, whose
+        // storage outlives every `std::thread_local!` destructor on this thread.
+        // Mark torn down and clear `QUICK_ALLOCATOR_PTR` before reclaiming so
+        // late TLS destructors or re-entrant hooks cannot alias or allocate into
+        // a torn-down slot.
+        unsafe {
+            (&*slot).exit_state.set(EXIT_TORN_DOWN);
+            if let Some(clear) = (&*slot).clear_quick.take() {
+                clear();
+            }
+            let slot_ptr = (&*slot).allocator_ptr();
+            if !LocalAllocatorSlot::<B>::is_allocating(slot_ptr) {
+                let _gate = AllocGateGuard::<B>::enter(slot_ptr);
+                let cache = LocalAllocatorSlot::<B>::allocator_mut(slot_ptr);
+                cache.reclaim_owned_segments();
+                cache.flush_cross_thread_reclaimed();
             }
         }
     }
@@ -397,8 +452,22 @@ pub fn arm_thread_exit<B: HasSegmentPool>(
     slot: &LocalAllocatorSlot<B>,
     guard: &'static std::thread::LocalKey<ThreadExitReclaim<B>>,
 ) {
-    if !slot.exit_armed.get() {
-        cold_arm_thread_exit(slot, guard);
+    let _ = try_arm_thread_exit(slot, guard);
+}
+
+/// Registers the thread-exit reclamation sentinel on first use (idempotent),
+/// returning `true` when the slot is armed and safe for cached fast-path access
+/// or `false` if arming failed (re-entrant init) or the slot is already torn down.
+#[cfg(nightly_tls_active)]
+#[inline(always)]
+pub fn try_arm_thread_exit<B: HasSegmentPool>(
+    slot: &LocalAllocatorSlot<B>,
+    guard: &'static std::thread::LocalKey<ThreadExitReclaim<B>>,
+) -> bool {
+    match slot.exit_state.get() {
+        EXIT_ARMED => true,
+        EXIT_TORN_DOWN => false,
+        _ => cold_arm_thread_exit(slot, guard),
     }
 }
 
@@ -408,14 +477,14 @@ pub fn arm_thread_exit<B: HasSegmentPool>(
 fn cold_arm_thread_exit<B: HasSegmentPool>(
     slot: &LocalAllocatorSlot<B>,
     guard: &'static std::thread::LocalKey<ThreadExitReclaim<B>>,
-) {
+) -> bool {
+    let slot_ptr = (slot as *const LocalAllocatorSlot<B>).cast_mut();
     let armed = crate::tls::with_tls_init_guard(|| {
-        guard
-            .try_with(|sentinel| sentinel.bind(slot.cache_ptr()))
-            .is_ok()
+        guard.try_with(|sentinel| sentinel.bind(slot_ptr)).is_ok()
     })
     .unwrap_or(false);
     if armed {
-        slot.exit_armed.set(true);
+        slot.exit_state.set(EXIT_ARMED);
     }
+    armed
 }

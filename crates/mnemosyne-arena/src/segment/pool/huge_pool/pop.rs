@@ -3,10 +3,12 @@
 //! over-provision cap, walking undersized bucket heads and restoring rejects
 //! in a single splice.
 
-use super::super::node_huge_bucket::{HugeBucketBand, NodeHugeBucket};
+use super::super::node_huge_bucket::HugeBucketBand;
 use super::super::numa_bucket::{bucket_index as numa_bucket, bucket_slot, steal_from};
 use super::GlobalHugePool;
-use super::bucket::{HUGE_POP_FIT_CAP, HUGE_SIZE_BUCKETS, huge_bucket_band, huge_bucket_index};
+use super::bucket::{
+    HUGE_POP_FIT_CAP, HUGE_SIZE_BUCKETS, huge_bucket_band, huge_bucket_index, huge_bucket_midpoint,
+};
 use mnemosyne_core::constants::SEGMENT_ALIGN;
 use mnemosyne_core::types::Segment;
 use themis::NumaNodeId;
@@ -27,7 +29,7 @@ impl GlobalHugePool {
     pub unsafe fn pop(&self, size: usize, numa_node: NumaNodeId) -> Option<*mut Segment> {
         // SAFETY: forwarded; the predicate reads a segment this walk owns.
         unsafe {
-            self.pop_fitting(size, numa_node, &|segment: *mut Segment| {
+            self.pop_fitting_inner::<false>(size, numa_node, &|segment: *mut Segment| {
                 (*segment).huge_mapping_bytes.get() >= size
             })
         }
@@ -55,33 +57,47 @@ impl GlobalHugePool {
         numa_node: NumaNodeId,
         fits: &impl Fn(*mut Segment) -> bool,
     ) -> Option<*mut Segment> {
+        // SAFETY: forwarded with slack fitting enabled.
+        unsafe { self.pop_fitting_inner::<true>(size, numa_node, fits) }
+    }
+
+    #[inline]
+    unsafe fn pop_fitting_inner<const ALLOW_SLACK: bool>(
+        &self,
+        size: usize,
+        numa_node: NumaNodeId,
+        fits: &impl Fn(*mut Segment) -> bool,
+    ) -> Option<*mut Segment> {
         // No cached block is longer than `MAX_CACHED_HUGE_SIZE`, and alignment
         // room lets a block fall short of `size` by at most `SEGMENT_ALIGN`.
-        // Without this a larger request would walk the whole last bucket.
-        if size > Self::MAX_CACHED_HUGE_SIZE + SEGMENT_ALIGN {
+        let max_req = if ALLOW_SLACK {
+            Self::MAX_CACHED_HUGE_SIZE + SEGMENT_ALIGN
+        } else {
+            Self::MAX_CACHED_HUGE_SIZE
+        };
+        if size > max_req {
             return None;
         }
         let start_node = numa_bucket(numa_node);
         let bucket_idx = huge_bucket_index(size);
 
-        // `pop_from_node` already early-returns on an empty node (its leading
-        // `total_count == 0` check), so a redundant pre-load here would only
-        // re-read the same atomic. Call it directly: local node first, then steal.
         // SAFETY: `pop_from_node` returns an exclusively-owned segment on
         // success, matching this function's ownership contract.
-        if let Some(res) = unsafe { self.pop_from_node(size, start_node, bucket_idx, fits) } {
+        if let Some(res) =
+            unsafe { self.pop_from_node::<ALLOW_SLACK>(size, start_node, bucket_idx, fits) }
+        {
             return Some(res);
         }
 
         steal_from(start_node, |other_node| {
             // SAFETY: `pop_from_node` returns an exclusively-owned segment on
             // success; this closure only chooses the NUMA node traversal order.
-            unsafe { self.pop_from_node(size, other_node, bucket_idx, fits) }
+            unsafe { self.pop_from_node::<ALLOW_SLACK>(size, other_node, bucket_idx, fits) }
         })
     }
 
     #[inline]
-    unsafe fn pop_from_node(
+    unsafe fn pop_from_node<const ALLOW_SLACK: bool>(
         &self,
         size: usize,
         node: usize,
@@ -90,8 +106,8 @@ impl GlobalHugePool {
     ) -> Option<*mut Segment> {
         let pool_node = &self.nodes[bucket_slot(node)];
         if pool_node
-            .total_count
-            .value
+            .totals
+            .count
             .load(core::sync::atomic::Ordering::Relaxed)
             == 0
         {
@@ -99,13 +115,6 @@ impl GlobalHugePool {
         }
 
         for bucket_idx in start_bucket..HUGE_SIZE_BUCKETS {
-            // Fit cap: stop scanning once the bucket's smallest possible block
-            // (its exclusive lower bound `2^(bucket_idx+13)` plus one byte)
-            // would over-provision the request beyond `HUGE_POP_FIT_CAP ×`.
-            // Buckets are monotonic in block size, so every higher bucket is
-            // also inadmissible — no popping needed to know it cannot fit.
-            // `saturating_mul` degrades to "no cap" for astronomically large
-            // requests, which exceed `MAX_CACHED_HUGE_SIZE` and miss anyway.
             if bucket_idx > start_bucket
                 && (1usize << (bucket_idx + 13)) >= size.saturating_mul(HUGE_POP_FIT_CAP)
             {
@@ -114,23 +123,37 @@ impl GlobalHugePool {
 
             let bucket = &pool_node.buckets[bucket_idx];
             if bucket.count() == 0 {
+                if ALLOW_SLACK && bucket_idx == start_bucket {
+                    // Check lower buckets within `SEGMENT_ALIGN` slack before
+                    // falling back to oversized higher buckets.
+                    // SAFETY: forwarded; `fits` inspects only segments owned by this walk.
+                    if let Some(segment) =
+                        unsafe { self.pop_slack_lower_buckets(pool_node, size, start_bucket, fits) }
+                    {
+                        return Some(segment);
+                    }
+                }
                 continue;
             }
 
             let popped = if bucket_idx == start_bucket {
-                // The request's own band first, as the closer length match. The
-                // other band is worth the walk because a miss costs a mapping
-                // and its page faults.
-                let (own, other) = match huge_bucket_band(size, start_bucket) {
-                    HugeBucketBand::Lower => (HugeBucketBand::Lower, HugeBucketBand::Upper),
-                    HugeBucketBand::Upper => (HugeBucketBand::Upper, HugeBucketBand::Lower),
-                };
-                // SAFETY: the helper owns each segment it detaches until it
-                // returns the fit or restores the rejected chain.
-                match unsafe { Self::pop_fitting_from_exact_bucket(bucket, own, fits) } {
-                    Some(segment) => Some(segment),
-                    // SAFETY: as above; the first walk restored its rejects.
-                    None => unsafe { Self::pop_fitting_from_exact_bucket(bucket, other, fits) },
+                match huge_bucket_band(size, start_bucket) {
+                    HugeBucketBand::Lower => bucket
+                        .pop_matching(HugeBucketBand::Lower, fits)
+                        .or_else(|| bucket.pop_matching(HugeBucketBand::Upper, fits)),
+                    HugeBucketBand::Upper => {
+                        let first = bucket.pop_matching(HugeBucketBand::Upper, fits);
+                        if first.is_some() {
+                            first
+                        } else if ALLOW_SLACK
+                            && size.saturating_sub(SEGMENT_ALIGN)
+                                <= huge_bucket_midpoint(start_bucket)
+                        {
+                            bucket.pop_matching(HugeBucketBand::Lower, fits)
+                        } else {
+                            None
+                        }
+                    }
                 }
             } else {
                 // Higher bucket: every retained block is at least `size`.
@@ -144,85 +167,65 @@ impl GlobalHugePool {
                 // SAFETY: the pop transferred exclusive ownership of `segment`
                 // to this caller, so reading its `huge_mapping_bytes` is sound.
                 let block_size = unsafe { (*segment).huge_mapping_bytes.get() };
-                pool_node
-                    .total_count
-                    .value
-                    .fetch_sub(1, core::sync::atomic::Ordering::Relaxed);
-                pool_node
-                    .total_bytes
-                    .value
-                    .fetch_sub(block_size, core::sync::atomic::Ordering::Relaxed);
+                pool_node.totals.sub(1, block_size);
                 return Some(segment);
+            }
+
+            if ALLOW_SLACK && bucket_idx == start_bucket {
+                // Exact bucket held no fitting block; a mapping in a lower bucket
+                // whose base needed less than `SEGMENT_ALIGN` rounding room can
+                // still satisfy `fits`.
+                // SAFETY: forwarded; `fits` inspects only segments owned by this walk.
+                if let Some(segment) =
+                    unsafe { self.pop_slack_lower_buckets(pool_node, size, start_bucket, fits) }
+                {
+                    return Some(segment);
+                }
             }
         }
         None
     }
 
-    /// Pops the first segment of at least `size` bytes from `bucket`, walking
-    /// past undersized heads.
+    /// Walks buckets strictly below `start_bucket` that can hold a mapping
+    /// within `SEGMENT_ALIGN` bytes of `size` (e.g., a 2 MiB + 84 KiB mapping
+    /// in bucket 8 satisfying a 4 MiB + 84 KiB derived layout in bucket 9 when
+    /// its base address is already `SEGMENT_ALIGN`-aligned).
     ///
-    /// Rejected segments are collected into a private chain during the walk —
-    /// head, tail, and length tracked as they are popped — and restored with a
-    /// single [`NodeHugeBucket::push_chain`] splice: one CAS total instead of
-    /// one retriable CAS per rejected node on a contended head line. Because
-    /// the walk pops from the stack head and appends each reject at the private
-    /// chain's tail, the splice reinstalls the rejects in their original
-    /// relative order above whatever remains on the stack, so the bucket order
-    /// is unchanged apart from the extracted fit.
+    /// # Safety
+    ///
+    /// Same ownership and `fits` contract as [`pop_fitting`](Self::pop_fitting).
     #[inline]
-    unsafe fn pop_fitting_from_exact_bucket(
-        bucket: &NodeHugeBucket,
-        band: HugeBucketBand,
+    unsafe fn pop_slack_lower_buckets(
+        &self,
+        pool_node: &super::NodeHugePool,
+        size: usize,
+        start_bucket: usize,
         fits: &impl Fn(*mut Segment) -> bool,
     ) -> Option<*mut Segment> {
-        let mut rejected_head: *mut Segment = core::ptr::null_mut();
-        let mut rejected_tail: *mut Segment = core::ptr::null_mut();
-        let mut rejected_len = 0usize;
-        let mut rejected_bytes = 0usize;
-
-        let mut fit = None;
-        while let Some(segment) = bucket.pop_head(band) {
-            if fits(segment) {
-                fit = Some(segment);
-                break;
+        let min_size = size.saturating_sub(SEGMENT_ALIGN);
+        let min_bucket = huge_bucket_index(min_size);
+        for bucket_idx in (min_bucket..start_bucket).rev() {
+            let bucket = &pool_node.buckets[bucket_idx];
+            if bucket.count() == 0 {
+                continue;
             }
-            // SAFETY: `pop_head` transfers exclusive ownership of `segment`.
-            let block_size = unsafe { (*segment).huge_mapping_bytes.get() };
-
-            rejected_bytes += block_size;
-            // Append the reject at the private chain's tail, preserving walk
-            // order. `pop_head` already cleared `segment`'s own link, so the
-            // chain stays null-terminated at `rejected_tail`.
-            if rejected_tail.is_null() {
-                rejected_head = segment;
-            } else {
-                // SAFETY: `rejected_tail` was removed from the shared stack by
-                // this walk and is exclusively owned until the splice below.
-                unsafe {
-                    (*rejected_tail)
-                        .next_free_segment
-                        .store(segment, core::sync::atomic::Ordering::Relaxed);
-                }
-            }
-            rejected_tail = segment;
-            rejected_len += 1;
-        }
-
-        if !rejected_head.is_null() {
-            // SAFETY: every rejected segment was removed from the shared stack
-            // and linked only through this private chain; `rejected_head` /
-            // `rejected_tail` delimit exactly `rejected_len` nodes, whose
-            // ownership transfers back to the bucket in one CAS.
-            unsafe {
-                bucket.push_chain(
-                    band,
-                    rejected_head,
-                    rejected_tail,
-                    rejected_len,
-                    rejected_bytes,
-                );
+            let popped = bucket
+                .pop_matching(HugeBucketBand::Upper, fits)
+                .or_else(|| {
+                    if min_size <= huge_bucket_midpoint(bucket_idx) {
+                        bucket.pop_matching(HugeBucketBand::Lower, fits)
+                    } else {
+                        None
+                    }
+                });
+            if let Some(segment) = popped {
+                // SAFETY: the pop transferred exclusive ownership of `segment`
+                // to this caller, so reading its `huge_mapping_bytes` is sound.
+                let block_size = unsafe { (*segment).huge_mapping_bytes.get() };
+                pool_node.totals.sub(1, block_size);
+                return Some(segment);
             }
         }
-        fit
+        None
     }
 }

@@ -36,16 +36,15 @@ pub(crate) unsafe fn try_allocate_page_local_dynamic(
 ) -> Option<NonNull<Block>> {
     // SAFETY: caller guarantees `page` identifies a live page it owns.
     unsafe {
-        if (*page).free.is_none()
-            && (*page).secondary_free.is_none()
-            && (*page).initialized_blocks as usize >= (*page).max_blocks()
-        {
-            return None;
-        }
-        let block = if let Some(block) = try_pop_bump_block(page) {
+        let has_free = (*page).free.is_some() || (randomize && (*page).secondary_free.is_some());
+        let block = if has_free {
+            Page::pop_free_list_dynamic(page, enable_encryption, randomize)
+        } else if let Some(block) = try_pop_bump_block(page) {
             block
-        } else if (*page).free.is_some() || (*page).secondary_free.is_some() {
-            Page::pop_block_dynamic(page, enable_encryption, randomize)
+        } else if !randomize && (*page).secondary_free.is_some() {
+            // Defense-in-depth if a page carries a secondary chain even when
+            // `randomize` is false (e.g. mixed-mode adoption).
+            Page::pop_free_list_dynamic(page, enable_encryption, randomize)
         } else {
             return None;
         };
@@ -83,6 +82,9 @@ pub(crate) unsafe fn try_reclaim_and_allocate<P: AllocPolicy>(
 
 /// Non-generic SSOT for `try_reclaim_and_allocate`.
 ///
+/// Keeps only the empty-queue check inline so the reclaim drain and pop body
+/// stay out of the small-allocation fast path's I-cache footprint.
+///
 /// # Safety
 ///
 /// Same contract as `try_reclaim_and_allocate`.
@@ -94,12 +96,24 @@ pub(crate) unsafe fn try_reclaim_and_allocate_dynamic(
     randomize: bool,
 ) -> Option<NonNull<Block>> {
     // SAFETY: caller guarantees `page` identifies a live page it owns.
-    let (segment, page_index) = unsafe {
-        if (*page).thread_free.is_empty() {
-            return None;
-        }
-        (Page::parent_segment_of(page), (*page).index_in_segment())
-    };
+    if unsafe { (*page).thread_free.is_empty() } {
+        return None;
+    }
+    // SAFETY: forwarded.
+    unsafe { reclaim_and_allocate_slow(page, reclaim_sink, enable_encryption, randomize) }
+}
+
+#[cold]
+#[inline(never)]
+unsafe fn reclaim_and_allocate_slow(
+    page: *mut Page,
+    reclaim_sink: &mut usize,
+    enable_encryption: bool,
+    randomize: bool,
+) -> Option<NonNull<Block>> {
+    // SAFETY: caller guarantees `page` identifies a live page it owns.
+    let (segment, page_index) =
+        unsafe { (Page::parent_segment_of(page), (*page).index_in_segment()) };
 
     // SAFETY: `parent_segment`/`index_in_segment` name this page's parent header.
     let encrypted = unsafe { Segment::free_list_encrypted(segment) };

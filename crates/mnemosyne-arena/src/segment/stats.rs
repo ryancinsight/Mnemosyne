@@ -65,16 +65,17 @@ pub fn arena_memory_stats<B: HasSegmentPool>() -> ArenaMemoryStats {
     let pool = B::global_segment_pool();
     let huge_pool = B::global_huge_pool();
     let retained = pool.retained_count();
+    let purged = pool.purged_count();
     ArenaMemoryStats {
         retained_free_segments: retained,
         // The runtime option is the enforced cap (`try_push_retained` reads it
         // per push); the compile-time limit is only its clamp ceiling.
         max_retained_free_segments: mnemosyne_core::options::MAX_RETAINED_SEGMENTS
             .load(core::sync::atomic::Ordering::Relaxed),
-        retained_free_bytes: retained * SEGMENT_MAPPING_SIZE,
-        purged_segments: pool.purged_count(),
+        retained_free_bytes: retained.saturating_mul(SEGMENT_MAPPING_SIZE),
+        purged_segments: purged,
         purge_calls: pool.purge_call_count(),
-        purged_bytes: pool.purged_count() * SEGMENT_MAPPING_SIZE,
+        purged_bytes: purged.saturating_mul(SEGMENT_MAPPING_SIZE),
         reset_segments: pool.reset_segments_count(),
         reset_calls: pool.reset_call_count(),
         retained_huge_blocks: huge_pool.retained_blocks(),

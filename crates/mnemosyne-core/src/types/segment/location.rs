@@ -52,7 +52,9 @@ pub unsafe fn locate_segment(ptr: *mut u8) -> (*mut Segment, usize) {
 #[must_use]
 pub unsafe fn huge_back_pointer(ptr: *mut u8) -> *mut Segment {
     let addr = ptr.addr();
-    let donor = registry::mapping_donor(addr);
+    // SAFETY: `ptr` is a live Mnemosyne allocation whose hand-off orders this
+    // lookup after its mapping's registration.
+    let donor = unsafe { registry::mapping_donor_registered(addr) };
     if donor.is_null() {
         crate::abort::abort_on_corruption("pointer is not inside a registered Mnemosyne mapping");
     }
@@ -88,7 +90,9 @@ pub unsafe fn huge_back_pointer_with_donor(donor: *mut u8, ptr: *mut u8) -> *mut
 /// registry records for the chunk containing `key`.
 #[inline(always)]
 fn mapping_pointer(key: usize, target: usize) -> *mut u8 {
-    let donor = registry::mapping_donor(key);
+    // SAFETY: called only from `locate_segment` on a live Mnemosyne allocation
+    // whose hand-off orders this lookup after its mapping's registration.
+    let donor = unsafe { registry::mapping_donor_registered(key) };
     if donor.is_null() {
         crate::abort::abort_on_corruption("pointer is not inside a registered Mnemosyne mapping");
     }

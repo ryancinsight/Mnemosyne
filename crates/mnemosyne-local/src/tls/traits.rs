@@ -31,6 +31,15 @@ pub trait TlsSlotAccess<B: HasSegmentPool>: 'static {
     /// Arms the thread-exit reclamation sentinel for the given slot.
     fn arm_thread_exit(slot: &LocalAllocatorSlot<B>);
 
+    /// Arms the thread-exit reclamation sentinel for the given slot, returning
+    /// `true` when the slot is armed and safe to use or `false` if arming
+    /// failed or the slot has already torn down.
+    #[inline(always)]
+    fn try_arm_thread_exit(slot: &LocalAllocatorSlot<B>) -> bool {
+        Self::arm_thread_exit(slot);
+        true
+    }
+
     /// Returns the static atomic holding the platform-native OS TLS key.
     fn get_os_tls_key() -> &'static AtomicOsTlsKey;
 

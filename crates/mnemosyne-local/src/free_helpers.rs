@@ -54,7 +54,7 @@ pub(crate) unsafe fn is_sole_active_page(
 /// `cookie` must be `page`'s encryption cookie (`0` when `!encrypted`), and
 /// `page_alloc_count` must be `page.alloc_count` (`>= 1`).
 #[inline(always)]
-pub(crate) unsafe fn commit_in_place_free<P: mnemosyne_core::policy::AllocPolicy>(
+pub unsafe fn commit_in_place_free<P: mnemosyne_core::policy::AllocPolicy>(
     block: *mut Block,
     page: *mut Page,
     cookie: usize,
@@ -208,7 +208,7 @@ pub unsafe fn free_large_or_huge_raw<B: mnemosyne_arena::HasSegmentPool>(
 /// `donor` must be live and carry full mapping provenance covering the metadata
 /// slot immediately before `ptr`, and `ptr` must satisfy [`free_large_or_huge_raw`].
 #[inline(always)]
-pub(crate) unsafe fn free_large_or_huge_raw_with_donor<B: mnemosyne_arena::HasSegmentPool>(
+pub unsafe fn free_large_or_huge_raw_with_donor<B: mnemosyne_arena::HasSegmentPool>(
     donor: *mut u8,
     ptr: *mut u8,
     enable_poisoning: bool,

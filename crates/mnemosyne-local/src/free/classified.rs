@@ -132,113 +132,95 @@ pub(super) unsafe fn thread_free_classified<
         let is_allocating =
             unsafe { crate::tls_slot::LocalAllocatorSlot::<B>::is_allocating(owner_allocator) };
 
-        if unsafe { (*page_ptr).list_state } != 2 {
-            // Page is active
-            // Ask the segment, not the allocator. `is_current` is the owner's
-            // own mirror of `current_segment`, maintained by
-            // `set_current_segment`, and this path runs even while the gate is
-            // raised — reading it through the allocator would need a borrow the
-            // gate exists to forbid. Same form as the `is_current` reads in
-            // `occupancy` and the cold path below.
-            // SAFETY: `is_owner` was confirmed above, so `segment` is this
-            // thread's live, owned header.
-            if page_alloc_count > 1 || unsafe { Segment::is_current(segment) } {
-                // SAFETY: `segment`/`page_index` locate this live, initialized,
-                // published parent header and its in-range key slot, satisfying
-                // both `cookie_for_dynamic` and `free_list_mode_matches`.
-                let cookie = if encrypted {
-                    unsafe { Segment::cookie_for_dynamic(segment, true, page_index) }
+        // Never mutate `Page` free lists or `alloc_count` in-place while the
+        // owning thread already holds a guarded `&mut ThreadAllocator` borrow;
+        // re-entrant frees fall through to the lock-free `thread_free_cold` path.
+        if !is_allocating {
+            if unsafe { (*page_ptr).list_state } != 2 {
+                // Page is active
+                // SAFETY: `is_owner` was confirmed above, so `segment` is this
+                // thread's live, owned header.
+                if page_alloc_count > 1 || unsafe { Segment::is_current(segment) } {
+                    // SAFETY: `segment`/`page_index` locate this live, initialized,
+                    // published parent header and its in-range key slot, satisfying
+                    // both `cookie_for_dynamic` and `free_list_mode_matches`.
+                    let cookie = if encrypted {
+                        unsafe { Segment::cookie_for_dynamic(segment, true, page_index) }
+                    } else {
+                        debug_assert!(unsafe { Segment::free_list_mode_matches(segment, false) });
+                        0
+                    };
+                    // Free in-place (either remains active, or is current segment).
+                    // SAFETY: `block` is non-null by the alloc_count / page.free
+                    // corruption guards above, `cookie` is `page`'s encryption
+                    // cookie (`0` when `!encrypted`), and `page_alloc_count` is its
+                    // live count (`>= 1`); the shared commit stays inside this
+                    // owned page.
+                    unsafe {
+                        commit_in_place_free::<P>(
+                            block,
+                            page_ptr,
+                            cookie,
+                            encrypted,
+                            page_alloc_count,
+                            randomized,
+                        )
+                    };
+                    #[cfg(feature = "dealloc-probe")]
+                    crate::dealloc_counters::record(
+                        crate::dealloc_counters::DeallocPath::InPlaceSmall,
+                    );
+                    return;
                 } else {
-                    debug_assert!(unsafe { Segment::free_list_mode_matches(segment, false) });
-                    0
-                };
-                // Free in-place (either remains active, or is current segment).
-                // SAFETY: `block` is non-null by the alloc_count / page.free
-                // corruption guards above, `cookie` is `page`'s encryption
-                // cookie (`0` when `!encrypted`), and `page_alloc_count` is its
-                // live count (`>= 1`); the shared commit stays inside this
-                // owned page.
-                unsafe {
-                    commit_in_place_free::<P>(
-                        block,
-                        page_ptr,
-                        cookie,
-                        encrypted,
-                        page_alloc_count,
-                        randomized,
-                    )
-                };
-                #[cfg(feature = "dealloc-probe")]
-                crate::dealloc_counters::record(crate::dealloc_counters::DeallocPath::InPlaceSmall);
-                return;
-            } else if !is_allocating {
-                // Page is not the current segment and this free empties it. The
-                // free-list head set, the segment-aware decrement, and the
-                // active→empty page-list transition are the shared commit in
-                // `do_local_free_internal`; the caller adds only the re-entrancy
-                // guard and the sweep-cadence bump around it.
-                // SAFETY: `owner_allocator` is non-null and belongs to this thread (the
-                // `is_owner` branch), so flipping its TLS re-entrancy flag is a same-thread
-                // write on a slot that outlives this call.
-                unsafe {
-                    crate::tls_slot::LocalAllocatorSlot::<B>::set_allocating(owner_allocator, true)
-                };
-                // Borrow only now: the gate was false and is now raised, so no
-                // other `&mut` to this cache is live.
-                // SAFETY: this thread's own slot (offset-0 invariant), gate
-                // checked and raised.
+                    // Page is not the current segment and this free empties it.
+                    // SAFETY: `owner_allocator` is this thread's live slot; guard
+                    // restores the gate even on unwind.
+                    let _gate =
+                        unsafe { crate::tls_slot::AllocGateGuard::<B>::enter(owner_allocator) };
+                    // SAFETY: this thread's own slot (offset-0 invariant), gate
+                    // checked and raised.
+                    let alloc = unsafe {
+                        crate::tls_slot::LocalAllocatorSlot::<B>::allocator_mut(owner_allocator)
+                    };
+                    // SAFETY: `block`/`page`/`segment`/`page_index` are the validated
+                    // free-path inputs (guards above) with `alloc` the owning
+                    // allocator — exactly `do_local_free_internal`'s contract.
+                    let _became_empty = unsafe {
+                        do_local_free_internal_policy::<P, B>(
+                            alloc, block, page_ptr, segment, page_index,
+                        )
+                    };
+                    // SAFETY: `alloc` is the exclusively-borrowed owning allocator
+                    // with `is_allocating` raised, the precondition of the cold sweep.
+                    unsafe { alloc.record_defrag_operation(true) };
+                    #[cfg(feature = "dealloc-probe")]
+                    crate::dealloc_counters::record(
+                        crate::dealloc_counters::DeallocPath::ActiveFreeLastBlock,
+                    );
+                    return;
+                }
+            } else {
+                // Page is full, transitions to active (count > 1 is guaranteed since
+                // max_blocks >= 8, so it never empties directly).
+                // SAFETY: `owner_allocator` is this thread's live slot; guard
+                // restores the gate even on unwind.
+                let _gate = unsafe { crate::tls_slot::AllocGateGuard::<B>::enter(owner_allocator) };
+                // SAFETY: this thread's own slot (offset-0 invariant), gate checked
+                // and raised so no other `&mut` to this cache is live.
                 let alloc = unsafe {
                     crate::tls_slot::LocalAllocatorSlot::<B>::allocator_mut(owner_allocator)
                 };
-                // SAFETY: `block`/`page`/`segment`/`page_index` are the validated
-                // free-path inputs (guards above) with `alloc` the owning
-                // allocator — exactly `do_local_free_internal`'s contract.
+                // SAFETY: as above — validated free-path inputs and the owning
+                // `alloc`, satisfying `do_local_free_internal_policy`'s contract.
                 let _became_empty = unsafe {
                     do_local_free_internal_policy::<P, B>(
                         alloc, block, page_ptr, segment, page_index,
                     )
                 };
-                // SAFETY: `alloc` is the exclusively-borrowed owning allocator
-                // with `is_allocating` raised, the precondition of the cold sweep.
-                unsafe { alloc.record_defrag_operation(true) };
-                unsafe {
-                    crate::tls_slot::LocalAllocatorSlot::<B>::set_allocating(owner_allocator, false)
-                };
                 #[cfg(feature = "dealloc-probe")]
-                crate::dealloc_counters::record(
-                    crate::dealloc_counters::DeallocPath::ActiveFreeLastBlock,
-                );
+                crate::dealloc_counters::record(crate::dealloc_counters::DeallocPath::FullToActive);
                 return;
             }
-        } else if !is_allocating {
-            // Page is full, transitions to active (count > 1 is guaranteed since
-            // max_blocks >= 8, so it never empties directly). This is the
-            // full→active branch of the shared `do_local_free_internal` commit.
-            // Raise the re-entrancy gate symmetrically with `ActiveFreeLastBlock`
-            // before forming `&mut ThreadAllocator`.
-            // SAFETY: `owner_allocator` is non-null and belongs to this thread
-            // (`is_owner` branch), so flipping its TLS re-entrancy flag is a
-            // same-thread write on a slot that outlives this call.
-            unsafe {
-                crate::tls_slot::LocalAllocatorSlot::<B>::set_allocating(owner_allocator, true)
-            };
-            // SAFETY: this thread's own slot (offset-0 invariant), gate checked
-            // and raised so no other `&mut` to this cache is live.
-            let alloc =
-                unsafe { crate::tls_slot::LocalAllocatorSlot::<B>::allocator_mut(owner_allocator) };
-            // SAFETY: as above — validated free-path inputs and the owning
-            // `alloc`, satisfying `do_local_free_internal_policy`'s contract.
-            let _became_empty = unsafe {
-                do_local_free_internal_policy::<P, B>(alloc, block, page_ptr, segment, page_index)
-            };
-            // SAFETY: matching clear for the same-thread re-entrancy gate raised
-            // above; `alloc` is no longer used after this point.
-            unsafe {
-                crate::tls_slot::LocalAllocatorSlot::<B>::set_allocating(owner_allocator, false)
-            };
-            #[cfg(feature = "dealloc-probe")]
-            crate::dealloc_counters::record(crate::dealloc_counters::DeallocPath::FullToActive);
-            return;
         }
     }
 

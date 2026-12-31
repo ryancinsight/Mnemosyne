@@ -47,8 +47,18 @@ pub struct DecayInterval {
 /// base. Values that fit in `u64` milliseconds are unchanged.
 #[must_use]
 pub fn next_decay_interval(interval: DecayInterval, freed: ReclaimedBytes) -> Duration {
-    let current_ms = millis(interval.current);
-    let base_ms = millis(interval.base);
+    // Clamp non-zero sub-millisecond durations to 1 ms so `wait_for_decay_interval`
+    // never collapses to `Duration::ZERO` and busy-spins.
+    let current_ms = if interval.current.is_zero() {
+        0
+    } else {
+        millis(interval.current).max(1)
+    };
+    let base_ms = if interval.base.is_zero() {
+        0
+    } else {
+        millis(interval.base).max(1)
+    };
     let freed = freed.get();
     let next_ms = if freed == 0 {
         current_ms.saturating_mul(2).min(base_ms.saturating_mul(10))
@@ -152,5 +162,23 @@ mod tests {
         assert_eq!(next_ms(2_500, 10_000, active), 2_500);
         assert_eq!(next_ms(1, 1, active), 1);
         assert_eq!(next_ms(20_000, 10_000, 1), 10_000);
+    }
+
+    #[test]
+    fn sub_millisecond_nonzero_base_does_not_collapse_to_zero() {
+        let base = Duration::from_micros(500);
+        for freed in [0, 1, ReclaimedBytes::SPEED_UP_THRESHOLD.get() + 1] {
+            let next = next_decay_interval(
+                DecayInterval {
+                    current: base,
+                    base,
+                },
+                ReclaimedBytes::new(freed),
+            );
+            assert!(
+                !next.is_zero(),
+                "sub-ms cadence must not collapse to Duration::ZERO (freed={freed})"
+            );
+        }
     }
 }

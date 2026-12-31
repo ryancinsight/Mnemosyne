@@ -235,24 +235,26 @@ impl Segment {
         raw_alloc_ptr: *mut u8,
         numa_node: NumaNodeId,
     ) {
-        // SAFETY: aligned_ptr must point to a valid, exclusive, aligned memory segment.
-        // We initialize the segment fields and establish parent/child pointers safely.
+        // SAFETY: `aligned_ptr` must point to a valid, exclusive, aligned
+        // memory segment. Write every field through raw-pointer projection
+        // without forming `&mut Segment`, because `Segment` contains `bool`
+        // fields (`is_current`, `free_list_encrypted`) whose bytes may be
+        // uninitialized or poisoned on a fresh/recycled mapping.
         unsafe {
-            let segment = &mut *aligned_ptr;
-            segment.raw_alloc_ptr = raw_alloc_ptr;
-            (*core::ptr::addr_of_mut!(segment.ownership)) = SegmentOwnership::unowned();
-            segment.is_current = false;
-            segment.next_owned_segment = core::ptr::null_mut();
-            segment.prev_owned_segment = core::ptr::null_mut();
-            (*core::ptr::addr_of_mut!(segment.next_free_segment)) =
-                crate::loom_shim::AtomicPtr::new(core::ptr::null_mut());
-            segment.free_list_encrypted = false;
-            segment.numa_node = numa_node;
-            segment.huge_mapping_bytes = HugeMappingBytes::ZERO;
-            segment.huge_decommitted_tail_bytes = 0;
-            segment.requested_bytes = RequestedBytes::ZERO;
-            segment.page_occupied_mask = 0;
-            segment.page_linked_mask = 0;
+            (&raw mut (*aligned_ptr).raw_alloc_ptr).write(raw_alloc_ptr);
+            (&raw mut (*aligned_ptr).ownership).write(SegmentOwnership::unowned());
+            (&raw mut (*aligned_ptr).is_current).write(false);
+            (&raw mut (*aligned_ptr).next_owned_segment).write(core::ptr::null_mut());
+            (&raw mut (*aligned_ptr).prev_owned_segment).write(core::ptr::null_mut());
+            (&raw mut (*aligned_ptr).next_free_segment)
+                .write(crate::loom_shim::AtomicPtr::new(core::ptr::null_mut()));
+            (&raw mut (*aligned_ptr).free_list_encrypted).write(false);
+            (&raw mut (*aligned_ptr).numa_node).write(numa_node);
+            (&raw mut (*aligned_ptr).huge_mapping_bytes).write(HugeMappingBytes::ZERO);
+            (&raw mut (*aligned_ptr).huge_decommitted_tail_bytes).write(0);
+            (&raw mut (*aligned_ptr).requested_bytes).write(RequestedBytes::ZERO);
+            (&raw mut (*aligned_ptr).page_occupied_mask).write(0);
+            (&raw mut (*aligned_ptr).page_linked_mask).write(0);
             // Page 0 holds segment metadata and is never allocated from;
             // only pages 1..PAGES_PER_SEGMENT need explicit free-list state.
             // We still initialize page 0 with `Page::new()` so debugging and
@@ -260,11 +262,15 @@ impl Segment {
             // whole array. No page stores a back-pointer to the segment
             // because every caller recovers it by rounding the page address
             // down to `SEGMENT_ALIGN`.
+            let keys_ptr = &raw mut (*aligned_ptr).keys;
+            let pages_ptr = &raw mut (*aligned_ptr).pages;
             for i in 0..PAGES_PER_SEGMENT {
-                segment.keys[i] =
-                    (aligned_ptr as usize).wrapping_add(i * ALLOC_PAGE_BYTES) ^ PAGE_KEY_MASK;
-                segment.pages[i] = Page::new();
-                segment.pages[i].page_index = i as u8;
+                (&raw mut (*keys_ptr)[i]).write(
+                    (aligned_ptr as usize).wrapping_add(i * ALLOC_PAGE_BYTES) ^ PAGE_KEY_MASK,
+                );
+                let mut page = Page::new();
+                page.page_index = i as u8;
+                (&raw mut (*pages_ptr)[i]).write(page);
             }
         }
     }
@@ -332,21 +338,9 @@ impl Segment {
                 )
             });
         let user_addr = user_ptr as usize;
-        debug_assert!(
-            user_addr >= raw_ptr_addr,
-            "user_ptr {:p} precedes raw_alloc_ptr {:p}",
-            user_ptr,
-            self.raw_alloc_ptr
-        );
-        debug_assert!(
-            user_addr <= committed_end,
-            "user_ptr {:p} past committed end (raw_alloc_ptr {:p}, committed {})",
-            user_ptr,
-            self.raw_alloc_ptr,
-            committed_bytes
-        );
-        committed_end.checked_sub(user_addr).unwrap_or_else(|| {
-            crate::abort::abort_on_corruption("user_ptr is outside the committed mapping interval")
-        })
+        if user_addr < raw_ptr_addr || user_addr > committed_end {
+            crate::abort::abort_on_corruption("user_ptr is outside the committed mapping interval");
+        }
+        committed_end - user_addr
     }
 }

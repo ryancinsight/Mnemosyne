@@ -25,9 +25,16 @@ pub(crate) static ALLOC_MODE: AtomicU8 = AtomicU8::new(INACTIVE);
 /// Cache-line-isolated atomic word so shard 0↔1 transitions and hook updates
 /// never invalidate the read-mostly control-plane flags (`ALLOC_MODE`,
 /// `SAMPLING_EPOCH`, `FREE_HOOK`, `ALLOC_HOOK`).
-#[repr(align(64))]
+#[cfg_attr(any(target_arch = "aarch64", target_arch = "x86_64"), repr(align(128)))]
+#[cfg_attr(
+    not(any(target_arch = "aarch64", target_arch = "x86_64")),
+    repr(align(64))
+)]
 pub(crate) struct CacheAlignedUsize(pub(crate) AtomicUsize);
 
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
+const _: () = assert!(core::mem::align_of::<CacheAlignedUsize>() == 128);
+#[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
 const _: () = assert!(core::mem::align_of::<CacheAlignedUsize>() == 64);
 
 /// High bit records whether `FREE_HOOK` is non-null; lower bits hold the

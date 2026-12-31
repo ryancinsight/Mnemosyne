@@ -235,10 +235,9 @@ impl Page {
             return false;
         }
         let block_size = unsafe { (*page).block_size }.as_usize();
-        let seed = page.addr()
-            ^ alloc_count.wrapping_mul(PARITY_MULTIPLIER)
-            ^ block_size.wrapping_mul(0xD1B54A35);
-        (seed & 1) != 0
+        let mixed =
+            ((page.addr() >> 6) ^ alloc_count ^ (block_size >> 4)).wrapping_mul(PARITY_MULTIPLIER);
+        ((mixed >> 31) & 1) != 0
     }
 
     /// Returns the policy-specific active free-list head for `page`.

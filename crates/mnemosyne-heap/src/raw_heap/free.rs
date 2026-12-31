@@ -2,12 +2,13 @@
 //! re-entrancy-gated `free_owned`, and the large/huge release helpers.
 
 use super::RawHeap;
+use super::state::AllocatingGuard;
 use core::ptr::NonNull;
 use mnemosyne_core::AllocPolicy;
 use mnemosyne_local::LocalAllocatorSelector;
 use mnemosyne_local::internal::{
-    Block, HasSegmentPool, Segment, do_local_free_internal_policy, ensure_options_initialized,
-    free_large_or_huge_raw, poison_freed_bytes,
+    Block, HasSegmentPool, Segment, commit_in_place_free, do_local_free_internal_policy,
+    free_large_or_huge_raw_with_donor, huge_allocation_size_with_donor, poison_freed_bytes,
 };
 
 impl<P: AllocPolicy, B: HasSegmentPool + LocalAllocatorSelector<B>> RawHeap<P, B> {
@@ -19,7 +20,6 @@ impl<P: AllocPolicy, B: HasSegmentPool + LocalAllocatorSelector<B>> RawHeap<P, B
     /// thread).
     #[inline(always)]
     pub(crate) unsafe fn free_owned_unchecked(&self, ptr: *mut u8) {
-        ensure_options_initialized();
         if ptr.is_null() {
             return;
         }
@@ -31,11 +31,6 @@ impl<P: AllocPolicy, B: HasSegmentPool + LocalAllocatorSelector<B>> RawHeap<P, B
         let (segment, page_index) = unsafe { mnemosyne_core::types::locate_segment(ptr) };
         // SAFETY: `segment` is that live header and `page_index` is bounded by
         // the `(PAGES_PER_SEGMENT - 1)` mask, so it indexes the `pages` array.
-        // A raw place projection is used rather than `&mut Page`: the page's
-        // own metadata is also written through segment-rooted projections
-        // during the free below (`decrement_alloc_count_in_segment`), and a
-        // live `&mut Page` across those writes is the aliasing violation
-        // MN-438/MN-443 removed elsewhere.
         let page = unsafe { mnemosyne_core::types::locate_page(segment, page_index) };
 
         if mnemosyne_prof::has_free_work(ptr.addr()) {
@@ -49,10 +44,16 @@ impl<P: AllocPolicy, B: HasSegmentPool + LocalAllocatorSelector<B>> RawHeap<P, B
         // `block_size` is initialized for every allocated block.
         if page_index == 0 || unsafe { (*page).block_size }.is_zero() {
             // SAFETY: `page_index == 0` or a zero `block_size` identifies a
-            // large/huge allocation, whose deallocation path `ptr` was routed
-            // through at alloc time; the `# Safety` contract guarantees `ptr`
-            // is live and owned.
-            unsafe { free_large_or_huge_raw::<B>(ptr, P::ENABLE_POISONING, P::POISON_FREE_BYTE) };
+            // large/huge allocation, and `segment` carries the mapping donor
+            // provenance for the metadata slot preceding `ptr`.
+            unsafe {
+                free_large_or_huge_raw_with_donor::<B>(
+                    segment.cast(),
+                    ptr,
+                    P::ENABLE_POISONING,
+                    P::POISON_FREE_BYTE,
+                );
+            }
             return;
         }
 
@@ -80,14 +81,35 @@ impl<P: AllocPolicy, B: HasSegmentPool + LocalAllocatorSelector<B>> RawHeap<P, B
         // triple per this function's `# Safety` contract; `free_list_encrypted`
         // only reads the segment's own initialized policy flag.
         let encrypted = unsafe { mnemosyne_core::types::Segment::free_list_encrypted(segment) };
-        // Gate before borrowing, as in `alloc_small`.
+        // SAFETY: `segment` is the live segment owning `page`; `page_index`
+        // indexes its `keys` array (sized `PAGES_PER_SEGMENT`) and is the
+        // page's own index, so the read is in bounds.
+        let cookie = if encrypted {
+            unsafe { Segment::cookie_for_dynamic(segment, true, page_index) }
+        } else {
+            debug_assert!(unsafe { Segment::free_list_mode_matches(segment, false) });
+            0
+        };
+
+        // Gate before borrowing, as in `alloc_inner`.
         if self.is_allocating.get() {
+            // Verify and preserve backward-edge canary across poisoning on
+            // hardened re-entrant frees, matching `mnemosyne-local`.
+            if encrypted && unsafe { Block::check_double_free(block, cookie) } {
+                mnemosyne_core::abort::abort_on_corruption(
+                    "Double free canary detected in RawHeap::free_owned",
+                );
+            }
             if P::ENABLE_POISONING {
                 // SAFETY: `block` is a live small block of `page`; poisoning
                 // stays within `block_size` bytes before pushing to the remote stack.
                 unsafe {
                     poison_freed_bytes::<P>(block.cast::<u8>(), (*page).block_size.as_usize());
                 }
+            }
+            if encrypted {
+                // SAFETY: `block` is live and exclusively owned until pushed below.
+                unsafe { Block::write_free_canary(block, cookie) };
             }
             // SAFETY: re-entrant free while the allocator is mid-operation;
             // `block` is a non-null live block of `page` (allocator
@@ -108,15 +130,6 @@ impl<P: AllocPolicy, B: HasSegmentPool + LocalAllocatorSelector<B>> RawHeap<P, B
         // matching triple; these read its own initialized metadata.
         let page_free = unsafe { (*page).free };
         let page_alloc_count = unsafe { (*page).alloc_count };
-        // SAFETY: `segment` is the live segment owning `page`; `page_index`
-        // indexes its `keys` array (sized `PAGES_PER_SEGMENT`) and is the
-        // page's own index, so the read is in bounds.
-        let cookie = if encrypted {
-            unsafe { Segment::cookie_for_dynamic(segment, true, page_index) }
-        } else {
-            debug_assert!(unsafe { Segment::free_list_mode_matches(segment, false) });
-            0
-        };
         // SAFETY: `segment` is the live header and this heap is its owner, which
         // is `Segment::is_current`'s owner-only contract. Full pages
         // (`list_state == 2`) route through `do_local_free_internal_policy` so
@@ -130,35 +143,32 @@ impl<P: AllocPolicy, B: HasSegmentPool + LocalAllocatorSelector<B>> RawHeap<P, B
                 );
             }
             let block_nn = unsafe { NonNull::new_unchecked(block) };
-            if Some(block_nn) == page_free || Some(block_nn) == unsafe { (*page).secondary_free } {
+            let randomized = (P::RANDOMIZE_ALLOCATION && encrypted)
+                || unsafe { (*page).secondary_free.is_some() };
+            // SAFETY: `page` is exclusively owned by this `RawHeap` during `free`.
+            let secondary_free = unsafe { (*page).secondary_free };
+            if Some(block_nn) == page_free || (randomized && Some(block_nn) == secondary_free) {
                 mnemosyne_core::abort::abort_on_corruption(
                     "Double free detected on RawHeap page free-list head",
                 );
             }
-            // SAFETY: `block` is a live non-null block of `page` (allocator
-            // invariant); check the canary before poisoning, rewrite the canary,
-            // publish the free-list head, and decrement occupancy through the
-            // raw segment projection (MN-438/MN-443).
+            // SAFETY: `block`/`page` passed the zero-count and head double-free
+            // guards above, and `commit_in_place_free` is the shared SSOT for
+            // active/current-segment in-place frees.
             unsafe {
-                if encrypted && Block::check_double_free(block, cookie) {
-                    mnemosyne_core::abort::abort_on_corruption(
-                        "Double free canary detected in RawHeap::free_owned",
-                    );
-                }
-                if P::ENABLE_POISONING {
-                    poison_freed_bytes::<P>(block.cast::<u8>(), (*page).block_size.as_usize());
-                }
-                if encrypted {
-                    Block::write_free_canary(block, cookie);
-                }
-                (*block).set_next_dynamic(page_free, encrypted, cookie);
-                (*page).free = Some(block_nn);
-                mnemosyne_core::types::Page::decrement_alloc_count_in_segment(segment, page_index);
+                commit_in_place_free::<P>(
+                    block,
+                    page,
+                    cookie,
+                    encrypted,
+                    page_alloc_count,
+                    randomized,
+                );
             }
             return;
         }
 
-        self.is_allocating.set(true);
+        let _guard = AllocatingGuard::enter(&self.is_allocating);
         // SAFETY: exclusive, thread-confined access per the `# Safety` contract
         // and the gate above.
         let alloc = unsafe { &mut *self.allocator.get() };
@@ -174,49 +184,7 @@ impl<P: AllocPolicy, B: HasSegmentPool + LocalAllocatorSelector<B>> RawHeap<P, B
             // a defrag operation only mutates its own bookkeeping.
             unsafe { alloc.record_defrag_operation(true) };
         }
-
-        self.is_allocating.set(false);
     }
-}
-
-/// # Safety
-///
-/// `ptr` must be a live block of this allocator and `segment`/`page`/`page_index`
-/// the segment metadata recovered from it, as in `free_owned_unchecked`.
-#[inline(always)]
-unsafe fn allocation_size(
-    ptr: *mut u8,
-    segment: *mut Segment,
-    page: *const mnemosyne_core::types::Page,
-    page_index: usize,
-) -> mnemosyne_core::FreedExtent {
-    // Check `page_index > 0` before reading `(*page).block_size` so a
-    // segment-aligned huge payload is never read as page metadata.
-    if page_index > 0 {
-        // SAFETY: `page_index > 0`, so `page` is initialized metadata for `ptr`.
-        let block_size = unsafe { (*page).block_size };
-        if !block_size.is_zero() {
-            return mnemosyne_core::FreedExtent::Block(block_size);
-        }
-    }
-    // SAFETY: `segment` carries the full mapping donor provenance for `ptr`.
-    let owner = unsafe { mnemosyne_core::types::huge_back_pointer_with_donor(segment.cast(), ptr) };
-    // SAFETY: `ptr`/`owner` are the live block and its owning segment.
-    mnemosyne_core::FreedExtent::Mapping(mnemosyne_core::HugeMappingBytes::new(unsafe {
-        huge_or_large_size(ptr, owner)
-    }))
-}
-
-/// # Safety
-///
-/// `segment` must be the live segment owning `ptr`'s large/huge mapping
-/// (as recovered from the metadata slot preceding the payload).
-#[inline(always)]
-unsafe fn huge_or_large_size(ptr: *mut u8, segment: *mut Segment) -> usize {
-    // SAFETY: `segment` is the live owning segment; the actual reservation for a
-    // large/huge block is the raw mapping suffix, which may exceed the
-    // requested payload size when alignment or prefix slack is present.
-    unsafe { (*segment).huge_mapping_suffix_from(ptr) }
 }
 
 /// # Safety
@@ -231,8 +199,20 @@ unsafe fn record_free_profile(
     page: *const mnemosyne_core::types::Page,
     page_index: usize,
 ) {
-    // SAFETY: forwarded from `free_owned_unchecked`; `allocation_size` only
-    // reads metadata inside the live segment/mapping.
-    let freed = unsafe { allocation_size(ptr, segment, page, page_index) };
-    mnemosyne_prof::on_free(ptr, freed);
+    // Check `page_index > 0` before reading `(*page).block_size` so a
+    // segment-aligned huge payload is never read as page metadata.
+    if page_index > 0 {
+        // SAFETY: `page_index > 0`, so `page` is initialized metadata for `ptr`.
+        let block_size = unsafe { (*page).block_size };
+        if !block_size.is_zero() {
+            mnemosyne_prof::on_free(ptr, mnemosyne_core::FreedExtent::Block(block_size));
+            return;
+        }
+    }
+    // SAFETY: `segment` carries the full mapping donor provenance for `ptr`.
+    let bytes = unsafe { huge_allocation_size_with_donor(segment.cast(), ptr) };
+    mnemosyne_prof::on_free(
+        ptr,
+        mnemosyne_core::FreedExtent::Mapping(mnemosyne_core::HugeMappingBytes::new(bytes)),
+    );
 }

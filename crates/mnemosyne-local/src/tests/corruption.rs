@@ -49,9 +49,12 @@ fn hardened_policy_detects_freelist_tamper() {
         let page = unsafe { &raw mut (*segment).pages[page_index] };
 
         // The randomized head (ADR 0001, revised 2026-09-09) decides which of
-        // the two chains holds the block the next allocation pops, so the
-        // tamper follows the head rather than naming an address.
-        let active_head = unsafe { (*page).free.or((*page).secondary_free) }
+        // the two chains holds the block the next allocation pops, so query
+        // `choose_free_head` rather than assuming `free` is always chosen first.
+        let (active_head, _) = unsafe {
+            mnemosyne_core::types::Page::choose_free_head(page, (*page).alloc_count as usize, true)
+        };
+        let active_head = active_head
             .expect("invariant: two frees onto one page leave a live head in one of its chains");
         let raw_word = active_head.as_ptr() as *mut usize;
 
