@@ -11,7 +11,12 @@ Atlas audited [`789168ac`](https://github.com/ryancinsight/mnemosyne/commit/7891
 
 ## Release checklist
 
-**Active target — mnemosyne-arena 0.14.3**
+**Active target — mnemosyne-arena 0.14.4**
+
+- [x] [patch] Verify the natural alignment example in a separate consumer (#477).
+- [ ] [patch] Verify registry documentation and the bytemuck feature after publication.
+
+**Prerequisite — mnemosyne-arena 0.14.3**
 
 - [x] [patch] Count zero-sized vector and pool requests against a positive control (#471).
 - [ ] [patch] Verify the independent registry consumer after Arena 0.14.2 and 0.14.3 publish.

@@ -1,5 +1,14 @@
 # Gap Audit
 
+## Arena 0.14.4 [patch] — #477
+
+The previous alignment advice produced E0119 in a separate consumer of
+0e0590e. Declaring alignment on the element type avoids overlap with the
+sealed blanket implementation. The example checks 256-byte alignment after
+growth and pool admission, retained values and zero initialization.
+The previously ignored default pool example checks length, alignment
+and last-element access.
+
 ## Arena 0.14.3 [patch] — #471
 
 At ef51a3b the public vector and pool lifecycle issued six requests for

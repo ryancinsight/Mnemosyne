@@ -1,5 +1,9 @@
 # Backlog
 
+## Arena 0.14.4
+
+- [patch] Confirm the published bytemuck example after #477 lands.
+
 ## Arena 0.14.3
 
 - [patch] Verify allocation-free zero-sized scratch in the published archive.
