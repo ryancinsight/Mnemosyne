@@ -125,53 +125,21 @@ pub fn try_free_cpu(ptr: *mut u8, class: usize, encrypted: bool) -> bool {
     let mut refreshed = false;
 
     for _ in 0..2 {
-        // Scan every entry for duplicates, even past the first hole.
-        // Independent bits avoid a serial chain of first-empty selections.
-        const _: () = assert!(MAX_CACHED_BLOCKS <= usize::BITS as usize);
-        let mut empty = 0_usize;
-        for (i, entry) in slot.blocks[class].iter().enumerate() {
-            let val = entry.load(Ordering::Relaxed);
-            if val == ptr {
-                mnemosyne_core::abort::abort_on_corruption(
-                    "per-CPU cache: block already cached (double free)",
-                );
-            }
-            empty |= usize::from(val.is_null()) << i;
-        }
-
-        if empty == 0 {
-            if !refreshed {
-                let new_cpu_id = refresh_current_cpu_id();
-                if new_cpu_id != cpu_id {
-                    cpu_id = new_cpu_id;
-                    slot = &cache.slots[cpu_id];
-                    refreshed = true;
-                    continue;
+        match try_insert(&slot.blocks[class], ptr) {
+            Insert::Stored => return true,
+            Insert::Full => {
+                if !refreshed {
+                    let new_cpu_id = refresh_current_cpu_id();
+                    if new_cpu_id != cpu_id {
+                        cpu_id = new_cpu_id;
+                        slot = &cache.slots[cpu_id];
+                        refreshed = true;
+                        continue;
+                    }
                 }
+                return false;
             }
-            return false;
-        }
-        let idx = empty.trailing_zeros() as usize;
-
-        // Strong, not weak. The two-round budget in this loop exists for
-        // *CPU migration* — the retry re-reads the processor id and moves
-        // to the new core's slot. A weak exchange may fail spuriously with
-        // the slot empty and uncontended, which spends that budget on a
-        // non-event and then reports "cache unavailable" for a cache that
-        // was in fact available. Miri models spurious failure deliberately
-        // and caught exactly that; real LL/SC targets do it too. A strong
-        // failure means the slot genuinely changed under us, which is the
-        // condition the retry is written for.
-        match slot.blocks[class][idx].compare_exchange(
-            core::ptr::null_mut(),
-            ptr,
-            Ordering::Release,
-            Ordering::Relaxed,
-        ) {
-            Ok(_) => {
-                return true;
-            }
-            Err(_) => {
+            Insert::Contended => {
                 if !refreshed {
                     let new_cpu_id = refresh_current_cpu_id();
                     if new_cpu_id != cpu_id {
@@ -186,4 +154,56 @@ pub fn try_free_cpu(ptr: *mut u8, class: usize, encrypted: bool) -> bool {
         }
     }
     false
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum Insert {
+    Stored,
+    Full,
+    Contended,
+}
+
+/// Scan and claim one row. The caller owns the CPU migration retry budget.
+#[inline(always)]
+pub(super) fn try_insert(
+    row: &[core::sync::atomic::AtomicPtr<u8>; MAX_CACHED_BLOCKS],
+    ptr: *mut u8,
+) -> Insert {
+    // Scan every entry for duplicates, even past the first hole.
+    // Independent bits avoid a serial chain of first-empty selections.
+    const _: () = assert!(MAX_CACHED_BLOCKS <= usize::BITS as usize);
+    let mut empty = 0_usize;
+    for (i, entry) in row.iter().enumerate() {
+        let val = entry.load(Ordering::Relaxed);
+        if val == ptr {
+            mnemosyne_core::abort::abort_on_corruption(
+                "per-CPU cache: block already cached (double free)",
+            );
+        }
+        empty |= usize::from(val.is_null()) << i;
+    }
+
+    if empty == 0 {
+        return Insert::Full;
+    }
+    let idx = empty.trailing_zeros() as usize;
+
+    // Strong, not weak. The two-round budget in the caller exists for
+    // *CPU migration* — the retry re-reads the processor id and moves
+    // to the new core's slot. A weak exchange may fail spuriously with
+    // the slot empty and uncontended, which spends that budget on a
+    // non-event and then reports "cache unavailable" for a cache that
+    // was in fact available. Miri models spurious failure deliberately
+    // and caught exactly that; real LL/SC targets do it too. A strong
+    // failure means the slot genuinely changed under us, which is the
+    // condition the retry is written for.
+    match row[idx].compare_exchange(
+        core::ptr::null_mut(),
+        ptr,
+        Ordering::Release,
+        Ordering::Relaxed,
+    ) {
+        Ok(_) => Insert::Stored,
+        Err(_) => Insert::Contended,
+    }
 }

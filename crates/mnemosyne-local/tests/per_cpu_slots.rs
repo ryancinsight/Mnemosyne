@@ -4,11 +4,18 @@ use mnemosyne_local::per_cpu::{PER_CPU_CACHE, get_current_cpu_id, try_free_cpu};
 
 #[test]
 fn first_empty_entry_for_each_occupancy_pattern() {
+    // Native builds drive every mask through the full public API. Miri
+    // checks every mask on the same insertion routine in the unit suite.
+    // Avoid retagging the 832 KiB table for every call under the interpreter
+    // while still routing each possible first-hole position through the API.
     let mut markers = [0_u8; 9];
     let ptr = markers.as_mut_ptr();
     let entries = &PER_CPU_CACHE.slots[get_current_cpu_id()].blocks[0];
     assert_eq!(entries.len(), 8);
     for occupied in 0_u8..u8::MAX {
+        if cfg!(miri) && (occupied & (occupied + 1)) != 0 {
+            continue;
+        }
         for (i, entry) in entries.iter().enumerate() {
             let value = if occupied & (1 << i) == 0 {
                 core::ptr::null_mut()

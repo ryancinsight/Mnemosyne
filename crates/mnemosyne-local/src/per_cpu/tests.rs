@@ -47,3 +47,30 @@ fn concurrent_first_access_shares_one_table() {
         assert!(!slot.blocks[0][0].load(Ordering::Relaxed).is_null());
     }
 }
+
+#[test]
+fn every_occupancy_pattern_claims_only_the_first_hole() {
+    use super::ops::{Insert, try_insert};
+    use core::sync::atomic::AtomicPtr;
+
+    let mut markers = [0_u8; 9];
+    let ptr = markers.as_mut_ptr();
+    for occupied in 0_u8..=u8::MAX {
+        let mut expected: [*mut u8; 8] = core::array::from_fn(|i| {
+            if occupied & (1 << i) == 0 {
+                core::ptr::null_mut()
+            } else {
+                ptr.wrapping_add(i + 1)
+            }
+        });
+        let entries = expected.map(AtomicPtr::new);
+        let outcome = if let Some(hole) = expected.iter_mut().find(|entry| entry.is_null()) {
+            *hole = ptr;
+            Insert::Stored
+        } else {
+            Insert::Full
+        };
+        assert_eq!(try_insert(&entries, ptr), outcome);
+        assert_eq!(entries.map(AtomicPtr::into_inner), expected);
+    }
+}
