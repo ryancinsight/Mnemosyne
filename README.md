@@ -10,6 +10,10 @@ Its design incorporates core lessons from modern allocator research (specificall
 
 ---
 
+For shared ownership under a separate process allocator, the
+[Memory 0.18 prerelease](crates/mnemosyne/README.md) provides `Shared<T>`.
+It allocates the count and payload together and releases both on final drop.
+
 ## Architectural Highlights
 
 ### 1. Zero-Cost Compile-Time Safety Policies (`AllocPolicy`)

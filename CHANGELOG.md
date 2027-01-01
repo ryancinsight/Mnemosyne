@@ -1,5 +1,13 @@
 # Changelog
 
+## mnemosyne-memory 0.18.0-alpha.1 — Unreleased
+
+### Added
+
+- [minor] `Shared<T>` stores a strong count and payload in one Mnemosyne
+  allocation without changing the process allocator. The last owner releases
+  storage on its own thread, including during destructor unwind (#466).
+
 ## mnemosyne-arena 0.14.2 — Unreleased
 
 ### Fixed

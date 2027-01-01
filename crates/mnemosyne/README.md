@@ -6,7 +6,7 @@ name is `mnemosyne`; the crates.io package is `mnemosyne-memory`.
 
 ```toml
 [dependencies]
-mnemosyne-memory = "0.13.0"
+mnemosyne-memory = "0.18.0-alpha.1"
 ```
 
 ```rust
@@ -15,6 +15,22 @@ use mnemosyne::Mnemosyne;
 #[global_allocator]
 static ALLOCATOR: Mnemosyne = Mnemosyne;
 ```
+
+## Shared ownership without changing the global allocator
+
+```rust
+use mnemosyne::Shared;
+
+let owner = Shared::new([17, 29]);
+let reader = owner.clone();
+drop(owner);
+assert_eq!(*reader, [17, 29]);
+```
+
+The handle is one pointer. A clone increments the strong count without
+allocating. Only shared access is exposed. Strong cycles retain their
+allocations. The final owner may run the destructor on another thread
+when the payload is both Send and Sync.
 
 ## What this crate provides
 

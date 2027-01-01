@@ -15,6 +15,12 @@ The version ladder, its exits and the 1.0 gates live in
 planned from Memory 0.10.2 were retired on 2026-12-26; they stay in git history
 (`git show 9c48444:backlog.md`).
 
+## Memory 0.18.0-alpha.1 [minor]
+
+- [minor] Qualify shared endpoint ownership with Moirai #1041. The source
+  trial passes. Keep #466 open for published consumer evidence and preserve
+  the 0.17.1 and 0.18.0 exits in the [roadmap](docs/roadmap-1.0.md).
+
 ## Ready
 
 <a id="MN-RESCUE-QUEUE"></a>

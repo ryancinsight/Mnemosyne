@@ -4,6 +4,13 @@ Atlas audited [`789168ac`](https://github.com/ryancinsight/mnemosyne/commit/7891
 
 [Atlas provider and consumer contracts](https://github.com/ryancinsight/atlas/blob/a126c0e81cb5838f98be61808035f0dcd23b8423/docs/coordination/v1-release/README.md#provider-changes-and-consumer-acceptance) · [Atlas patch sprint checklist](https://github.com/ryancinsight/atlas/blob/a126c0e81cb5838f98be61808035f0dcd23b8423/docs/coordination/v1-release/sprints.md) · [Full crate dependency inventory](https://github.com/ryancinsight/atlas/blob/a126c0e81cb5838f98be61808035f0dcd23b8423/docs/coordination/v1-release/dependencies.tsv)
 
+## Memory 0.18.0-alpha.1 [minor] — shared endpoint checklist
+
+- [x] [minor] Check the strong-count transitions under Loom, the allocation
+  under both Miri borrowing models and the real Moirai scheduler in isolation.
+- [ ] [minor] Verify hosted gates and an authorized registry release before
+  switching Moirai pins. Preserve the independent stable roadmap gates.
+
 ## Dependency backlog
 
 - Incoming gates **F01, F03**. Inspect the actual dependency version, source and activated feature before changing a product path.

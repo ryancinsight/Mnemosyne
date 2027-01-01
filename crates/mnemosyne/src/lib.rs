@@ -13,6 +13,7 @@ mod allocator;
 pub mod counting;
 mod options;
 pub mod scratch;
+mod shared;
 mod stats;
 
 pub use allocator::{Mnemosyne, MnemosyneAllocator, warm_current_thread};
@@ -78,6 +79,7 @@ pub use scratch::{
     AlignedBuf, AlignedVec, DEFAULT_SCRATCH_ALIGN, Drain, IntoIter, MAX_POOL_SLOTS, ScratchBank,
     ScratchElement, ScratchPool,
 };
+pub use shared::Shared;
 pub use stats::{
     BinStatsWindow, MemoryStats, decay, memory_stats, memory_stats_generic, memory_stats_json,
     memory_stats_json_generic, policy_summary, purge, purge_generic, purge_lazy, purge_standard,

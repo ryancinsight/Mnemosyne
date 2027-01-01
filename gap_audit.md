@@ -6,6 +6,24 @@
 - [patch] #461. The combined features failed to compile both complex types. Weak forwarding activates Eunomia’s Zeroable implementation only with both features. Standalone bytemuck, standalone eunomia and combined minimal suites pass 167, 163 and 168 tests.
 - [patch] #462. Reproduced a forced bucket crossing on ef38e9a. The public regression passes on #451 (fef68d7) and the adaptation to main’s NUMA and bucket masks. A strict byte lookup rejects the shorter mapping. Payload lookup reuses it through the last writable byte and rejects one byte more. Default and minimal each pass 163 tests, all features pass 175. Both cache tests pass 100 stress iterations on arm64 macOS. Native Windows recommit and post-integration CI remain open.
 
+## Shared endpoint ownership [minor] — #466
+
+Moirai ce62b86f uses one process allocation in the Chase-Lev constructor.
+In an isolated source trial, switch the non-Loom Mnemosyne feature path
+to `Shared`, keep tracked Loom ownership and the minimal build unchanged,
+and start the process counter before construction. The original result
+is one request. The provider path records zero on the owner thread through
+construction, stealer cloning, growth, drain and shrink. Thirteen provider
+addresses match their releases across the aligned and zero-sized task
+deques, including last release on another thread. The extended storage
+test also passes Miri. This is a local trial, with no change to Moirai pins.
+
+The facade test observes allocation bounds, alignment, drop counts and
+unwind cleanup. The Loom test runs the production count transitions with
+instrumented atomics. It checks prior writes at the winning release before
+thread join and checks that overflow leaves the counter intact. The model
+does not exercise raw storage. Strong cycles require caller intervention.
+
 ## Incremental release baseline
 
 Reviewed [mnemosyne-memory 0.10.2](crates/mnemosyne/Cargo.toml) at [2326baa3ff15](https://github.com/ryancinsight/Mnemosyne/tree/2326baa3ff1523b7015a77e011ef6c0fd1884986). The exact version appears in the [registry](https://crates.io/crates/mnemosyne-memory/0.10.2).
