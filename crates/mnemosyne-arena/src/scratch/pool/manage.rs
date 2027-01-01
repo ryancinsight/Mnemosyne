@@ -9,8 +9,8 @@ impl<T: ScratchElement> ScratchPool<T> {
     /// Reclaims every slot's storage above its recorded provision.
     ///
     /// With [`with_scratch_bounded`](Self::with_scratch_bounded) as the only
-    /// entry point, a provision is the largest request ever seen at that
-    /// depth; the slot keeps capacity for it (warm reuse stays allocation-free)
+    /// entry point, a provision is the largest request admitted at that
+    /// depth since reset; the slot keeps capacity for it (warm reuse stays allocation-free)
     /// and surrenders everything above — growth headroom included, so the
     /// retained steady state is exactly the working set. Slots whose provision
     /// is zero are dropped entirely. A slot is reclaimed only when its depth

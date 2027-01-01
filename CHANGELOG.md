@@ -1,5 +1,12 @@
 # Changelog
 
+## mnemosyne-arena 0.14.2 — Unreleased
+
+### Fixed
+
+- Rejected bounded scratch growth preserves the previous release target. A callback panic retains an admitted request (#460).
+- Complex scratch elements remain available when both the eunomia and bytemuck features are enabled (#461).
+
 ## Mnemosyne 0.17.0 cohort
 
 ### Breaking

@@ -54,16 +54,16 @@ impl<T: ScratchElement> ScratchPool<T> {
     /// Like [`with_scratch`](Self::with_scratch), but records the request for
     /// [`release`](Self::release).
     ///
-    /// Each depth's largest-ever request becomes that slot's provision; a
+    /// Each slot retains the largest admitted request since reset. A
     /// later [`release`] may reclaim everything a slot holds above it. The
     /// two forms share the slot storage, so a pool can be driven through
     /// either (or both) — only the provisions differ.
     ///
     /// # Panics
     ///
-    /// Panics if `f` panics and leaves `self.borrow_depth` at `u8::MAX`, where
-    /// the depth increment would wrap; [`with_scratch`] has the same bound via
-    /// slot exhaustion, so this is not a new failure mode.
+    /// An unrepresentable layout panics before changing the provision.
+    /// If `f` panics, the admitted request still counts. Both unwind paths
+    /// restore the previous borrow depth.
     ///
     /// [`release`]: Self::release
     /// [`with_scratch`]: Self::with_scratch
@@ -88,12 +88,6 @@ impl<T: ScratchElement> ScratchPool<T> {
         if depth < MAX_POOL_SLOTS as u8 {
             let _guard = BorrowGuard::enter(&self.borrow_depth, depth);
             let idx = depth as usize;
-            if PROVISION {
-                // Record this depth's high-water request so `release` can
-                // distinguish the requested size from growth-policy headroom.
-                let provision = &self.provisions[idx];
-                provision.set(provision.get().max(n));
-            }
             // SAFETY: exclusive access guaranteed by borrow_depth tracking.
             // Each nesting level gets its own slot index.
             let vec = unsafe { &mut *self.slots[idx].get() };
@@ -122,6 +116,13 @@ impl<T: ScratchElement> ScratchPool<T> {
             );
             // Return exactly `n` elements (not the full buffer).
             let slice = &mut vec.as_mut_slice()[..n];
+            if PROVISION {
+                // A request counts once its entire slice exists. Earlier
+                // publication would let rejected growth pin this slot. A
+                // callback can inspect release() or unwind, so publish first.
+                let provision = &self.provisions[idx];
+                provision.set(provision.get().max(n));
+            }
             f(slice)
         } else {
             // All slots exhausted; allocate owned zeroed fallback.

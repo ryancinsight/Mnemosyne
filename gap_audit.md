@@ -1,5 +1,11 @@
 # Gap Audit
 
+## Arena 0.14.2 candidate on 29b98f15
+
+- [patch] #460. A rejected layout pinned one word at a zero target. Publish the maximum per slot after slice creation and before callback entry. All four depths preserve targets 0, 3 and 17 on rejection. Both unwind tests pass in Miri and release.
+- [patch] #461. The combined features failed to compile both complex types. Weak forwarding activates Eunomia’s Zeroable implementation only with both features. Standalone bytemuck, standalone eunomia and combined minimal suites pass 167, 163 and 168 tests.
+- [patch] #462. Default and minimal suites pass 162 each. All features compile and pass strict Clippy, but 1 of 174 tests fails intermittently on macOS arm64. Unmodified main also misses a fitting huge mapping across buckets. #451 owns the lower-bucket search. Reconcile and rerun before release.
+
 ## Incremental release baseline
 
 Reviewed [mnemosyne-memory 0.10.2](crates/mnemosyne/Cargo.toml) at [2326baa3ff15](https://github.com/ryancinsight/Mnemosyne/tree/2326baa3ff1523b7015a77e011ef6c0fd1884986). The exact version appears in the [registry](https://crates.io/crates/mnemosyne-memory/0.10.2).

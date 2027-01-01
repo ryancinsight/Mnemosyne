@@ -153,7 +153,7 @@ dependencies = [
 
 [[package]]
 name = "mnemosyne-arena"
-version = "0.14.1"
+version = "0.14.2"
 dependencies = [
  "libc",
  "mnemosyne-backend",

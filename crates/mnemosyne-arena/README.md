@@ -5,8 +5,15 @@ Segment arenas, page slicing, and orphan pools for the
 
 ```toml
 [dependencies]
-mnemosyne-arena = "0.10.0"
+mnemosyne-arena = "0.14.2"
 ```
+
+## Scratch retention
+
+A bounded borrow records its request when the slice becomes available.
+A rejected layout leaves the prior release target intact. A callback that
+unwinds after receiving its slice still counts toward the working set.
+Unbounded borrows share storage without changing that target.
 
 ## Geometry
 
