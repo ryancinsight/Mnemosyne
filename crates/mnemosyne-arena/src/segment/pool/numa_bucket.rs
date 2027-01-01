@@ -42,7 +42,7 @@ pub(crate) fn steal_from_masked<T>(
     active_mask: usize,
     mut pop_from_node: impl FnMut(usize) -> Option<T>,
 ) -> Option<T> {
-    const ALL_BUCKETS_MASK: usize = (1usize << NUMA_BUCKETS) - 1;
+    const ALL_BUCKETS_MASK: usize = usize::MAX >> (usize::BITS as usize - NUMA_BUCKETS);
     let start = bucket_slot(start_node);
     let remote = (active_mask & ALL_BUCKETS_MASK) & !(1usize << start);
     if remote == 0 {
