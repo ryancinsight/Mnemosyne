@@ -7,6 +7,13 @@
 - [patch] Corrected the documented scope of automatic publication and
   tagging on main and scheduled runs (#467). The workflow is unchanged.
 
+- [patch] local: `arm_thread_exit` keeps its published two-argument signature
+  again, now deprecated. Round 5 (#454) had added a third `clear_quick`
+  parameter to it, which broke the API in a patch and stopped the release gate
+  on every run since Dec 31. The three-argument form is now
+  `arm_thread_exit_clearing`, and the selector macro calls it, so the
+  quick-pointer reset at thread exit is unchanged.
+
 ## Mnemosyne 0.17.0 cohort
 
 ### Breaking
