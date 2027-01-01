@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- [patch] local (#484): Initialize the per-CPU cache directly in aligned
+  storage without calling the global allocator. A failed first free can
+  fall back to the page-local list. Direct handle dereference keeps its
+  existing allocation-error behavior.
+
 - [patch] local: `arm_thread_exit` keeps its published two-argument signature
   again, now deprecated. Round 5 (#454) had added a third `clear_quick`
   parameter to it, which broke the API in a patch and stopped the release gate
