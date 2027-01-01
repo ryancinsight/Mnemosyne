@@ -18,7 +18,13 @@ mod shared;
 mod stats;
 
 pub use allocator::{Mnemosyne, MnemosyneAllocator, warm_current_thread};
-pub use mnemosyne_arena::aligned_vec;
+#[doc(hidden)]
+pub use mnemosyne_arena::scratch_literal;
+/// Build a Mnemosyne-owned aligned vector from a literal.
+#[macro_export]
+macro_rules! aligned_vec {
+ ($($tokens:tt)*) => {$crate::scratch_literal!($crate::AlignedVec<_>; $($tokens)*)};
+}
 pub use mnemosyne_backend::MemoryBackendWrapper;
 #[cfg(feature = "cuda")]
 pub use mnemosyne_backend::{

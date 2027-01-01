@@ -5,17 +5,19 @@
 //! `pub(super)` so those siblings reach them through the parent.
 
 use super::ScratchElement;
+use crate::scratch::policy::Policy;
 use core::marker::PhantomData;
 
 /// A growable buffer with guaranteed byte alignment for SIMD operations.
-pub struct AlignedVec<T: ScratchElement> {
-    pub(super) ptr: *mut T,
+pub struct Vector<T: ScratchElement, P: Policy> {
+    pub(super) base: *mut T,
+    pub(super) policy: P,
     pub(super) len: usize,
     pub(super) capacity: usize,
     pub(super) _phantom: PhantomData<T>,
 }
 
-impl<T: ScratchElement> AlignedVec<T> {
+impl<P: Policy, T: ScratchElement> Vector<T, P> {
     pub(super) const ALLOCATION_ALIGNMENT: usize = {
         let natural = core::mem::align_of::<T>();
         if natural > T::ALIGN_BYTES {
@@ -29,7 +31,8 @@ impl<T: ScratchElement> AlignedVec<T> {
     #[inline]
     pub const fn dangling() -> Self {
         Self {
-            ptr: core::ptr::without_provenance_mut(Self::ALLOCATION_ALIGNMENT),
+            policy: P::INITIAL,
+            base: core::ptr::without_provenance_mut(Self::ALLOCATION_ALIGNMENT),
             len: 0,
             capacity: 0,
             _phantom: PhantomData,
@@ -62,23 +65,28 @@ impl<T: ScratchElement> AlignedVec<T> {
         if let Some(layout) = Self::layout_for(capacity) {
             // SAFETY: the layout has positive size. Zeroed storage is valid
             // for ScratchElement, otherwise the initialized prefix stays empty.
-            let ptr = unsafe {
-                if ZEROED {
-                    alloc::alloc::alloc_zeroed(layout)
-                } else {
-                    alloc::alloc::alloc(layout)
-                }
-            };
+            let ptr = unsafe { buffer.policy.allocate::<ZEROED>(layout) };
             if ptr.is_null() {
                 alloc::alloc::handle_alloc_error(layout);
             }
-            buffer.ptr = ptr.cast();
+            buffer.base = ptr.cast();
         }
         buffer.capacity = capacity;
         if ZEROED {
             buffer.len = capacity;
         }
         buffer
+    }
+
+    #[inline]
+    pub(super) fn payload(&self) -> *mut T {
+        if P::PROCESS {
+            return self.base;
+        }
+        // SAFETY: empty vectors store an aligned, non-null dangling address.
+        // Allocation and resize check for failure before replacing it.
+        let base = unsafe { core::ptr::NonNull::new_unchecked(self.base.cast()) };
+        crate::scratch::backing::start(base, Self::ALLOCATION_ALIGNMENT).cast()
     }
 
     /// Returns a mutable slice of the initialized elements.
@@ -91,7 +99,7 @@ impl<T: ScratchElement> AlignedVec<T> {
         // element before advancing `len`). `T: ScratchElement` is `Copy`/POD, so
         // the initialized bytes form valid `T` values. `&mut self` proves
         // exclusive access for the slice's lifetime.
-        unsafe { core::slice::from_raw_parts_mut(self.ptr, self.len) }
+        unsafe { core::slice::from_raw_parts_mut(self.payload(), self.len) }
     }
 
     /// Returns a shared slice of the initialized elements.
@@ -100,7 +108,7 @@ impl<T: ScratchElement> AlignedVec<T> {
         // SAFETY: same validity argument as `as_mut_slice` — `[0, self.len)` is
         // initialized POD `T`. `&self` precludes concurrent mutation for the
         // slice's lifetime.
-        unsafe { core::slice::from_raw_parts(self.ptr, self.len) }
+        unsafe { core::slice::from_raw_parts(self.payload(), self.len) }
     }
 
     /// Number of initialized elements: the prefix `as_slice` exposes.
@@ -169,7 +177,7 @@ impl<T: ScratchElement> AlignedVec<T> {
     /// writes past `len()` do not extend the initialized prefix.
     #[inline]
     pub fn as_mut_ptr(&mut self) -> *mut T {
-        self.ptr
+        self.payload()
     }
 
     /// Returns a raw pointer to the start of the initialized slice.
@@ -178,7 +186,7 @@ impl<T: ScratchElement> AlignedVec<T> {
     /// references; the pointer is valid for `len()` elements.
     #[inline]
     pub fn as_ptr(&self) -> *const T {
-        self.ptr
+        self.payload()
     }
 
     /// Returns the pointer range `as_ptr()..as_ptr().add(len())` as a
@@ -188,9 +196,9 @@ impl<T: ScratchElement> AlignedVec<T> {
     /// rather than a fat pointer.
     #[inline]
     pub fn as_ptr_range(&self) -> core::ops::Range<*const T> {
-        // SAFETY: `self.ptr.add(self.len)` stays within (or one-past-end of)
+        // SAFETY: `self.payload().add(self.len)` stays within (or one-past-end of)
         // the allocation — `capacity >= len`.
-        let start = self.ptr as *const T;
+        let start = self.payload() as *const T;
         // SAFETY: same argument as `as_slice`.
         let end = unsafe { start.add(self.len) };
         start..end
@@ -201,8 +209,8 @@ impl<T: ScratchElement> AlignedVec<T> {
     /// Returns `as_mut_ptr()..as_mut_ptr().add(len())`.
     #[inline]
     pub fn as_mut_ptr_range(&mut self) -> core::ops::Range<*mut T> {
-        let start = self.ptr;
-        // SAFETY: `self.ptr.add(self.len)` stays within the allocation.
+        let start = self.payload();
+        // SAFETY: `self.payload().add(self.len)` stays within the allocation.
         let end = unsafe { start.add(self.len) };
         start..end
     }
@@ -216,11 +224,23 @@ impl<T: ScratchElement> AlignedVec<T> {
             // SAFETY: old describes the live allocation. Both layouts have
             // positive size and the same alignment. Realloc retains the
             // smaller byte prefix, including every element kept below.
-            let ptr = unsafe { alloc::alloc::realloc(self.ptr.cast(), old, new.size()) };
+            if !P::PROCESS && old.align() != Self::ALLOCATION_ALIGNMENT {
+                // A moved base may require a different offset. Keep the old
+                // allocation live until the complete retained prefix is copied.
+                let mut next = Self::with_capacity(capacity);
+                let keep = self.len.min(capacity);
+                // SAFETY: allocations are disjoint. Both cover the initialized prefix.
+                unsafe { core::ptr::copy_nonoverlapping(self.payload(), next.payload(), keep) };
+                next.len = keep;
+                *self = next;
+                return;
+            }
+            // SAFETY: old and new have identical alignment and positive sizes.
+            let ptr = unsafe { self.policy.resize(self.base.cast(), old, new.size()) };
             if ptr.is_null() {
                 alloc::alloc::handle_alloc_error(new);
             }
-            self.ptr = ptr.cast();
+            self.base = ptr.cast();
         } else if core::mem::size_of::<T>() != 0 {
             // For nonzero-sized elements one capacity must be empty,
             // so there is no initialized prefix to preserve.
@@ -272,10 +292,13 @@ impl<T: ScratchElement> AlignedVec<T> {
         }
         // The only failure is a byte size past `isize::MAX`, which is a
         // capacity overflow in `Vec` terms.
-        Some(
-            core::alloc::Layout::from_size_align(size, Self::ALLOCATION_ALIGNMENT)
-                .unwrap_or_else(|_| capacity_overflow()),
-        )
+        let requested = core::alloc::Layout::from_size_align(size, Self::ALLOCATION_ALIGNMENT)
+            .unwrap_or_else(|_| capacity_overflow());
+        if P::PROCESS {
+            Some(requested)
+        } else {
+            Some(crate::scratch::backing::backing(requested).unwrap_or_else(|| capacity_overflow()))
+        }
     }
 }
 

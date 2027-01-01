@@ -5,7 +5,7 @@ Thread-local allocation engine for the
 
 ```toml
 [dependencies]
-mnemosyne-local = "0.10.0"
+mnemosyne-local = "0.15.0-alpha.1"
 ```
 
 `ThreadAllocator` owns the per-thread fast path: size-class routing, the

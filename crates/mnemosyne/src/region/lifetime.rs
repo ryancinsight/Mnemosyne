@@ -28,7 +28,7 @@ impl<T, const A: usize> Drop for Region<T, A> {
 
 #[inline]
 pub(super) fn acquire(requested: Layout) -> Result<NonNull<u8>, RegionError> {
-    let layout = layout::backing(requested)?;
+    let layout = layout::backing(requested).ok_or(RegionError::InvalidLayout)?;
     if layout.size() == 0 {
         return Ok(layout.dangling_ptr());
     }
@@ -40,7 +40,7 @@ pub(super) fn acquire(requested: Layout) -> Result<NonNull<u8>, RegionError> {
 /// Pass the live original base from acquire and the same nonempty request once.
 #[inline]
 pub(super) unsafe fn release(base: NonNull<u8>, requested: Layout) {
-    let Ok(layout) = layout::backing(requested) else {
+    let Some(layout) = layout::backing(requested) else {
         mnemosyne_core::abort::abort_on_corruption("invalid region backing layout");
     };
     // SAFETY: the immutable request reproduces the exact acquisition layout.

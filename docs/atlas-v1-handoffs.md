@@ -1,5 +1,13 @@
 # mnemosyne Atlas v1 release handoffs
 
+## Memory 0.18.0-alpha.5 [arch] — scratch ownership
+
+- [x] [arch] Record ADR 0015 approval and integrate #473 and #476.
+- [x] [arch] Verify host isolation, nested reuse, iterator ownership,
+  oversized alignment, remote destruction and conversion provenance.
+- [ ] [arch] Verify the complete packaged graph, registry identities and
+  the public hook test from a clean consumer before downstream adoption.
+
 ## Memory 0.18.0-alpha.4 [minor] — initialized storage
 
 RegionSlice owns a fixed initialized region. It drops only the initialized prefix

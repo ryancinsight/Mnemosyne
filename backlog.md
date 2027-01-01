@@ -1,7 +1,10 @@
 # Backlog
 
-- [arch] Implement [ADR 0015](docs/adr/0015-scratch-ownership.md) for #471.
-  Preserve standalone Arena and bind facade scratch to Mnemosyne.
+## Memory 0.18.0-alpha.5 [arch]
+
+- [arch] #471 implements [ADR 0015](docs/adr/0015-scratch-ownership.md).
+  Verify the staged graph and published identities before moving Moirai,
+  Apollo, Leto, Hephaestus and Helios onto bound scratch.
 
 ## Memory 0.18.0-alpha.4 [minor] — initialized storage
 
@@ -21,8 +24,6 @@ Horae #198 and Harmonia #159 against the packaged provider before rollout.
 ## Arena 0.14.3
 
 - [patch] Verify allocation-free zero-sized scratch in the published archive.
-- [minor] #471 still requires provider-bound nonempty storage, including
-  failure atomicity, remote release and conversion provenance.
 
 ## Arena 0.14.2
 

@@ -1,5 +1,17 @@
 # Gap Audit
 
+## Bound scratch [arch] — #471
+
+At d39d9442 the public 17-word zeroed vector requested 136 bytes from
+the host and issued no provider allocation on arm64 macOS. The unchanged
+assertion now observes one direct allocation and no host traffic. Reuse
+with changed values makes no request. Two worker retention tests correctly
+caught that process counting no longer observes scratch. They now instrument
+the bound allocator directly, preserving byte and repeat-workload checks.
+A separate consumer installs CountingAllocator<System> and observes actual
+Mnemosyne hooks through the public constructors. Verify the published
+graph before updating downstream requirements.
+
 ## Scratch provider admission
 
 [arch] #471, proposed ADR 0015. At e7d36e9 an external consumer resolved

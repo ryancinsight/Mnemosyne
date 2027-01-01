@@ -7,9 +7,10 @@
 //! `PROVISION` const-param that controls whether the high-water mark is
 //! updated.
 
-use super::super::aligned_vec::AlignedVec;
+use super::super::aligned_vec::Vector;
 use super::super::element::ScratchElement;
-use super::{MAX_POOL_SLOTS, ScratchPool};
+use super::{MAX_POOL_SLOTS, Pool};
+use crate::scratch::policy::Policy;
 use core::cell::Cell;
 
 /// RAII guard that restores `borrow_depth` to its pre-borrow value on drop.
@@ -19,12 +20,19 @@ use core::cell::Cell;
 /// `borrow_slot` and `with_scratch_uninit`, and (c) unwind-safe: `drop` runs
 /// whether the closure returns normally or panics, matching the expected
 /// "depth is always restored" guarantee.
-struct BorrowGuard<'a> {
+pub(super) struct BorrowGuard<'a> {
     depth: &'a Cell<u8>,
     original: u8,
 }
 
 impl<'a> BorrowGuard<'a> {
+    /// During maintenance even a synchronous allocation observer must
+    /// not borrow a slot whose owner is being resized or released.
+    #[inline]
+    pub(super) fn maintenance(depth: &'a Cell<u8>) -> Self {
+        let original = depth.replace(MAX_POOL_SLOTS as u8);
+        Self { depth, original }
+    }
     #[inline]
     fn enter(depth: &'a Cell<u8>, original: u8) -> Self {
         depth.set(original + 1);
@@ -39,7 +47,7 @@ impl Drop for BorrowGuard<'_> {
     }
 }
 
-impl<T: ScratchElement> ScratchPool<T> {
+impl<P: Policy, T: ScratchElement> Pool<T, P> {
     /// Provides a mutable aligned scratch slice of **exactly** `n` elements
     /// to the closure. Borrow depth is released when the closure returns.
     ///
@@ -126,7 +134,7 @@ impl<T: ScratchElement> ScratchPool<T> {
             f(slice)
         } else {
             // All slots exhausted; allocate owned zeroed fallback.
-            let mut owned = AlignedVec::zeroed(n);
+            let mut owned = Vector::<T, P>::zeroed(n);
             f(owned.as_mut_slice())
         }
     }
@@ -164,7 +172,7 @@ impl<T: ScratchElement> ScratchPool<T> {
             unsafe { vec.set_len_unchecked(n) };
             result
         } else {
-            let mut owned = AlignedVec::with_capacity(n);
+            let mut owned = Vector::<T, P>::with_capacity(n);
             let raw = core::ptr::slice_from_raw_parts_mut(owned.as_mut_ptr(), n);
             f(raw)
         }

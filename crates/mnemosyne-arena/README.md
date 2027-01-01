@@ -5,8 +5,14 @@ Segment arenas, page slicing, and orphan pools for the
 
 ```toml
 [dependencies]
-mnemosyne-arena = "0.14.4"
+mnemosyne-arena = "0.15.0-alpha.1"
 ```
+
+## Scratch ownership
+
+Arena scratch uses the process allocator. The Memory facade selects a
+bound allocator through the same storage policy. Use borrowed slices
+to exchange data between the two owners without copying.
 
 ## Scratch retention
 

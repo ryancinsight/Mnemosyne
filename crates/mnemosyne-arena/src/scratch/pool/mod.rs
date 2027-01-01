@@ -17,8 +17,9 @@ mod borrow;
 mod manage;
 mod query;
 
-use super::aligned_vec::AlignedVec;
+use super::aligned_vec::Vector;
 use super::element::ScratchElement;
+use crate::scratch::policy::Policy;
 use core::cell::{Cell, UnsafeCell};
 
 /// Maximum concurrent borrows (recursive/nested calls) the pool supports.
@@ -46,8 +47,8 @@ pub const MAX_POOL_SLOTS: usize = 4;
 ///     });
 /// });
 /// ```
-pub struct ScratchPool<T: ScratchElement> {
-    pub(super) slots: [UnsafeCell<AlignedVec<T>>; MAX_POOL_SLOTS],
+pub struct Pool<T: ScratchElement, P: Policy> {
+    pub(super) slots: [UnsafeCell<Vector<T, P>>; MAX_POOL_SLOTS],
     pub(super) borrow_depth: Cell<u8>,
     /// Per-depth high-water request, recorded by
     /// [`with_scratch_bounded`](Self::with_scratch_bounded) and honored by
@@ -56,8 +57,8 @@ pub struct ScratchPool<T: ScratchElement> {
     pub(super) provisions: [Cell<usize>; MAX_POOL_SLOTS],
     /// Slot 0's capacity, republished by the borrow that grows it.
     ///
-    /// [`ScratchPool::capacity`] is reachable from inside a live
-    /// [`ScratchPool::with_scratch`] borrow through entirely safe code (both
+    /// [`crate::scratch::ScratchPool::capacity`] is reachable from inside a live
+    /// [`crate::scratch::ScratchPool::with_scratch`] borrow through entirely safe code (both
     /// take `&self`, and the pool's documented home is a `thread_local!`), so
     /// the accessor must not derive a reference into a slot that borrow already
     /// holds exclusively. Mirroring the figure outside the `UnsafeCell` removes
@@ -77,25 +78,24 @@ pub struct ScratchPool<T: ScratchElement> {
 // `Cell` borrow-depth and capacity fields are guarded only by single-threaded
 // `borrow_depth` tracking, which assumes one thread at a time (`thread_local!`
 // storage), so it must never be shared by reference across threads.
-unsafe impl<T: ScratchElement> Send for ScratchPool<T> {}
 
-impl<T: ScratchElement> Default for ScratchPool<T> {
+impl<P: Policy, T: ScratchElement> Default for Pool<T, P> {
     #[inline]
     fn default() -> Self {
         Self::new()
     }
 }
 
-impl<T: ScratchElement> ScratchPool<T> {
+impl<P: Policy, T: ScratchElement> Pool<T, P> {
     /// Creates a new empty scratch pool (zero allocation at construction).
     #[inline]
     pub const fn new() -> Self {
         Self {
             slots: [
-                UnsafeCell::new(AlignedVec::dangling()),
-                UnsafeCell::new(AlignedVec::dangling()),
-                UnsafeCell::new(AlignedVec::dangling()),
-                UnsafeCell::new(AlignedVec::dangling()),
+                UnsafeCell::new(Vector::dangling()),
+                UnsafeCell::new(Vector::dangling()),
+                UnsafeCell::new(Vector::dangling()),
+                UnsafeCell::new(Vector::dangling()),
             ],
             borrow_depth: Cell::new(0),
             provisions: [const { Cell::new(0) }; MAX_POOL_SLOTS],
@@ -108,9 +108,9 @@ impl<T: ScratchElement> ScratchPool<T> {
     pub fn with_slot_capacity(capacity: usize) -> Self {
         let mk = || {
             if capacity == 0 {
-                AlignedVec::dangling()
+                Vector::dangling()
             } else {
-                AlignedVec::with_capacity(capacity)
+                Vector::with_capacity(capacity)
             }
         };
         Self {
@@ -137,3 +137,6 @@ impl<T: ScratchElement> ScratchPool<T> {
         }
     }
 }
+
+/// ScratchPool with the selected allocation policy.
+pub type ScratchPool<T> = Pool<T, crate::scratch::policy::Process>;

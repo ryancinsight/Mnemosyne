@@ -1,11 +1,12 @@
 //! Lifecycle management for [`super::ScratchPool`]: provision-aware
 //! `release`, provision reset, warm-up helpers, and full-reclaim.
 
-use super::super::aligned_vec::AlignedVec;
+use super::super::aligned_vec::Vector;
 use super::super::element::ScratchElement;
-use super::{MAX_POOL_SLOTS, ScratchPool};
+use super::{MAX_POOL_SLOTS, Pool};
+use crate::scratch::policy::Policy;
 
-impl<T: ScratchElement> ScratchPool<T> {
+impl<P: Policy, T: ScratchElement> Pool<T, P> {
     /// Reclaims every slot's storage above its recorded provision.
     ///
     /// With [`with_scratch_bounded`](Self::with_scratch_bounded) as the only
@@ -34,6 +35,7 @@ impl<T: ScratchElement> ScratchPool<T> {
                 capacities[idx] = provision;
                 continue;
             }
+            let _guard = super::borrow::BorrowGuard::maintenance(&self.borrow_depth);
             // SAFETY: exclusive access — the depth guard above proved this
             // slot's nesting level is not on the stack, so no borrow of the
             // slot can be live.
@@ -73,7 +75,8 @@ impl<T: ScratchElement> ScratchPool<T> {
         if self.borrow_depth.get() != 0 {
             return;
         }
-        // SAFETY: borrow_depth == 0 so no live exclusive reference to slot 0.
+        let _guard = super::borrow::BorrowGuard::maintenance(&self.borrow_depth);
+        // SAFETY: pool was idle before the guard so no live exclusive reference to slot 0.
         let vec = unsafe { &mut *self.slots[0].get() };
         if vec.capacity() < min_capacity {
             vec.ensure_len(min_capacity);
@@ -95,7 +98,8 @@ impl<T: ScratchElement> ScratchPool<T> {
             if min_cap == 0 {
                 continue;
             }
-            // SAFETY: borrow_depth == 0; idx < MAX_POOL_SLOTS.
+            let _guard = super::borrow::BorrowGuard::maintenance(&self.borrow_depth);
+            // SAFETY: pool was idle before the guard; idx < MAX_POOL_SLOTS.
             let vec = unsafe { &mut *self.slots[idx].get() };
             if vec.capacity() < min_cap {
                 vec.ensure_len(min_cap);
@@ -111,9 +115,10 @@ impl<T: ScratchElement> ScratchPool<T> {
             return;
         }
         for (i, slot) in self.slots.iter().enumerate() {
-            // SAFETY: borrow_depth == 0 — no live exclusive references.
+            let _guard = super::borrow::BorrowGuard::maintenance(&self.borrow_depth);
+            // SAFETY: pool was idle before the guard — no live exclusive references.
             let vec = unsafe { &mut *slot.get() };
-            *vec = AlignedVec::dangling();
+            *vec = Vector::dangling();
             self.slot_capacities[i].set(0);
         }
     }
