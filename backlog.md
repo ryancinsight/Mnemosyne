@@ -1,5 +1,15 @@
 # Backlog
 
+## Arena 0.14.4
+
+- [patch] Confirm the published bytemuck example after #477 lands.
+
+## Arena 0.14.3
+
+- [patch] Verify allocation-free zero-sized scratch in the published archive.
+- [minor] #471 still requires provider-bound nonempty storage, including
+  failure atomicity, remote release and conversion provenance.
+
 ## Arena 0.14.2
 
 - [patch] #460 and #461 restore bounded scratch retention and complex element support under combined features. Await hosted checks and package verification.

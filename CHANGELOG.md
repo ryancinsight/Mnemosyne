@@ -9,6 +9,20 @@
   `arm_thread_exit_clearing`, and the selector macro calls it, so the
   quick-pointer reset at thread exit is unchanged.
 
+## mnemosyne-arena 0.14.4 — Unreleased
+
+### Fixed
+
+- [patch] Demonstrate natural alignment for scratch elements covered by
+  the bytemuck blanket implementation (#477).
+
+## mnemosyne-arena 0.14.3 — Unreleased
+
+### Fixed
+
+- [patch] Keep logical capacity and alignment without requesting storage
+  for zero-sized scratch elements (#471).
+
 ## mnemosyne-arena 0.14.2 — Unreleased
 
 ### Fixed

@@ -10,34 +10,6 @@ use super::AlignedVec;
 use super::ScratchElement;
 
 impl<T: ScratchElement> AlignedVec<T> {
-    /// Creates an `AlignedVec` of exactly `len` zero-initialized elements.
-    ///
-    /// Equivalent to `with_capacity(len)` followed by `ensure_len(len)`, but
-    /// expressed as a single constructor. All elements are zero (valid per the
-    /// [`ScratchElement`] invariant).
-    #[inline]
-    #[must_use]
-    pub fn zeroed(len: usize) -> Self {
-        if len == 0 {
-            return Self::dangling();
-        }
-        let layout = Self::layout_for(len);
-        // SAFETY: `layout` has non-zero size (`len > 0` checked above); result
-        // is null-checked below. `alloc_zeroed` avoids eagerly faulting and
-        // double-zeroing large OS mappings.
-        let ptr = unsafe { alloc::alloc::alloc_zeroed(layout) as *mut T };
-        if ptr.is_null() {
-            alloc::alloc::handle_alloc_error(layout);
-        }
-        // SAFETY: `ptr` is valid, aligned, and zero-initialized for `len` items.
-        Self {
-            ptr,
-            len,
-            capacity: len,
-            _phantom: core::marker::PhantomData,
-        }
-    }
-
     /// Ensures capacity for at least `min_len` elements. Only grows; never
     /// shrinks. Only zeroes **newly** allocated elements, not existing ones.
     ///
