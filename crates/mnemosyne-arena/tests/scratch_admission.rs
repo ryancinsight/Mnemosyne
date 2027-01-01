@@ -35,8 +35,9 @@ fn exercise(pool: &ScratchPool<u64>, depth: usize, retained: usize) {
     tracing::info_span!("assert").in_scope(|| {
         assert_eq!(
             rejected
-                .expect_err("growth should fail")
-                .downcast_ref::<&str>(),
+                .err()
+                .as_deref()
+                .and_then(|cause| cause.downcast_ref::<&str>()),
             Some(&"AlignedVec: capacity overflow")
         );
         assert!(!called.get());
@@ -85,8 +86,9 @@ fn callback_unwind_keeps_successfully_admitted_provision() {
     tracing::info_span!("assert").in_scope(|| {
         assert_eq!(
             result
-                .expect_err("callback should unwind")
-                .downcast_ref::<&str>(),
+                .err()
+                .as_deref()
+                .and_then(|cause| cause.downcast_ref::<&str>()),
             Some(&"consumer failed after admission")
         );
         assert_eq!(pool.release()[0], 5);
