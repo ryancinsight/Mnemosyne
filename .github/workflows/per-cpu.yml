@@ -1,0 +1,46 @@
+name: Per-CPU cache
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/per-cpu.yml'
+      - 'crates/mnemosyne-local/src/per_cpu.rs'
+      - 'crates/mnemosyne-local/src/per_cpu/**'
+      - 'crates/mnemosyne-local/tests/per_cpu_slots.rs'
+      - 'crates/mnemosyne/tests/per_cpu_init.rs'
+      - 'crates/mnemosyne-backend/src/backends/unix.rs'
+      - 'crates/mnemosyne-backend/src/backends/windows.rs'
+      - 'crates/mnemosyne-backend/src/mapping.rs'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: per-cpu-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  native:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4
+        with:
+          toolchain: 1.97.0
+      - uses: taiki-e/install-action@a6b2e2dcd845ddd7f509ce4f3ed3d922b80cc5d9
+        with:
+          tool: nextest@0.9.140
+      - name: Record target
+        run: rustc -vV
+      - name: Verify first free, alignment, publication and occupancy
+        run: >-
+          cargo nextest run --locked -p mnemosyne-local -p mnemosyne-memory
+          -E 'test(per_cpu::tests::) | binary(=per_cpu_init) | binary(=per_cpu_slots)'
+      - name: Check optimized first use
+        run: cargo nextest run --release --locked -p mnemosyne-memory --test per_cpu_init
