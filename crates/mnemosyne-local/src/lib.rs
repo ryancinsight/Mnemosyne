@@ -61,7 +61,13 @@ pub use realloc::thread_realloc;
 pub use selector_traits::{LocalAllocatorSelector, PolicySlotSelection};
 pub use tls_slot::LocalAllocatorSlot;
 #[cfg(nightly_tls_active)]
-pub use tls_slot::{ThreadExitReclaim, arm_thread_exit, arm_thread_exit_clearing};
+#[expect(
+    deprecated,
+    reason = "re-exports the deprecated two-argument form for callers of 0.14.0"
+)]
+pub use tls_slot::arm_thread_exit;
+#[cfg(nightly_tls_active)]
+pub use tls_slot::{ThreadExitReclaim, arm_thread_exit_clearing};
 pub use usable_size::{thread_allocator_stats, try_usable_size, usable_size};
 
 // Root duplicates of the `internal` seam, kept as deprecated forwarders until

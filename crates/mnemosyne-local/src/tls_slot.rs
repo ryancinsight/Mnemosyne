@@ -425,7 +425,7 @@ impl<B: HasSegmentPool> Drop for ThreadExitReclaim<B> {
 #[cfg(nightly_tls_active)]
 #[deprecated(
     since = "0.14.1",
-    note = "use `arm_thread_exit_clearing`, which also clears the selector's quick allocator pointer at thread exit; this signature goes in the breaking minor that removes the 0.13.6 deprecations"
+    note = "use `arm_thread_exit_clearing`, which also clears the selector's quick allocator pointer at thread exit; this signature is removed in the breaking minor that removes the 0.13.6 deprecations"
 )]
 #[inline(always)]
 pub fn arm_thread_exit<B: HasSegmentPool>(
