@@ -13,17 +13,43 @@ use mnemosyne_backend::DefaultBackend;
 use mnemosyne_core::{AllocPolicy, MemoryBackend};
 use themis::NumaNodeId;
 
-struct NumaUnmapGuard {
+struct NumaUnmapGuard<F: FnOnce(*mut u8, usize)> {
     raw: NonNull<u8>,
     mapped_len: usize,
+    poison_byte: Option<u8>,
+    release: Option<F>,
 }
 
-impl Drop for NumaUnmapGuard {
+impl<F: FnOnce(*mut u8, usize)> Drop for NumaUnmapGuard<F> {
     fn drop(&mut self) {
-        // OS unmap failure cannot be recovered during drop/unwind.
-        // SAFETY: `self.raw`/`self.mapped_len` come from `NumaBuffer::allocate_page_granular`.
-        let _released = unsafe { DefaultBackend::deallocate(self.raw.as_ptr(), self.mapped_len) };
+        if let Some(byte) = self.poison_byte {
+            // SAFETY: `self.raw` owns `self.mapped_len` live writable bytes and
+            // `T::drop` has already finished (or unwound); scrubbing here ensures
+            // sensitive data is overwritten before OS unmap on both normal and
+            // unwinding paths.
+            unsafe { core::ptr::write_bytes(self.raw.as_ptr(), byte, self.mapped_len) };
+        }
+        if let Some(release) = self.release.take() {
+            release(self.raw.as_ptr(), self.mapped_len);
+        }
     }
+}
+
+fn free_numa_with_release<'brand, P: AllocPolicy, T: ?Sized>(
+    block: BrandedBlock<'brand, T>,
+    raw: NonNull<u8>,
+    mapped_len: usize,
+    release: impl FnOnce(*mut u8, usize),
+) {
+    let _guard = NumaUnmapGuard {
+        raw,
+        mapped_len,
+        poison_byte: P::ENABLE_POISONING.then_some(P::POISON_FREE_BYTE),
+        release: Some(release),
+    };
+    // SAFETY: `block` is uniquely owned and `T::drop` runs before `_guard`
+    // scrubs and unmaps the backing range, even if the destructor panics.
+    unsafe { core::ptr::drop_in_place(block.as_ptr()) };
 }
 
 pub(crate) fn alloc_numa<'brand, P: AllocPolicy>(
@@ -63,16 +89,11 @@ pub(crate) fn free_numa<'brand, P: AllocPolicy, T: ?Sized>(
     raw: NonNull<u8>,
     mapped_len: usize,
 ) {
-    let _guard = NumaUnmapGuard { raw, mapped_len };
-    // SAFETY: `block` is uniquely owned and `T::drop` runs before `_guard`
-    // scrubs and unmaps the backing range, even if the destructor panics.
-    unsafe { core::ptr::drop_in_place(block.as_ptr()) };
-    if P::ENABLE_POISONING {
-        // SAFETY: `raw` owns `mapped_len` live writable bytes and `T::drop` has
-        // already completed; scrubbing prevents sensitive data from persisting
-        // before OS unmap.
-        unsafe { core::ptr::write_bytes(raw.as_ptr(), P::POISON_FREE_BYTE, mapped_len) };
-    }
+    free_numa_with_release::<P, T>(block, raw, mapped_len, |ptr, len| {
+        // OS unmap failure cannot be recovered during drop/unwind.
+        // SAFETY: `ptr`/`len` come from `NumaBuffer::allocate_page_granular`.
+        let _released = unsafe { DefaultBackend::deallocate(ptr, len) };
+    });
 }
 
 pub(crate) fn realloc_numa<'brand, P: AllocPolicy, T: ?Sized>(
@@ -211,5 +232,78 @@ mod tests {
             ReallocFailure::InvalidSourceLayout { .. }
         ));
         free_numa::<CappedPolicy, u8>(err.block.block, raw, mapped_len);
+    }
+
+    #[test]
+    fn free_numa_scrubs_backing_range_before_unmap_even_when_drop_panics() {
+        extern crate std;
+        use super::free_numa_with_release;
+        use crate::brand::BrandedBlock;
+        use core::marker::PhantomData;
+        use core::ptr::NonNull;
+        use mnemosyne_core::{HardenedPolicy, MemoryBackend};
+
+        #[repr(C)]
+        struct PanickingSecret {
+            secret: [u8; 64],
+        }
+
+        impl Drop for PanickingSecret {
+            fn drop(&mut self) {
+                panic!("simulated destructor unwind during NUMA free");
+            }
+        }
+
+        let layout = Layout::new::<PanickingSecret>();
+        let block = alloc_numa::<HardenedPolicy>(MemoryTier::Dram, layout, NumaNodeId::ZERO)
+            .expect("hardened numa alloc");
+        let crate::tiered_block::TieredBacking::NumaMapping {
+            raw, mapped_len, ..
+        } = block.backing
+        else {
+            panic!("expected NumaMapping");
+        };
+
+        let typed_ptr: NonNull<PanickingSecret> = block.block.ptr.cast();
+        // SAFETY: `typed_ptr` points to a fresh aligned mapping covering `PanickingSecret`.
+        unsafe {
+            typed_ptr
+                .as_ptr()
+                .write(PanickingSecret { secret: [0xA5; 64] });
+        }
+        let typed_block: BrandedBlock<'_, PanickingSecret> = BrandedBlock {
+            ptr: typed_ptr,
+            _marker: PhantomData,
+        };
+
+        let mut observed_all_poisoned = false;
+        let mut release_called = false;
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            free_numa_with_release::<HardenedPolicy, PanickingSecret>(
+                typed_block,
+                raw,
+                mapped_len,
+                |ptr, len| {
+                    release_called = true;
+                    // SAFETY: `ptr`/`len` is still mapped until `DefaultBackend::deallocate` runs below.
+                    let slice = unsafe { core::slice::from_raw_parts(ptr, len) };
+                    observed_all_poisoned =
+                        slice.iter().all(|&b| b == HardenedPolicy::POISON_FREE_BYTE);
+                    // SAFETY: `ptr`/`len` came from `alloc_numa`.
+                    let _released =
+                        unsafe { mnemosyne_backend::DefaultBackend::deallocate(ptr, len) };
+                },
+            );
+        }));
+
+        assert!(result.is_err(), "destructor panic must propagate");
+        assert!(
+            release_called,
+            "backing mapping must still be released on unwind"
+        );
+        assert!(
+            observed_all_poisoned,
+            "backing range must be scrubbed with POISON_FREE_BYTE before unmap even when T::drop unwinds"
+        );
     }
 }
