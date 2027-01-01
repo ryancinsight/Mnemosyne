@@ -9,6 +9,16 @@
   `arm_thread_exit_clearing`, and the selector macro calls it, so the
   quick-pointer reset at thread exit is unchanged.
 
+## mnemosyne-memory-core 0.9.3
+
+### Fixed
+
+- [patch] Keep hosted topology manifests unchanged while Core selects
+  its own Themis features (#482).
+
+- [patch] Disabling Core defaults now removes the implicit Themis std
+  feature. Hosted members retain their previous feature selection (#474).
+
 ## Mnemosyne 0.17.0 cohort
 
 ### Breaking

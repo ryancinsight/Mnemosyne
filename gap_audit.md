@@ -1,5 +1,32 @@
 # Gap Audit
 
+## Core topology dependency (#482) [patch]
+
+The pinned artifact guard rejected 5ab4429 because Arena, Local and
+Heap 0.14.1 changed their original manifests even though their resolved
+Themis features were identical. Cargo inherits features additively.
+Only Core needs a freestanding selection. It directly requests the same
+Themis release without defaults and forwards std explicitly. The hosted
+workspace declaration and member manifests remain unchanged. Check both
+target graphs because the shared lockfile alone cannot establish features.
+
+## Core 0.9.3 standalone feature graph [patch]
+
+Main 40118481 and published Core 0.9.2 both selected Themis std.
+Melinoe then failed with E0463 on aarch64-unknown-none. A hosted build
+masked this failure. The MSRV job now selects Core alone so hosted
+workspace features cannot supply std. The same target check passes
+with Rust 1.95 and 1.97. Default and minimal hosted suites each pass
+84 tests. The patch comparison against 0.9.2 passes 223 checks and skips 30.
+
+The release workflow omits the cohort selector. Atlas selection at
+616a1189 found only Core 0.9.3 pending across 11 publishable packages.
+A push to main or a scheduled run can publish and tag eligible packages.
+Repeat the live selection before integration (#467).
+
+The facade still requires std for thread-local storage. Track the separate
+alloc-only region requirement in #474.
+
 ## Incremental release baseline
 
 Reviewed [mnemosyne-memory 0.10.2](crates/mnemosyne/Cargo.toml) at [2326baa3ff15](https://github.com/ryancinsight/Mnemosyne/tree/2326baa3ff1523b7015a77e011ef6c0fd1884986). The exact version appears in the [registry](https://crates.io/crates/mnemosyne-memory/0.10.2).
