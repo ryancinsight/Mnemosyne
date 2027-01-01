@@ -12,7 +12,7 @@ use mnemosyne_local::selector_traits::PolicySlotSelection;
 ///
 /// Implements `core::alloc::GlobalAlloc` and routes allocations to the
 /// thread-local cache or global arena.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub struct Mnemosyne;
 
 /// `Mnemosyne` is `MnemosyneAllocator<StandardPolicy>`: one `GlobalAlloc` body

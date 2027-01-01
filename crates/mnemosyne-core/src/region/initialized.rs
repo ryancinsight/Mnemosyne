@@ -8,7 +8,7 @@ use core::{
     ptr, slice,
 };
 
-/// A contiguous, initialized slice owned and released by Mnemosyne.
+/// A contiguous, initialized slice released through its retained policy.
 ///
 /// Unlike a borrowed slice, this owns the elements. Unlike a growing vector,
 /// the storage never moves. Construction and cloning allocate backing storage once for a
