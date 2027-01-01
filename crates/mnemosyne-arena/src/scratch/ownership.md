@@ -1,7 +1,7 @@
 # Aligned scratch storage contract
 
-Proposed by [ADR 0015](../../../../docs/adr/0015-scratch-ownership.md).
-This describes a candidate interface and its acceptance criteria.
+Approved under [ADR 0015](../../../../docs/adr/0015-scratch-ownership.md).
+This describes the interface and its acceptance criteria.
 
 ## Ownership and representation
 

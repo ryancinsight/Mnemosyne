@@ -1,6 +1,6 @@
 # ADR 0015: Bind aligned scratch storage to its allocating provider
 
-- Status: Proposed
+- Status: Accepted (Ryan Clanton, 2027-01-01)
 - Date: 2027-01-01
 - Class: `[arch]`
 - Tracking issue [#471](https://github.com/ryancinsight/Mnemosyne/issues/471)
@@ -12,7 +12,7 @@ e7d36e9 the Memory facade exports Arena's scratch types unchanged. Calling
 `alloc::alloc` there selects the process allocator. A warm reuse measurement
 cannot identify who owns the retained buffer. See the [measured contrast](../../gap_audit.md#scratch-provider-admission).
 
-## Proposed decision
+## Decision
 
 Keep one vector, pool and bank implementation in Arena. Parameterize the
 storage owner by a sealed compile-time policy. Provide the process policy
@@ -42,8 +42,8 @@ defines the transfer and validation rules.
 
 ## Migration and release
 
-Require sign-off before implementation. Integrate the zero-byte rules of
-#476 and the extended-alignment correction of #473 first. Treat the change
+Implementation follows the zero-byte rules of
+#476 and the extended-alignment correction of #473. Treat the change
 in facade ownership and conversion semantics as breaking. Coordinate new
 pre-1.0 Arena and Memory versions and migrate all in-workspace callers.
 Qualify the public migration path and document any versioned deprecation

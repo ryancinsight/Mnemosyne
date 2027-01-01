@@ -1,6 +1,6 @@
 # Backlog
 
-- [arch] Review [ADR 0015](docs/adr/0015-scratch-ownership.md) for #471.
+- [arch] Implement [ADR 0015](docs/adr/0015-scratch-ownership.md) for #471.
   Preserve standalone Arena and bind facade scratch to Mnemosyne.
 
 ## Memory 0.18.0-alpha.4 [minor] — initialized storage
