@@ -16,6 +16,11 @@ Atlas audited [`789168ac`](https://github.com/ryancinsight/mnemosyne/commit/7891
 - [ ] [minor] Verify hosted gates and an authorized registry release before
   switching Moirai pins. Preserve the independent stable roadmap gates.
 
+## Architecture review
+
+- [arch] [ADR 0015](adr/0015-scratch-ownership.md) awaits sign-off.
+  The scratch implementation checklist remains unopened.
+
 ## Dependency backlog
 
 - Incoming gates **F01, F03**. Inspect the actual dependency version, source and activated feature before changing a product path.

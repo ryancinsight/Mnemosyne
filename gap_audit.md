@@ -1,5 +1,24 @@
 # Gap Audit
 
+## Scratch provider admission
+
+[arch] #471, proposed ADR 0015. At e7d36e9 an external consumer resolved
+Memory 0.18.0-alpha.2 and Arena 0.14.2 through a staged local registry.
+The process allocator counted requests forwarded to System. Mnemosyne
+allocation and free hooks independently counted provider traffic. After
+warming Region, each operation used 17 usize elements and checked the
+last written value. Counts exclude harness setup.
+
+| Operation | Host requests | Provider allocations | Provider frees |
+| --- | ---: | ---: | ---: |
+| AlignedVec zeroed and dropped | 1 | 0 | 0 |
+| First ScratchPool borrow | 1 | 0 | 0 |
+| Same pool and length, changed data | 0 | 0 | 0 |
+| Region with 64-byte minimum alignment, dropped | 0 | 1 | 1 |
+
+This is a local package experiment on arm64 macOS. The registry release,
+other platforms and replacement policy remain unverified.
+
 ## Arena 0.14.2 candidate on 29b98f15
 
 - [patch] #460. A rejected layout pinned one word at a zero target. Publish the maximum per slot after slice creation and before callback entry. All four depths preserve targets 0, 3 and 17 on rejection. Both unwind tests pass in Miri and release.

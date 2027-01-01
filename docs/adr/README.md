@@ -22,3 +22,4 @@
 | [0012](0012-free-path-provenance.md) | Reach free-path state without the caller's provenance | Accepted |
 | [0013](0013-eunomia-010-cohort.md) | Adopt the Eunomia 0.10 datatype provider | Accepted |
 | [0014](0014-release-scope-1-0.md) | Mnemosyne release scope for 1.0 | Accepted |
+| [0015](0015-scratch-ownership.md) | Bind aligned scratch storage to its allocating provider | Proposed |
