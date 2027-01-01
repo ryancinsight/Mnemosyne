@@ -30,16 +30,19 @@ pub const MAX_POOL_SLOTS: usize = 4;
 ///
 /// # Usage
 ///
-/// ```rust,ignore
+/// ```rust
 /// use mnemosyne_arena::scratch::ScratchPool;
 ///
 /// thread_local! {
-///     static POOL: ScratchPool<f64> = ScratchPool::new();
+///     static POOL: ScratchPool<f64> = const { ScratchPool::new() };
 /// }
 ///
 /// POOL.with(|pool| {
 ///     pool.with_scratch(1024, |scratch| {
-///         // scratch: &mut [f64] of exactly 1024 elements, 64-byte aligned
+///         assert_eq!(scratch.len(), 1024);
+///         assert_eq!(scratch.as_ptr().addr() % 64, 0);
+///         scratch[1023] = -3.5;
+///         assert_eq!(scratch[1023], -3.5);
 ///     });
 /// });
 /// ```

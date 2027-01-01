@@ -5,7 +5,7 @@ Segment arenas, page slicing, and orphan pools for the
 
 ```toml
 [dependencies]
-mnemosyne-arena = "0.14.2"
+mnemosyne-arena = "0.14.4"
 ```
 
 ## Scratch retention
