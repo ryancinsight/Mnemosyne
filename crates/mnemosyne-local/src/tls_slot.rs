@@ -418,18 +418,42 @@ impl<B: HasSegmentPool> Drop for ThreadExitReclaim<B> {
 
 /// Registers the thread-exit reclamation sentinel on first use (idempotent).
 ///
-/// The check reads a state byte inside the `#[thread_local]` slot itself (a
-/// single segment-relative load), so the steady-state hot path never touches
-/// the `std::thread_local!` accessor that backs the sentinel.
+/// Keeps the 0.14.0 signature for compatibility. It arms the sentinel without
+/// a quick-pointer reset, as 0.14.0 did. The selector macro calls
+/// [`arm_thread_exit_clearing`], which also clears the selector's quick
+/// allocator pointer at thread exit; new callers should too.
 #[cfg(nightly_tls_active)]
+#[deprecated(
+    since = "0.14.1",
+    note = "use `arm_thread_exit_clearing`, which also clears the selector's quick allocator pointer at thread exit; this signature goes in the breaking minor that removes the 0.13.6 deprecations"
+)]
 #[inline(always)]
 pub fn arm_thread_exit<B: HasSegmentPool>(
+    slot: &LocalAllocatorSlot<B>,
+    guard: &'static std::thread::LocalKey<ThreadExitReclaim<B>>,
+) {
+    if slot.exit_state.get() == EXIT_UNARMED {
+        cold_arm_thread_exit(slot, guard, None);
+    }
+}
+
+/// Registers the thread-exit reclamation sentinel on first use (idempotent),
+/// and has thread exit run `clear_quick` before the cache is torn down.
+///
+/// The check reads a state byte inside the `#[thread_local]` slot itself (a
+/// single segment-relative load), so the steady-state hot path never touches
+/// the `std::thread_local!` accessor that backs the sentinel. When the sentinel
+/// cannot be registered (the thread is already exiting), the slot is marked
+/// torn down and `clear_quick` runs at once.
+#[cfg(nightly_tls_active)]
+#[inline(always)]
+pub fn arm_thread_exit_clearing<B: HasSegmentPool>(
     slot: &LocalAllocatorSlot<B>,
     guard: &'static std::thread::LocalKey<ThreadExitReclaim<B>>,
     clear_quick: fn(),
 ) {
     if slot.exit_state.get() == EXIT_UNARMED {
-        cold_arm_thread_exit(slot, guard, clear_quick);
+        cold_arm_thread_exit(slot, guard, Some(clear_quick));
     }
 }
 
@@ -439,10 +463,10 @@ pub fn arm_thread_exit<B: HasSegmentPool>(
 fn cold_arm_thread_exit<B: HasSegmentPool>(
     slot: &LocalAllocatorSlot<B>,
     guard: &'static std::thread::LocalKey<ThreadExitReclaim<B>>,
-    clear_quick: fn(),
+    clear_quick: Option<fn()>,
 ) {
     let slot_ptr: *const LocalAllocatorSlot<B> = slot;
-    slot.clear_quick.set(Some(clear_quick));
+    slot.clear_quick.set(clear_quick);
     let armed = crate::tls::with_tls_init_guard(|| {
         guard.try_with(|sentinel| sentinel.bind(slot_ptr)).is_ok()
     })
@@ -451,6 +475,8 @@ fn cold_arm_thread_exit<B: HasSegmentPool>(
         slot.exit_state.set(EXIT_ARMED);
     } else {
         slot.exit_state.set(EXIT_TORN_DOWN);
-        clear_quick();
+        if let Some(clear) = clear_quick {
+            clear();
+        }
     }
 }
