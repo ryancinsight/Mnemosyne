@@ -19,8 +19,8 @@ mod query;
 
 use super::aligned_vec::Vector;
 use super::element::ScratchElement;
-use crate::scratch::policy::Policy;
 use core::cell::{Cell, UnsafeCell};
+use mnemosyne_core::region::policy::Policy;
 
 /// Maximum concurrent borrows (recursive/nested calls) the pool supports.
 pub const MAX_POOL_SLOTS: usize = 4;
@@ -139,4 +139,4 @@ impl<P: Policy, T: ScratchElement> Pool<T, P> {
 }
 
 /// ScratchPool with the selected allocation policy.
-pub type ScratchPool<T> = Pool<T, crate::scratch::policy::Process>;
+pub type ScratchPool<T> = Pool<T, mnemosyne_core::region::policy::Process>;

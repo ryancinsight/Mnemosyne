@@ -1,5 +1,23 @@
 # Changelog
 
+## Core 0.10.0-alpha.1 and Memory 0.18.0-alpha.6 — Unreleased
+
+### Added
+
+- [arch] ADR 0016 moves fixed typed, initialized and byte storage into
+  Core. Explicit policies retain the allocator supplied at construction.
+
+### Breaking
+
+- [arch] Move imports of the unreleased Arena policy and backing modules
+  to `mnemosyne_core::region`. Implement ConstAllocator only after proving
+  moves preserve live allocations. Hosted callers keep the Memory
+  constructors. Freestanding applications provide a global allocator
+  and use Core with defaults disabled. See [the migration contract](crates/mnemosyne-core/fixed-regions.md).
+- [arch] Use matching prereleases of Backend 0.12.0-alpha.1, Prof and
+  Hardened 0.9.0-alpha.1, Arena, Local and Heap 0.15.0-alpha.2,
+  Decay 0.11.0-alpha.2 and C Shim 0.9.0-alpha.2. Build Util is unchanged.
+
 ## Memory 0.18.0-alpha.5 and Arena 0.15.0-alpha.1 — Unreleased
 
 ### Breaking

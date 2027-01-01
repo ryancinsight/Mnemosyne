@@ -9,7 +9,20 @@ depends on nothing in the workspace. It is `#![no_std]`.
 
 ```toml
 [dependencies]
-mnemosyne-memory-core = "0.5.0"
+mnemosyne-memory-core = { version = "0.10.0-alpha.1", default-features = false }
+```
+
+## Fixed storage
+
+A freestanding application supplies the platform allocator. Core owns
+the region, initialization and release. Hosted applications use the
+Memory bindings to allocate through Mnemosyne even when a different
+allocator owns the process heap.
+
+```rust
+use mnemosyne_core::region::RegionSlice;
+let data = RegionSlice::<usize>::from_fn(3, |i| i * i);
+assert_eq!(&*data, &[0, 1, 4]);
 ```
 
 ## Contents

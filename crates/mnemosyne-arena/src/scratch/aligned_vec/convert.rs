@@ -2,9 +2,9 @@
 
 use super::ScratchElement;
 use super::Vector;
-use crate::scratch::policy::Policy;
 use alloc::vec::Vec;
 use core::mem::{ManuallyDrop, align_of, size_of};
+use mnemosyne_core::region::policy::Policy;
 
 impl<P: Policy, T: ScratchElement> Vector<T, P> {
     /// Consumes this buffer and returns its initialized data as a `Vec<T>`.

@@ -10,8 +10,8 @@
 use super::super::aligned_vec::Vector;
 use super::super::element::ScratchElement;
 use super::{MAX_POOL_SLOTS, Pool};
-use crate::scratch::policy::Policy;
 use core::cell::Cell;
+use mnemosyne_core::region::policy::Policy;
 
 /// RAII guard that restores `borrow_depth` to its pre-borrow value on drop.
 ///

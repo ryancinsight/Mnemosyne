@@ -2,11 +2,11 @@
 //! alignment A, a segment-aligned base B has residue k*S modulo A, so the
 //! distance to the next A boundary is at most A-S. Keep B for release.
 //! For normal alignments the requested layout passes through unchanged.
+pub(super) use super::backing::{backing, start};
 use super::{Region, RegionError};
 use core::{alloc::Layout, ptr::NonNull};
-pub(super) use mnemosyne_arena::scratch::backing::{backing, start};
 
-impl<T, const MIN_ALIGN: usize> Region<T, MIN_ALIGN> {
+impl<T, const MIN_ALIGN: usize, P: super::Storage> Region<T, MIN_ALIGN, P> {
     const ALIGN: usize = if align_of::<T>() > MIN_ALIGN {
         align_of::<T>()
     } else {
@@ -21,7 +21,7 @@ impl<T, const MIN_ALIGN: usize> Region<T, MIN_ALIGN> {
     }
 
     #[inline]
-    pub(crate) fn start(base: NonNull<u8>) -> *mut T {
+    pub(super) fn start(base: NonNull<u8>) -> *mut T {
         start(base, Self::ALIGN).cast()
     }
 }

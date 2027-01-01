@@ -7,7 +7,7 @@
 
 use super::super::element::ScratchElement;
 use super::Pool;
-use crate::scratch::policy::Policy;
+use mnemosyne_core::region::policy::Policy;
 
 impl<P: Policy, T: ScratchElement> Pool<T, P> {
     /// Returns the current borrow depth (0 = fully available).

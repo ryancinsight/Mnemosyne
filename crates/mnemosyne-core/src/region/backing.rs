@@ -2,8 +2,8 @@
 //! alignment A, a segment-aligned base B has residue k*S modulo A, so the
 //! distance to the next A boundary is at most A-S. Keep B for release.
 //! For normal alignments the requested layout passes through unchanged.
+use crate::constants::SEGMENT_ALIGN;
 use core::{alloc::Layout, ptr::NonNull};
-use mnemosyne_core::constants::SEGMENT_ALIGN;
 /// Checked provider layout for a logical payload.
 #[inline]
 pub fn backing(requested: Layout) -> Option<Layout> {

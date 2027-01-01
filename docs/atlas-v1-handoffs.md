@@ -1,5 +1,14 @@
 # mnemosyne Atlas v1 release handoffs
 
+## Core 0.10.0-alpha.1 and Memory 0.18.0-alpha.6 [arch]
+
+- [x] [arch] #474 Share fixed storage and backing policies across Core,
+  Arena and Memory while retaining the hosted allocator binding.
+- [x] [arch] #474 Verify distinct allocator instances, original layouts
+  after remote release and a standalone ARM library build.
+- [ ] [arch] #474 Verify packaged Horae and Harmonia on both targets,
+  then check the published graph before adoption.
+
 ## Freestanding design [arch]
 
 - [x] [arch] Record #474 design constraints in [ADR 0016](adr/0016-fixed-regions.md).

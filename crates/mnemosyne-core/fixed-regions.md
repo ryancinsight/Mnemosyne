@@ -27,6 +27,17 @@ original base and typed count together. Byte storage must carry the full
 requested Layout including runtime alignment. Reestablish the release guard before running
 user destruction. Never hand a provider allocation to a process Vec.
 
+## Application binding
+
+Use `RegionSlice::<T>::from_fn` for the platform allocator. The hosted
+Memory type fixes the policy to `Bound<Mnemosyne>`. Its constructor
+selects the same Core implementation. For an application-owned allocator,
+move the handle through `Bound::new` and pass the policy to `from_fn_in`
+or `try_new_in`. The unsafe constructor requires storage independent
+of the handle address. An arena with inline backing can move only
+behind a stable reference or another stable allocation. ConstAllocator
+has the same obligation for scratch owners initialized in TLS.
+
 ## Verification
 
 Exercise exact-size and oversized alignment, overflow, empty and drop-bearing

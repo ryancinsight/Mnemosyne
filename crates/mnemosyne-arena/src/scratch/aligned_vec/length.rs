@@ -8,7 +8,7 @@
 
 use super::ScratchElement;
 use super::Vector;
-use crate::scratch::policy::Policy;
+use mnemosyne_core::region::policy::Policy;
 
 impl<P: Policy, T: ScratchElement> Vector<T, P> {
     /// Ensures capacity for at least `min_len` elements. Only grows; never

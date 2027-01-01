@@ -197,7 +197,7 @@ no edge in the normal graph. Every crate above also depends transitively on
 
 Allocation path, foundation upward:
 
-*   **[mnemosyne-core](crates/mnemosyne-core)** (`mnemosyne-memory-core`, lib `mnemosyne_core`): shared size-class logic, atomic collections, constants, validation predicates, and the compile-time `AllocPolicy` ZSTs.
+*   **[mnemosyne-core](crates/mnemosyne-core)** (`mnemosyne-memory-core`, lib `mnemosyne_core`): fixed region ownership and backing policies, shared size-class logic, atomic collections, constants, validation predicates, and the compile-time `AllocPolicy` ZSTs.
 *   **[mnemosyne-backend](crates/mnemosyne-backend)**: page allocation adapter over virtual-memory primitives (`VirtualAlloc`/`VirtualFree` on Windows, `mmap`/`munmap` on Unix), plus the CUDA backends and the telemetry recorders.
 *   **[mnemosyne-arena](crates/mnemosyne-arena)**: global aligned segment management, page slicing, orphan pools, and the `ScratchPool`/`AlignedVec` scratch lanes.
 *   **[mnemosyne-local](crates/mnemosyne-local)**: thread-local cache (`ThreadAllocator`) and size-class fast-path routing.

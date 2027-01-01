@@ -5,8 +5,8 @@
 //! `pub(super)` so those siblings reach them through the parent.
 
 use super::ScratchElement;
-use crate::scratch::policy::Policy;
 use core::marker::PhantomData;
+use mnemosyne_core::region::policy::Policy;
 
 /// A growable buffer with guaranteed byte alignment for SIMD operations.
 pub struct Vector<T: ScratchElement, P: Policy> {
@@ -86,7 +86,7 @@ impl<P: Policy, T: ScratchElement> Vector<T, P> {
         // SAFETY: empty vectors store an aligned, non-null dangling address.
         // Allocation and resize check for failure before replacing it.
         let base = unsafe { core::ptr::NonNull::new_unchecked(self.base.cast()) };
-        crate::scratch::backing::start(base, Self::ALLOCATION_ALIGNMENT).cast()
+        mnemosyne_core::region::backing::start(base, Self::ALLOCATION_ALIGNMENT).cast()
     }
 
     /// Returns a mutable slice of the initialized elements.
@@ -297,7 +297,10 @@ impl<P: Policy, T: ScratchElement> Vector<T, P> {
         if P::PROCESS {
             Some(requested)
         } else {
-            Some(crate::scratch::backing::backing(requested).unwrap_or_else(|| capacity_overflow()))
+            Some(
+                mnemosyne_core::region::backing::backing(requested)
+                    .unwrap_or_else(|| capacity_overflow()),
+            )
         }
     }
 }

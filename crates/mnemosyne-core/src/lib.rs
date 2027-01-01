@@ -20,6 +20,7 @@ pub mod os_tls;
 pub mod policy;
 pub mod prng;
 pub mod quantity;
+pub mod region;
 pub mod route;
 pub mod size_class;
 pub mod sync;

@@ -1,5 +1,15 @@
 # Gap Audit
 
+## Core fixed regions [arch] — #474
+
+The application allocator test fails on 71db33ef with missing Core
+region imports. Three distinct application handles now observe their
+own original base and layout after remote release. The over-aligned
+request requires exactly one extra segment of backing storage. The
+typed transfer moves the allocator with the base and count. Byte
+ownership retains the complete layout. Verify each published consumer
+separately because workspace feature unification can mask std edges.
+
 ## Freestanding ownership [arch] — #474
 
 Horae and Harmonia pass their baseline no-default ARM library checks.

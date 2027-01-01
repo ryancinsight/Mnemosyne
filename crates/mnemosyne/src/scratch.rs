@@ -1,10 +1,12 @@
 //! Scratch types bound to the Mnemosyne allocator.
 use crate::Mnemosyne;
-use mnemosyne_arena::scratch::policy::{Bound, ConstAllocator};
-impl ConstAllocator for Mnemosyne {
+use mnemosyne_core::region::policy::{Bound, ConstAllocator};
+// SAFETY: this unit handle has no storage. Its allocations support remote release.
+unsafe impl ConstAllocator for Mnemosyne {
     const INITIAL: Self = Self;
 }
-impl<A: ConstAllocator> ConstAllocator for crate::counting::CountingAllocator<A> {
+// SAFETY: counting forwards allocations unchanged to the move-stable provider.
+unsafe impl<A: ConstAllocator> ConstAllocator for crate::counting::CountingAllocator<A> {
     const INITIAL: Self = Self::new(A::INITIAL);
 }
 type Owner = Bound<Mnemosyne>;
