@@ -33,7 +33,12 @@ fn exercise(pool: &ScratchPool<u64>, depth: usize, retained: usize) {
         }))
     });
     tracing::info_span!("assert").in_scope(|| {
-        assert!(rejected.is_err());
+        assert_eq!(
+            rejected
+                .expect_err("growth should fail")
+                .downcast_ref::<&str>(),
+            Some(&"AlignedVec: capacity overflow")
+        );
         assert!(!called.get());
         assert_eq!(usize::from(pool.borrow_depth()), depth);
         assert_eq!(pool.slot_capacity(depth), before);
@@ -78,7 +83,12 @@ fn callback_unwind_keeps_successfully_admitted_provision() {
         }))
     });
     tracing::info_span!("assert").in_scope(|| {
-        assert!(result.is_err());
+        assert_eq!(
+            result
+                .expect_err("callback should unwind")
+                .downcast_ref::<&str>(),
+            Some(&"consumer failed after admission")
+        );
         assert_eq!(pool.release()[0], 5);
         pool.with_scratch(5, |data| assert_eq!(data, [2, 3, 5, 7, 11]));
     });
