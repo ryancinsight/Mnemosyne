@@ -1,5 +1,12 @@
 # Gap Audit
 
+## Freestanding ownership [arch] — #474
+
+Horae and Harmonia pass their baseline no-default ARM library checks.
+Hosted integration with Memory alpha.5 observes thirteen allocation and
+release pairs. Both ARM checks fail in Melinoe with E0463. Core #475
+addresses topology only. See [ADR 0016](docs/adr/0016-fixed-regions.md).
+
 ## Bound scratch [arch] — #471
 
 At d39d9442 the public 17-word zeroed vector requested 136 bytes from

@@ -1,5 +1,9 @@
 # Backlog
 
+## Fixed regions [arch]
+
+- [arch] #474 awaits review of [ADR 0016](docs/adr/0016-fixed-regions.md) before implementation.
+
 ## Memory 0.18.0-alpha.5 [arch]
 
 - [arch] #471 implements [ADR 0015](docs/adr/0015-scratch-ownership.md).

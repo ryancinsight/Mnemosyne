@@ -1,5 +1,10 @@
 # mnemosyne Atlas v1 release handoffs
 
+## Freestanding design [arch]
+
+- [x] [arch] Record #474 design constraints in [ADR 0016](adr/0016-fixed-regions.md).
+- [ ] [arch] Obtain the fixed-region decision before opening implementation.
+
 ## Memory 0.18.0-alpha.5 [arch] — scratch ownership
 
 - [x] [arch] Record ADR 0015 approval and integrate #473 and #476.
