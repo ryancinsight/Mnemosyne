@@ -123,6 +123,9 @@ pub(super) fn active_sample_snapshot() -> Vec<ActiveSample> {
     };
     let mut samples = Vec::new();
     for shard in &ACTIVE_SAMPLES {
+        if !shard.active.load(Ordering::Acquire) {
+            continue;
+        }
         let lock = shard
             .mutex
             .lock()
@@ -154,7 +157,29 @@ pub(crate) fn has_active_sample_for(ptr: usize) -> bool {
 
 #[inline]
 fn sample_shard(ptr: usize) -> usize {
-    (ptr >> 6) % SHARDS
+    // Full-avalanche finalizer spreads 64B, 4 KiB, 64 KiB, and 2 MiB aligned
+    // allocations uniformly across all 64 shards instead of collapsing
+    // page-aligned pointers onto shard 0.
+    #[cfg(target_pointer_width = "64")]
+    {
+        let mut x = (ptr >> 6) as u64;
+        x ^= x >> 33;
+        x = x.wrapping_mul(0xff51_afd7_ed55_8ccd);
+        x ^= x >> 33;
+        x = x.wrapping_mul(0xc4ce_b9fe_1a85_ec53);
+        x ^= x >> 33;
+        (x as usize) & (SHARDS - 1)
+    }
+    #[cfg(target_pointer_width = "32")]
+    {
+        let mut x = (ptr >> 6) as u32;
+        x ^= x >> 16;
+        x = x.wrapping_mul(0x85eb_ca6b);
+        x ^= x >> 13;
+        x = x.wrapping_mul(0xc2b2_ae35);
+        x ^= x >> 16;
+        (x as usize) & (SHARDS - 1)
+    }
 }
 
 #[cfg(test)]
@@ -193,5 +218,21 @@ mod tests {
         );
 
         crate::control::reset_profiler_state();
+    }
+
+    #[test]
+    fn sample_shard_spreads_page_and_segment_aligned_pointers() {
+        for stride in [64usize, 4096, 65_536, 2 * 1024 * 1024] {
+            let mut seen = [false; SHARDS];
+            for i in 0..SHARDS {
+                let ptr = 0x1000_0000usize.wrapping_add(i.wrapping_mul(stride));
+                seen[sample_shard(ptr)] = true;
+            }
+            let distinct = seen.into_iter().filter(|&hit| hit).count();
+            assert!(
+                distinct >= SHARDS / 2,
+                "stride {stride} collapsed into only {distinct}/{SHARDS} shards"
+            );
+        }
     }
 }

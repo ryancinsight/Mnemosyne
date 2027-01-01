@@ -77,13 +77,18 @@ pub(crate) unsafe fn commit_in_place_free<P: mnemosyne_core::policy::AllocPolicy
         if encrypted {
             Block::write_free_canary(block, cookie);
         }
-        let count_usize = usize::try_from(page_alloc_count).unwrap_or(usize::MAX);
-        let (current_head, use_secondary) = Page::choose_free_head(page, count_usize, randomized);
-        (*block).set_next_dynamic(current_head, encrypted, cookie);
-        if use_secondary {
-            (*page).secondary_free = Some(NonNull::new_unchecked(block));
-        } else {
+        if !randomized {
+            (*block).set_next_dynamic((*page).free, encrypted, cookie);
             (*page).free = Some(NonNull::new_unchecked(block));
+        } else {
+            let count_usize = usize::try_from(page_alloc_count).unwrap_or(usize::MAX);
+            let (current_head, use_secondary) = Page::choose_free_head(page, count_usize, true);
+            (*block).set_next_dynamic(current_head, encrypted, cookie);
+            if use_secondary {
+                (*page).secondary_free = Some(NonNull::new_unchecked(block));
+            } else {
+                (*page).free = Some(NonNull::new_unchecked(block));
+            }
         }
         (*page).alloc_count = page_alloc_count - 1;
     }

@@ -19,6 +19,7 @@ pub(crate) fn bucket_index(node: NumaNodeId) -> usize {
     node.bucket_index::<NUMA_BUCKETS>().index()
 }
 
+#[cfg(test)]
 #[inline]
 pub(crate) fn steal_from<T>(
     start_node: usize,
@@ -27,6 +28,37 @@ pub(crate) fn steal_from<T>(
     let start = themis::NumaBucketIndex::<NUMA_BUCKETS>::new(start_node);
     for offset in 1..NUMA_BUCKETS {
         if let Some(value) = pop_from_node(start.wrapping_add(offset).index()) {
+            return Some(value);
+        }
+    }
+    None
+}
+
+/// Visits only remote NUMA buckets whose bit is set in `active_mask`, in the
+/// exact wrap-around order starting after `start_node`.
+#[inline]
+pub(crate) fn steal_from_masked<T>(
+    start_node: usize,
+    active_mask: usize,
+    mut pop_from_node: impl FnMut(usize) -> Option<T>,
+) -> Option<T> {
+    const ALL_BUCKETS_MASK: usize = (1usize << NUMA_BUCKETS) - 1;
+    let start = bucket_slot(start_node);
+    let remote = (active_mask & ALL_BUCKETS_MASK) & !(1usize << start);
+    if remote == 0 {
+        return None;
+    }
+    let shift = (start + 1) & (NUMA_BUCKETS - 1);
+    let mut rotated = if shift == 0 {
+        remote
+    } else {
+        ((remote >> shift) | (remote << (NUMA_BUCKETS - shift))) & ALL_BUCKETS_MASK
+    };
+    while rotated != 0 {
+        let offset = rotated.trailing_zeros() as usize;
+        rotated &= rotated - 1;
+        let node = (shift + offset) & (NUMA_BUCKETS - 1);
+        if let Some(value) = pop_from_node(node) {
             return Some(value);
         }
     }
@@ -69,5 +101,35 @@ mod tests {
         assert_eq!(bucket_index(NumaNodeId::new(0)), 0);
         assert_eq!(bucket_index(NumaNodeId::new(15)), 15);
         assert_eq!(bucket_index(NumaNodeId::new(19)), 3);
+    }
+
+    #[test]
+    fn steal_from_masked_preserves_wrap_order_and_skips_inactive_nodes() {
+        for start in 0..NUMA_BUCKETS {
+            // Single local node active -> zero remote visits.
+            let mut visited = Vec::new();
+            let res: Option<()> = steal_from_masked(start, 1usize << start, |node| {
+                visited.push(node);
+                None
+            });
+            assert!(res.is_none());
+            assert!(visited.is_empty());
+
+            // Sparse mask visits exact subset of `steal_from` in identical order.
+            let mask = (1usize << 0) | (1usize << 3) | (1usize << 14) | (1usize << 15);
+            let mut expected = Vec::new();
+            let _: Option<()> = steal_from(start, |node| {
+                if (mask & (1usize << node)) != 0 {
+                    expected.push(node);
+                }
+                None
+            });
+            let mut actual = Vec::new();
+            let _: Option<()> = steal_from_masked(start, mask, |node| {
+                actual.push(node);
+                None
+            });
+            assert_eq!(actual, expected, "start={start}");
+        }
     }
 }

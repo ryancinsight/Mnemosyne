@@ -111,8 +111,8 @@ unsafe fn realloc_can_reuse(ptr: *mut u8, layout: Layout, new_size: usize) -> bo
         new_page_rounded >= current_usable
     } else {
         // Grow: reuse in place if the allocation already has capacity.
-        if is_small {
-            small_realloc_fits_existing_class(layout, new_size)
+        if let Some(class) = old_route.small_class() {
+            new_size <= class.block_size()
         } else {
             // SAFETY: same contract as above.
             let current_usable = unsafe { usable_size(ptr) };
@@ -281,17 +281,19 @@ pub unsafe fn thread_realloc<
                         }
                     };
                     unsafe {
-                        // SAFETY: `new_ptr` is a fresh block of at least
-                        // `new_adjusted` bytes; init writes only within it.
-                        initialize_allocated_bytes::<P>(new_ptr, new_adjusted);
                         // SAFETY: `ptr` (old, valid for `layout.size()`)
-                        // and `new_ptr` (fresh, distinct block) are
-                        // non-overlapping; copy length is the smaller size.
-                        core::ptr::copy_nonoverlapping(
-                            ptr,
-                            new_ptr,
-                            core::cmp::min(layout.size(), new_size),
-                        );
+                        // and `new_ptr` (fresh, distinct block of at least
+                        // `new_adjusted` bytes) are non-overlapping; copy the
+                        // preserved prefix once and initialize only the
+                        // uncopied tail `[copy_len..new_adjusted]`.
+                        let copy_len = core::cmp::min(layout.size(), new_size);
+                        core::ptr::copy_nonoverlapping(ptr, new_ptr, copy_len);
+                        if new_adjusted > copy_len {
+                            initialize_allocated_bytes::<P>(
+                                new_ptr.add(copy_len),
+                                new_adjusted - copy_len,
+                            );
+                        }
                         // SAFETY: `segment`/`page_index` identify the live,
                         // initialized, published parent segment and its key
                         // slot, satisfying both `cookie_for_dynamic` and

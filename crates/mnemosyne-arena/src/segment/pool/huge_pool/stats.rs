@@ -42,9 +42,21 @@ impl GlobalHugePool {
     #[inline]
     #[must_use]
     pub fn stats(&self) -> HugePoolStats {
+        let mut retained_blocks = 0;
+        let mut retained_bytes = 0;
+        for node in &self.nodes {
+            retained_blocks += node
+                .total_count
+                .value
+                .load(core::sync::atomic::Ordering::Relaxed);
+            retained_bytes += node
+                .total_bytes
+                .value
+                .load(core::sync::atomic::Ordering::Relaxed);
+        }
         HugePoolStats {
-            retained_blocks: self.retained_blocks(),
-            retained_bytes: self.retained_bytes(),
+            retained_blocks,
+            retained_bytes,
         }
     }
 }

@@ -44,6 +44,34 @@ impl GlobalHugePool {
             return false;
         }
 
+        // Mark node and bucket active once (monotone bitmasks) before
+        // publishing counts so concurrent stealers and purges never miss them.
+        let node_bit = 1usize << bucket_slot(node);
+        if (self
+            .ever_pushed_nodes
+            .value
+            .load(core::sync::atomic::Ordering::Relaxed)
+            & node_bit)
+            == 0
+        {
+            self.ever_pushed_nodes
+                .value
+                .fetch_or(node_bit, core::sync::atomic::Ordering::Release);
+        }
+        let bucket_bit = 1usize << bucket_idx;
+        if (pool_node
+            .ever_pushed_buckets
+            .value
+            .load(core::sync::atomic::Ordering::Relaxed)
+            & bucket_bit)
+            == 0
+        {
+            pool_node
+                .ever_pushed_buckets
+                .value
+                .fetch_or(bucket_bit, core::sync::atomic::Ordering::Release);
+        }
+
         // Publish totals before `bucket.push` so the stack lock's Release orders
         // these increments before any concurrent `pop` or `purge` subtracts them.
         pool_node

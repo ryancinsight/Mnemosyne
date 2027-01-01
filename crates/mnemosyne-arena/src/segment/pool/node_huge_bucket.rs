@@ -121,6 +121,9 @@ pub struct NodeHugePool {
     /// Advisory total bytes of huge blocks retained on this node, maintained
     /// with one `Relaxed` add/sub alongside every `total_count` update.
     pub(crate) total_bytes: CacheAlignedAtomicUsize,
+    /// Monotone bitmask of size buckets that have ever received a pushed block
+    /// on this node, letting `pop` and `purge` skip never-used buckets in O(1).
+    pub(crate) ever_pushed_buckets: CacheAlignedAtomicUsize,
 }
 
 impl Default for NodeHugePool {
@@ -137,6 +140,7 @@ impl NodeHugePool {
             buckets: [const { NodeHugeBucket::new() }; HUGE_SIZE_BUCKETS],
             total_count: CacheAlignedAtomicUsize::new(0),
             total_bytes: CacheAlignedAtomicUsize::new(0),
+            ever_pushed_buckets: CacheAlignedAtomicUsize::new(0),
         }
     }
 }

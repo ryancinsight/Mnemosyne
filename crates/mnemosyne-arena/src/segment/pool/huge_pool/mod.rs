@@ -35,11 +35,17 @@ pub(crate) use bucket::HUGE_SIZE_BUCKETS;
 #[cfg(test)]
 pub(crate) use bucket::{HUGE_POP_FIT_CAP, huge_bucket_index};
 
+use super::cache_aligned::CacheAlignedAtomicUsize;
 use super::numa_bucket::NUMA_BUCKETS;
+
+const _: () = assert!(NUMA_BUCKETS <= usize::BITS as usize);
+const _: () = assert!(HUGE_SIZE_BUCKETS <= usize::BITS as usize);
 
 /// A NUMA-aware reclamation-safe global pool of free huge allocations.
 pub struct GlobalHugePool {
     nodes: [NodeHugePool; NUMA_BUCKETS],
+    /// Monotone bitmask of NUMA buckets that have ever received a pushed huge block.
+    ever_pushed_nodes: CacheAlignedAtomicUsize,
 }
 
 impl Default for GlobalHugePool {
@@ -69,6 +75,7 @@ impl GlobalHugePool {
         // hand-written literal, so the fan-out can never drift from the constant.
         Self {
             nodes: [const { NodeHugePool::new() }; NUMA_BUCKETS],
+            ever_pushed_nodes: CacheAlignedAtomicUsize::new(0),
         }
     }
 }
