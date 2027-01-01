@@ -162,44 +162,55 @@ pub unsafe fn register_mapping(
     if chunks.is_empty() {
         return Err(RegistrationError::NoChunkBase);
     }
-    for chunk in chunks.clone() {
-        let slot = &ROOT.0[chunk >> LEAF_BITS];
-        // Acquire: pairs with the installing compare-exchange's Release, so the
-        // leaf's zeroing happens-before the donor store below, even when another
-        // registration installed it.
-        let mut leaf = slot.load(Ordering::Acquire);
-        if leaf.is_null() {
-            let fresh = allocate_leaf().cast::<Leaf>();
-            if fresh.is_null() {
-                // SAFETY: the chunks before `chunk` were registered by this call
-                // for this same unpublished mapping; no free can observe them.
-                unsafe { unregister_mapping_chunks(chunks.start..chunk) };
-                return Err(RegistrationError::LeafUnavailable);
+    let first_chunk = chunks.start;
+    let mut cached_root_index = usize::MAX;
+    let mut cached_leaf: *mut Leaf = core::ptr::null_mut();
+    for chunk in chunks {
+        let root_index = chunk >> LEAF_BITS;
+        let leaf = if root_index == cached_root_index {
+            cached_leaf
+        } else {
+            let slot = &ROOT.0[root_index];
+            // Acquire: pairs with the installing compare-exchange's Release, so the
+            // leaf's zeroing happens-before the donor store below, even when another
+            // registration installed it.
+            let mut leaf = slot.load(Ordering::Acquire);
+            if leaf.is_null() {
+                let fresh = allocate_leaf().cast::<Leaf>();
+                if fresh.is_null() {
+                    // SAFETY: the chunks before `chunk` were registered by this call
+                    // for this same unpublished mapping; no free can observe them.
+                    unsafe { unregister_mapping_chunks(first_chunk..chunk) };
+                    return Err(RegistrationError::LeafUnavailable);
+                }
+                // SAFETY: `allocate_leaf` returned `LEAF_BYTES` writable bytes; a
+                // zeroed leaf is a leaf of null donors and zero ends.
+                unsafe { core::ptr::write_bytes(fresh.cast::<u8>(), 0, LEAF_BYTES) };
+                // Success Release: publishes the zeroing to every later Acquire load
+                // of the slot; the replaced null carries nothing to acquire. Failure
+                // Acquire: pairs with the winner's Release, so its zeroing
+                // happens-before this call's donor store into its leaf.
+                leaf = match slot.compare_exchange(
+                    core::ptr::null_mut(),
+                    fresh,
+                    Ordering::Release,
+                    Ordering::Acquire,
+                ) {
+                    Ok(_) => {
+                        // Relaxed: a statistic; no access is ordered by it.
+                        INSTALLED_LEAVES.fetch_add(1, Ordering::Relaxed);
+                        fresh
+                    }
+                    Err(installed) => {
+                        release_leaf(fresh.cast());
+                        installed
+                    }
+                };
             }
-            // SAFETY: `allocate_leaf` returned `LEAF_BYTES` writable bytes; a
-            // zeroed leaf is a leaf of null donors and zero ends.
-            unsafe { core::ptr::write_bytes(fresh.cast::<u8>(), 0, LEAF_BYTES) };
-            // Success Release: publishes the zeroing to every later Acquire load
-            // of the slot; the replaced null carries nothing to acquire. Failure
-            // Acquire: pairs with the winner's Release, so its zeroing
-            // happens-before this call's donor store into its leaf.
-            leaf = match slot.compare_exchange(
-                core::ptr::null_mut(),
-                fresh,
-                Ordering::Release,
-                Ordering::Acquire,
-            ) {
-                Ok(_) => {
-                    // Relaxed: a statistic; no access is ordered by it.
-                    INSTALLED_LEAVES.fetch_add(1, Ordering::Relaxed);
-                    fresh
-                }
-                Err(installed) => {
-                    release_leaf(fresh.cast());
-                    installed
-                }
-            };
-        }
+            cached_root_index = root_index;
+            cached_leaf = leaf;
+            leaf
+        };
         let idx = chunk & (LEAF_LEN - 1);
         // SAFETY: `leaf` is non-null, aligned, zero-initialized (via local
         // `write_bytes` or the `Acquire` load), never freed, and accessed only
@@ -239,8 +250,18 @@ pub unsafe fn unregister_mapping(mapping: *mut u8, len: usize) {
 /// Every chunk in `chunks` must be registered, and no free of a block inside
 /// those chunks may run concurrently or afterwards.
 unsafe fn unregister_mapping_chunks(chunks: core::ops::Range<usize>) {
+    let mut cached_root_index = usize::MAX;
+    let mut cached_leaf: *mut Leaf = core::ptr::null_mut();
     for chunk in chunks {
-        let leaf = leaf_for(chunk);
+        let root_index = chunk >> LEAF_BITS;
+        let leaf = if root_index == cached_root_index {
+            cached_leaf
+        } else {
+            let loaded = leaf_for(chunk);
+            cached_root_index = root_index;
+            cached_leaf = loaded;
+            loaded
+        };
         debug_assert!(!leaf.is_null(), "invariant: a registered chunk has a leaf");
         if leaf.is_null() {
             continue;

@@ -134,9 +134,16 @@ fn initialized<'a>(
 pub(super) fn intern_stack(generation: Generation, frames: &[FramePtr]) -> Option<StackId> {
     let shard = stack_interner_shard(frames);
     {
-        let mut guard = get_stack_interner(generation, shard)?;
-        let interner = initialized(&mut guard);
-        if let Some(&id) = interner.forward.get(frames) {
+        let mut guard = STACK_INTERNER[shard]
+            .mutex
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if !generation.is_current() {
+            return None;
+        }
+        if let Some(interner) = guard.as_mut()
+            && let Some(&id) = interner.forward.get(frames)
+        {
             return Some(interner.retain(id));
         }
     }

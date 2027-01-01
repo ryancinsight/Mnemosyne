@@ -91,8 +91,6 @@ pub(super) unsafe fn thread_free_classified<
     // is mapped.
     let owner = unsafe { Segment::owner(segment) };
     let encrypted = unsafe { Segment::free_list_encrypted(segment) };
-    let randomized =
-        (P::RANDOMIZE_ALLOCATION && encrypted) || unsafe { (*page_ptr).secondary_free.is_some() };
 
     // Resolve whether the caller owns this segment's allocator, using the shared
     // platform-specific logic (SSOT for the Windows same-thread cross-policy case).
@@ -118,6 +116,8 @@ pub(super) unsafe fn thread_free_classified<
             // SAFETY: `page_ptr` is live (above), this thread owns the segment,
             // and `!is_allocating` guarantees no outer borrow or cached local
             // state is live on this thread.
+            let randomized = (P::RANDOMIZE_ALLOCATION && encrypted)
+                || unsafe { (*page_ptr).secondary_free.is_some() };
             let page_alloc_count = unsafe { (*page_ptr).alloc_count };
             if page_alloc_count == 0 {
                 mnemosyne_core::abort::abort_on_corruption(

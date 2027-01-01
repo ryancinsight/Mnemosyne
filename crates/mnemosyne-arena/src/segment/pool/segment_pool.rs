@@ -3,15 +3,25 @@
 
 use crate::numa::current_numa_node;
 use crate::segment::pool::SegmentPoolStats;
+use crate::segment::pool::cache_aligned::CacheAlignedAtomicUsize;
 use crate::segment::pool::list::NodeSegmentPool;
 use crate::segment::pool::numa_bucket::{
-    NUMA_BUCKETS, bucket_index as numa_bucket, bucket_slot, steal_from,
+    NUMA_BUCKETS, bucket_index as numa_bucket, bucket_slot, steal_from_masked,
 };
+use core::sync::atomic::Ordering;
 use mnemosyne_core::types::Segment;
+
+const _: () = assert!(NUMA_BUCKETS <= usize::BITS as usize);
 
 /// A NUMA-aware reclamation-safe global pool of free segments partitioned by socket node.
 pub struct GlobalSegmentPool {
     nodes: [NodeSegmentPool; NUMA_BUCKETS],
+    /// Monotone bitmask of NUMA buckets that have ever received a pushed segment.
+    ///
+    /// Bits are set once (with `Release` before pushing) and never cleared, so
+    /// single-node and sparse-NUMA hosts skip unused remote buckets on every
+    /// cold `pop` miss without touching remote cache lines.
+    ever_pushed_nodes: CacheAlignedAtomicUsize,
 }
 
 impl GlobalSegmentPool {
@@ -21,6 +31,17 @@ impl GlobalSegmentPool {
         // hand-written literal, so the fan-out can never drift from the constant.
         Self {
             nodes: [const { NodeSegmentPool::new() }; NUMA_BUCKETS],
+            ever_pushed_nodes: CacheAlignedAtomicUsize::new(0),
+        }
+    }
+
+    #[inline(always)]
+    fn mark_node_pushed(&self, node: usize) {
+        let bit = 1usize << bucket_slot(node);
+        if (self.ever_pushed_nodes.value.load(Ordering::Relaxed) & bit) == 0 {
+            self.ever_pushed_nodes
+                .value
+                .fetch_or(bit, Ordering::Release);
         }
     }
 
@@ -35,6 +56,7 @@ impl GlobalSegmentPool {
         // SAFETY: by this function's contract `segment` is a valid, initialized,
         // exclusively-owned `Segment`, so reading its `numa_node` field is sound.
         let node = numa_bucket(unsafe { (*segment).numa_node });
+        self.mark_node_pushed(node);
         // SAFETY: `segment` is valid, initialized, and exclusively owned per
         // this function's contract, which is exactly the node pool's contract.
         unsafe { self.nodes[bucket_slot(node)].push_unbounded(segment) };
@@ -51,6 +73,7 @@ impl GlobalSegmentPool {
         // SAFETY: by this function's contract `segment` is a valid, initialized,
         // exclusively-owned `Segment`, so reading its `numa_node` field is sound.
         let node = numa_bucket(unsafe { (*segment).numa_node });
+        self.mark_node_pushed(node);
         // SAFETY: `segment` is valid, initialized, and exclusively owned per
         // this function's contract, which is exactly the node pool's contract.
         unsafe { self.nodes[bucket_slot(node)].try_push_retained(segment) }
@@ -72,6 +95,7 @@ impl GlobalSegmentPool {
         // SAFETY: by contract `head` is a valid, initialized, exclusively-owned
         // `Segment`, so reading its `numa_node` field is sound.
         let node = numa_bucket(unsafe { (*head).numa_node });
+        self.mark_node_pushed(node);
         // SAFETY: forwarded contract — an exclusively-owned chain whose
         // ownership transfers to the node pool.
         unsafe { self.nodes[bucket_slot(node)].push_chain_unbounded(head, tail, len) };
@@ -93,6 +117,7 @@ impl GlobalSegmentPool {
     ) -> bool {
         // SAFETY: as `push_chain_unbounded` — `head` is a live owned `Segment`.
         let node = numa_bucket(unsafe { (*head).numa_node });
+        self.mark_node_pushed(node);
         // SAFETY: forwarded contract — as `push_chain_unbounded`.
         unsafe { self.nodes[bucket_slot(node)].try_push_chain_unbounded(head, tail, len) }
     }
@@ -109,6 +134,7 @@ impl GlobalSegmentPool {
         // SAFETY: by this function's contract `segment` is a valid, initialized,
         // exclusively-owned `Segment`, so reading its `numa_node` field is sound.
         let node = numa_bucket(unsafe { (*segment).numa_node });
+        self.mark_node_pushed(node);
         // SAFETY: `segment` is valid, initialized, and exclusively owned per
         // this function's contract, which is exactly the node pool's contract.
         unsafe { self.nodes[bucket_slot(node)].try_push_retained_without_waiting(segment) }
@@ -163,8 +189,11 @@ impl GlobalSegmentPool {
                 return Some(segment);
             }
         }
-        // 2. Steal from other nodes.
-        steal_from(node, |other| self.nodes[bucket_slot(other)].pop())
+        // 2. Steal only from other NUMA nodes that have ever received a segment.
+        let active_mask = self.ever_pushed_nodes.value.load(Ordering::Acquire);
+        steal_from_masked(node, active_mask, |other| {
+            self.nodes[bucket_slot(other)].pop()
+        })
     }
 
     /// The per-NUMA-node sub-pools, for sweeps that detach each node's chain
@@ -258,14 +287,30 @@ impl GlobalSegmentPool {
     #[inline]
     #[must_use]
     pub fn stats(&self) -> SegmentPoolStats {
+        let mut retained = 0;
+        let mut purged_segments = 0;
+        let mut purge_calls = 0;
+        let mut reset_segments = 0;
+        let mut reset_calls = 0;
+        let mut oom_retries = 0;
+        let mut oom_retry_successes = 0;
+        for node in &self.nodes {
+            retained += node.retained_count();
+            purged_segments += node.purged_count();
+            purge_calls += node.purge_call_count();
+            reset_segments += node.reset_segments_count();
+            reset_calls += node.reset_call_count();
+            oom_retries += node.oom_retry_count();
+            oom_retry_successes += node.oom_retry_success_count();
+        }
         SegmentPoolStats {
-            retained: self.retained_count(),
-            purged_segments: self.purged_count(),
-            purge_calls: self.purge_call_count(),
-            reset_segments: self.reset_segments_count(),
-            reset_calls: self.reset_call_count(),
-            oom_retries: self.oom_retry_count(),
-            oom_retry_successes: self.oom_retry_success_count(),
+            retained,
+            purged_segments,
+            purge_calls,
+            reset_segments,
+            reset_calls,
+            oom_retries,
+            oom_retry_successes,
         }
     }
 }

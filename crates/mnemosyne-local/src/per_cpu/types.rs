@@ -75,6 +75,11 @@ impl PerCpuCacheHandle {
     }
 
     #[inline]
+    pub(super) fn try_get(&self) -> Option<&PerCpuCache> {
+        self.storage.get().map(Box::as_ref)
+    }
+
+    #[inline]
     pub(super) fn get(&self) -> &PerCpuCache {
         self.storage
             .get_or_init(|| Box::new(PerCpuCache::new()))

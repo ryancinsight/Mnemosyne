@@ -4,7 +4,7 @@
 //! in a single splice.
 
 use super::super::node_huge_bucket::{HugeBucketBand, NodeHugeBucket};
-use super::super::numa_bucket::{bucket_index as numa_bucket, bucket_slot, steal_from};
+use super::super::numa_bucket::{bucket_index as numa_bucket, bucket_slot, steal_from_masked};
 use super::GlobalHugePool;
 use super::bucket::{HUGE_POP_FIT_CAP, HUGE_SIZE_BUCKETS, huge_bucket_band, huge_bucket_index};
 use mnemosyne_core::constants::SEGMENT_ALIGN;
@@ -73,7 +73,11 @@ impl GlobalHugePool {
             return Some(res);
         }
 
-        steal_from(start_node, |other_node| {
+        let active_nodes = self
+            .ever_pushed_nodes
+            .value
+            .load(core::sync::atomic::Ordering::Acquire);
+        steal_from_masked(start_node, active_nodes, |other_node| {
             // SAFETY: `pop_from_node` returns an exclusively-owned segment on
             // success; this closure only chooses the NUMA node traversal order.
             unsafe { self.pop_from_node(size, other_node, bucket_idx, fits) }
@@ -98,7 +102,18 @@ impl GlobalHugePool {
             return None;
         }
 
-        for bucket_idx in start_bucket..HUGE_SIZE_BUCKETS {
+        let mut candidate_buckets = pool_node
+            .ever_pushed_buckets
+            .value
+            .load(core::sync::atomic::Ordering::Acquire)
+            >> start_bucket;
+        while candidate_buckets != 0 {
+            let offset = candidate_buckets.trailing_zeros() as usize;
+            candidate_buckets &= candidate_buckets - 1;
+            let bucket_idx = start_bucket + offset;
+            if bucket_idx >= HUGE_SIZE_BUCKETS {
+                break;
+            }
             // Fit cap: stop scanning once the bucket's smallest possible block
             // (its exclusive lower bound `2^(bucket_idx+13)` plus one byte)
             // would over-provision the request beyond `HUGE_POP_FIT_CAP ×`.
