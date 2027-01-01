@@ -10,6 +10,12 @@ The version ladder, its exits and the 1.0 gates live in
 planned from Memory 0.10.2 were retired on 2026-12-26; they stay in git history
 (`git show 9c48444:backlog.md`).
 
+## Release selection [patch]
+
+- [patch] #467 aligns the workflow comment and [release rules](docs/roadmap-1.0.md#release-rules-for-this-ladder).
+  Recheck outstanding versions before integration and reconcile registry
+  receipts with #449.
+
 ## Ready
 
 <a id="MN-RESCUE-QUEUE"></a>

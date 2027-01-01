@@ -1,5 +1,15 @@
 # Gap Audit
 
+## Default-branch release selection [patch] — #467
+
+Commit `00f6461` removed the default-branch map. The workflow comment and
+roadmap still described the former restriction. At `29b98f1`, the pinned
+Atlas action `616a118991c3` selected eight missing versions from live
+registry metadata. Selecting only Arena 0.14.1 returned one and an empty
+map returned zero. On `23a3964` the workspace selection included Memory
+0.18.0-alpha.1. These observations precede package and SemVer checks.
+No publish or tag command ran in the audit.
+
 ## Incremental release baseline
 
 Reviewed [mnemosyne-memory 0.10.2](crates/mnemosyne/Cargo.toml) at [2326baa3ff15](https://github.com/ryancinsight/Mnemosyne/tree/2326baa3ff1523b7015a77e011ef6c0fd1884986). The exact version appears in the [registry](https://crates.io/crates/mnemosyne-memory/0.10.2).

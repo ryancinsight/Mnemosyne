@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- [patch] Corrected the documented scope of automatic publication and
+  tagging on main and scheduled runs (#467). The workflow is unchanged.
+
 ## Mnemosyne 0.17.0 cohort
 
 ### Breaking
