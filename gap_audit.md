@@ -6,6 +6,24 @@
 - [patch] #461. The combined features failed to compile both complex types. Weak forwarding activates Eunomia’s Zeroable implementation only with both features. Standalone bytemuck, standalone eunomia and combined minimal suites pass 167, 163 and 168 tests.
 - [patch] #462. Reproduced a forced bucket crossing on ef38e9a. The public regression passes on #451 (fef68d7) and the adaptation to main’s NUMA and bucket masks. A strict byte lookup rejects the shorter mapping. Payload lookup reuses it through the last writable byte and rejects one byte more. Default and minimal each pass 163 tests, all features pass 175. Both cache tests pass 100 stress iterations on arm64 macOS. Native Windows recommit and post-integration CI remain open.
 
+## Typed region ownership [minor] — #472
+
+At 23a3964 the shared-owner test aborted on a 4 MiB aligned zero-sized
+payload. The reference count makes its block nonempty. Region reserves
+at most A minus S extra bytes for alignment A above segment alignment S.
+A base aligned to S has a residue that is a multiple of S modulo A.
+The original base and derived layout survive remote release and unwind.
+The ordinary path has no padding surcharge. Construction by value still
+requires enough stack for the Rust argument, even for some aligned ZSTs.
+
+The native provider tests and both Miri borrowing models exercise direct
+and extended layouts, last release on a different thread, and destructor
+unwind. A local default-feature Moirai trial combining f03a571a and
+ce62b86f passed 206 Core and Scheduler cases including a 4 MiB aligned
+nonempty task. The owner-thread counter stayed at zero during construction,
+stealer cloning, growth and shrink. Thirteen provider addresses matched
+their frees. This trial used local paths. Registry adoption remains open.
+
 ## Shared endpoint ownership [minor] — #466
 
 Moirai ce62b86f uses one process allocation in the Chase-Lev constructor.

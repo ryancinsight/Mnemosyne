@@ -39,7 +39,7 @@ struct Block<T> {
 /// ```
 #[repr(transparent)]
 pub struct Shared<T> {
-    block: NonNull<Block<T>>,
+    base: NonNull<u8>,
     owns: PhantomData<Block<T>>,
 }
 
@@ -49,7 +49,7 @@ impl<T> Shared<T> {
     #[inline]
     pub fn new(value: T) -> Self {
         Self {
-            block: storage::allocate(value),
+            base: storage::allocate(value),
             owns: PhantomData,
         }
     }

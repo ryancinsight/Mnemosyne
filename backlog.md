@@ -15,7 +15,11 @@ The version ladder, its exits and the 1.0 gates live in
 planned from Memory 0.10.2 were retired on 2026-12-26; they stay in git history
 (`git show 9c48444:backlog.md`).
 
-## Memory 0.18.0-alpha.1 [minor]
+## Memory 0.18.0-alpha.2 [minor]
+
+- [minor] Verify the published Region owner before changing the Moirai
+  pool and deque pins (#472, ryancinsight/Moirai#1059). Keep the original
+  process allocator independent in downstream tests.
 
 - [minor] Qualify shared endpoint ownership with Moirai #1041. The source
   trial passes. Keep #466 open for published consumer evidence and preserve

@@ -1,45 +1,36 @@
-//! The count makes the allocation nonempty even for a zero-sized payload.
-use super::{Block, atomic::AtomicUsize};
-use crate::Mnemosyne;
-use core::{
-    alloc::{GlobalAlloc, Layout},
-    ptr::NonNull,
-};
+//! The count makes the block nonempty even for a zero-sized payload.
+use super::{Block, Shared, atomic::AtomicUsize};
+use crate::Region;
+use core::ptr::NonNull;
 
-#[inline]
-pub(super) fn allocate<T>(value: T) -> NonNull<Block<T>> {
-    let layout = Layout::new::<Block<T>>();
-    // SAFETY: Block includes an AtomicUsize and has a nonzero valid layout.
-    let raw = unsafe { Mnemosyne.alloc(layout) };
-    let ptr = NonNull::new(raw)
-        .unwrap_or_else(|| alloc::alloc::handle_alloc_error(layout))
-        .cast::<Block<T>>();
-    // SAFETY: the fresh allocation is exclusive and aligned for Block<T>.
-    unsafe {
-        ptr.write(Block {
-            strong: AtomicUsize::new(1),
-            value,
-        })
-    };
-    ptr
+impl<T> Shared<T> {
+    #[inline]
+    pub(super) fn block(&self) -> *mut Block<T> {
+        Region::<Block<T>>::start(self.base)
+    }
 }
 
-/// Release storage after payload drop, including on unwind.
-///
-/// # Safety
-/// The caller must hold the unique final release of a live provider block.
 #[inline]
-pub(super) unsafe fn destroy<T>(block: NonNull<Block<T>>) {
-    struct Region<T>(NonNull<Block<T>>);
-    impl<T> Drop for Region<T> {
-        #[inline]
-        fn drop(&mut self) {
-            // SAFETY: the sole guard owns the original allocation and uses
-            // its exact layout. Block destruction has completed or unwound.
-            unsafe { Mnemosyne.dealloc(self.0.cast().as_ptr(), Layout::new::<Block<T>>()) };
-        }
+pub(super) fn allocate<T>(value: T) -> NonNull<u8> {
+    let region = Region::<Block<T>>::new(1);
+    let ptr = region.as_ptr();
+    // SAFETY: the fresh region exclusively holds one aligned block.
+    // Initialize fields in place without materializing a padded block
+    // temporary on the caller's stack.
+    unsafe {
+        (&raw mut (*ptr).strong).write(AtomicUsize::new(1));
+        (&raw mut (*ptr).value).write(value);
     }
-    let _region = Region(block);
-    // SAFETY: the final owner has exclusive access to the initialized block.
-    unsafe { block.as_ptr().drop_in_place() };
+    region.into_base()
+}
+
+/// # Safety
+/// The caller must own the unique final release of this live block.
+#[inline]
+pub(super) unsafe fn destroy<T>(base: NonNull<u8>) {
+    // SAFETY: allocate transferred one matching block to the strong owners.
+    // The final owner restores the region guard before running user drop.
+    let region = unsafe { Region::<Block<T>>::from_base(base, 1) };
+    // SAFETY: the last owner has exclusive access to the initialized block.
+    unsafe { region.as_ptr().drop_in_place() };
 }

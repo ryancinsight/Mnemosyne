@@ -1,5 +1,18 @@
 # Changelog
 
+## mnemosyne-memory 0.18.0-alpha.2 — Unreleased
+
+### Added
+
+- [minor] `Region<T, MIN_ALIGN>` provides fixed typed storage through
+  Mnemosyne. Empty and zero-sized arrays retain their alignment without
+  an allocation. The caller manages element initialization and destruction.
+
+### Fixed
+
+- [patch] Shared owners now keep the provider base for release when the
+  payload alignment exceeds a segment. Release also runs on unwind (#472).
+
 ## mnemosyne-memory 0.18.0-alpha.1 — Unreleased
 
 ### Added
