@@ -7,10 +7,11 @@
 //! `PROVISION` const-param that controls whether the high-water mark is
 //! updated.
 
-use super::super::aligned_vec::AlignedVec;
+use super::super::aligned_vec::Vector;
 use super::super::element::ScratchElement;
-use super::{MAX_POOL_SLOTS, ScratchPool};
+use super::{MAX_POOL_SLOTS, Pool};
 use core::cell::Cell;
+use mnemosyne_core::region::policy::Policy;
 
 /// RAII guard that restores `borrow_depth` to its pre-borrow value on drop.
 ///
@@ -19,12 +20,19 @@ use core::cell::Cell;
 /// `borrow_slot` and `with_scratch_uninit`, and (c) unwind-safe: `drop` runs
 /// whether the closure returns normally or panics, matching the expected
 /// "depth is always restored" guarantee.
-struct BorrowGuard<'a> {
+pub(super) struct BorrowGuard<'a> {
     depth: &'a Cell<u8>,
     original: u8,
 }
 
 impl<'a> BorrowGuard<'a> {
+    /// During maintenance even a synchronous allocation observer must
+    /// not borrow a slot whose owner is being resized or released.
+    #[inline]
+    pub(super) fn maintenance(depth: &'a Cell<u8>) -> Self {
+        let original = depth.replace(MAX_POOL_SLOTS as u8);
+        Self { depth, original }
+    }
     #[inline]
     fn enter(depth: &'a Cell<u8>, original: u8) -> Self {
         depth.set(original + 1);
@@ -39,7 +47,7 @@ impl Drop for BorrowGuard<'_> {
     }
 }
 
-impl<T: ScratchElement> ScratchPool<T> {
+impl<P: Policy, T: ScratchElement> Pool<T, P> {
     /// Provides a mutable aligned scratch slice of **exactly** `n` elements
     /// to the closure. Borrow depth is released when the closure returns.
     ///
@@ -54,16 +62,16 @@ impl<T: ScratchElement> ScratchPool<T> {
     /// Like [`with_scratch`](Self::with_scratch), but records the request for
     /// [`release`](Self::release).
     ///
-    /// Each depth's largest-ever request becomes that slot's provision; a
+    /// Each slot retains the largest admitted request since reset. A
     /// later [`release`] may reclaim everything a slot holds above it. The
     /// two forms share the slot storage, so a pool can be driven through
     /// either (or both) — only the provisions differ.
     ///
     /// # Panics
     ///
-    /// Panics if `f` panics and leaves `self.borrow_depth` at `u8::MAX`, where
-    /// the depth increment would wrap; [`with_scratch`] has the same bound via
-    /// slot exhaustion, so this is not a new failure mode.
+    /// An unrepresentable layout panics before changing the provision.
+    /// If `f` panics, the admitted request still counts. Both unwind paths
+    /// restore the previous borrow depth.
     ///
     /// [`release`]: Self::release
     /// [`with_scratch`]: Self::with_scratch
@@ -88,12 +96,6 @@ impl<T: ScratchElement> ScratchPool<T> {
         if depth < MAX_POOL_SLOTS as u8 {
             let _guard = BorrowGuard::enter(&self.borrow_depth, depth);
             let idx = depth as usize;
-            if PROVISION {
-                // Record this depth's high-water request so `release` can
-                // distinguish the requested size from growth-policy headroom.
-                let provision = &self.provisions[idx];
-                provision.set(provision.get().max(n));
-            }
             // SAFETY: exclusive access guaranteed by borrow_depth tracking.
             // Each nesting level gets its own slot index.
             let vec = unsafe { &mut *self.slots[idx].get() };
@@ -122,10 +124,17 @@ impl<T: ScratchElement> ScratchPool<T> {
             );
             // Return exactly `n` elements (not the full buffer).
             let slice = &mut vec.as_mut_slice()[..n];
+            if PROVISION {
+                // A request counts once its entire slice exists. Earlier
+                // publication would let rejected growth pin this slot. A
+                // callback can inspect release() or unwind, so publish first.
+                let provision = &self.provisions[idx];
+                provision.set(provision.get().max(n));
+            }
             f(slice)
         } else {
             // All slots exhausted; allocate owned zeroed fallback.
-            let mut owned = AlignedVec::zeroed(n);
+            let mut owned = Vector::<T, P>::zeroed(n);
             f(owned.as_mut_slice())
         }
     }
@@ -163,7 +172,7 @@ impl<T: ScratchElement> ScratchPool<T> {
             unsafe { vec.set_len_unchecked(n) };
             result
         } else {
-            let mut owned = AlignedVec::with_capacity(n);
+            let mut owned = Vector::<T, P>::with_capacity(n);
             let raw = core::ptr::slice_from_raw_parts_mut(owned.as_mut_ptr(), n);
             f(raw)
         }

@@ -1,4 +1,4 @@
-//! Read-only queries, search, sort, and in-place reordering for [`AlignedVec`].
+//! Read-only queries, search, sort, and in-place reordering for [`crate::scratch::AlignedVec`].
 //!
 //! None of the methods in this module change the buffer's length or allocate
 //! new storage; they all either return information or delegate to the
@@ -14,10 +14,11 @@
 //! `windows_iter`, `chunks_iter`) name their slice method in the deprecation
 //! note. `position` is not a slice method and stays.
 
-use super::AlignedVec;
 use super::ScratchElement;
+use super::Vector;
+use mnemosyne_core::region::policy::Policy;
 
-impl<T: ScratchElement> AlignedVec<T> {
+impl<P: Policy, T: ScratchElement> Vector<T, P> {
     // ── Search ────────────────────────────────────────────────────────────────
 
     /// Binary search for `value` in a sorted slice.
@@ -175,7 +176,7 @@ impl<T: ScratchElement> AlignedVec<T> {
     /// if it does not start with `prefix`.
     #[deprecated(
         since = "0.10.5",
-        note = "call the `[T]::strip_prefix` slice method (`v.as_slice().strip_prefix(..)`); this inherent duplicate is removed in Mnemosyne 0.19.0, after which `v.strip_prefix(..)` reaches the slice method through `Deref`; the slice method is generic over the prefix, so pass a slice (`&other[..]`), not `&AlignedVec` or `&Vec`"
+        note = "call the `[T]::strip_prefix` slice method (`v.as_slice().strip_prefix(..)`); this inherent duplicate is removed in Mnemosyne 0.19.0, after which `v.strip_prefix(..)` reaches the slice method through `Deref`; the slice method is generic over the prefix, so pass a slice (`&other[..]`), not `&Vector` or `&Vec`"
     )]
     #[inline]
     #[must_use]
@@ -190,7 +191,7 @@ impl<T: ScratchElement> AlignedVec<T> {
     /// if it does not end with `suffix`.
     #[deprecated(
         since = "0.10.5",
-        note = "call the `[T]::strip_suffix` slice method (`v.as_slice().strip_suffix(..)`); this inherent duplicate is removed in Mnemosyne 0.19.0, after which `v.strip_suffix(..)` reaches the slice method through `Deref`; the slice method is generic over the suffix, so pass a slice (`&other[..]`), not `&AlignedVec` or `&Vec`"
+        note = "call the `[T]::strip_suffix` slice method (`v.as_slice().strip_suffix(..)`); this inherent duplicate is removed in Mnemosyne 0.19.0, after which `v.strip_suffix(..)` reaches the slice method through `Deref`; the slice method is generic over the suffix, so pass a slice (`&other[..]`), not `&Vector` or `&Vec`"
     )]
     #[inline]
     #[must_use]

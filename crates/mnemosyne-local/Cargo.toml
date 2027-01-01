@@ -1,7 +1,7 @@
 [package]
 name = "mnemosyne-local"
 license = "MIT OR Apache-2.0"
-version = "0.14.1"
+version = "0.15.0-alpha.2"
 edition = "2024"
 rust-version.workspace = true
 repository.workspace = true
@@ -47,11 +47,11 @@ test-hooks = ["mnemosyne-prof/test-hooks"]
 mnemosyne-build-util = { path = "../mnemosyne-build-util", version = "0.2.1" }
 
 [dependencies]
-mnemosyne-core = { package = "mnemosyne-memory-core", path = "../mnemosyne-core", version = "0.9.0" }
-mnemosyne-backend = { path = "../mnemosyne-backend", version = "0.11.1" }
-mnemosyne-arena = { path = "../mnemosyne-arena", version = "0.14.1" }
-mnemosyne-decay = { path = "../mnemosyne-decay", version = "0.10.1" }
-mnemosyne-prof = { path = "../mnemosyne-prof", version = "0.8.0" }
+mnemosyne-core = { workspace = true }
+mnemosyne-backend = { workspace = true }
+mnemosyne-arena = { workspace = true }
+mnemosyne-decay = { workspace = true }
+mnemosyne-prof = { workspace = true }
 themis = { workspace = true }
 melinoe = { workspace = true, features = ["std"] }
 

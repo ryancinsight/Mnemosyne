@@ -1,7 +1,8 @@
 //! Scratch bank implementation for keeping multiple related pools together.
 
 use super::element::ScratchElement;
-use super::pool::{MAX_POOL_SLOTS, ScratchPool};
+use super::pool::{MAX_POOL_SLOTS, Pool};
+use mnemosyne_core::region::policy::Policy;
 
 /// A fixed set of same-typed scratch pools for domain-specific temporary roles.
 ///
@@ -9,9 +10,9 @@ use super::pool::{MAX_POOL_SLOTS, ScratchPool};
 /// buffers for one element type: e.g. Stockham data, PFA data, Rader padding,
 /// and Bluestein chirps. `ScratchBank<T, N>` keeps those roles in one
 /// const-generic provider-owned container while preserving the same zero-copy
-/// [`ScratchPool::with_scratch`] access contract for each slot.
-pub struct ScratchBank<T: ScratchElement, const N: usize> {
-    pools: [ScratchPool<T>; N],
+/// [`crate::scratch::ScratchPool::with_scratch`] access contract for each slot.
+pub struct Bank<T: ScratchElement, const N: usize, P: Policy> {
+    pools: [Pool<T, P>; N],
 }
 
 // SAFETY: a `ScratchBank` owns its `N` `ScratchPool`s by value with no shared
@@ -19,21 +20,20 @@ pub struct ScratchBank<T: ScratchElement, const N: usize> {
 // their storage). Transferring the whole bank to another thread is therefore
 // sound. Like `ScratchPool` it is deliberately not `Sync` (single-thread,
 // `thread_local!`-owned access only).
-unsafe impl<T: ScratchElement, const N: usize> Send for ScratchBank<T, N> {}
 
-impl<T: ScratchElement, const N: usize> Default for ScratchBank<T, N> {
+impl<P: Policy, T: ScratchElement, const N: usize> Default for Bank<T, N, P> {
     #[inline]
     fn default() -> Self {
         Self::new()
     }
 }
 
-impl<T: ScratchElement, const N: usize> ScratchBank<T, N> {
+impl<P: Policy, T: ScratchElement, const N: usize> Bank<T, N, P> {
     /// Creates a bank of empty scratch pools.
     #[inline]
     pub const fn new() -> Self {
         Self {
-            pools: [const { ScratchPool::new() }; N],
+            pools: [const { Pool::new() }; N],
         }
     }
 
@@ -51,13 +51,13 @@ impl<T: ScratchElement, const N: usize> ScratchBank<T, N> {
         n: usize,
         f: impl FnOnce(&mut [T]) -> R,
     ) -> R {
-        assert!(INDEX < N, "ScratchBank slot index out of range");
+        assert!(INDEX < N, "Bank slot index out of range");
         self.pools[INDEX].with_scratch(n, f)
     }
 
     /// Like [`with_scratch`](Self::with_scratch), but records the request so a
     /// later [`release`](Self::release) can reclaim above the working set.
-    /// See [`ScratchPool::with_scratch_bounded`] for the full contract.
+    /// See [`crate::scratch::ScratchPool::with_scratch_bounded`] for the full contract.
     ///
     /// # Panics
     ///
@@ -68,12 +68,12 @@ impl<T: ScratchElement, const N: usize> ScratchBank<T, N> {
         n: usize,
         f: impl FnOnce(&mut [T]) -> R,
     ) -> R {
-        assert!(INDEX < N, "ScratchBank slot index out of range");
+        assert!(INDEX < N, "Bank slot index out of range");
         self.pools[INDEX].with_scratch_bounded(n, f)
     }
 
     /// Reclaims every pool's storage above its recorded provision.
-    /// See [`ScratchPool::release`] for the contract and the quiescent-calling
+    /// See [`crate::scratch::ScratchPool::release`] for the contract and the quiescent-calling
     /// rhythm this is designed for.
     ///
     /// Returns the per-pool, per-slot capacities after reclamation.
@@ -87,7 +87,7 @@ impl<T: ScratchElement, const N: usize> ScratchBank<T, N> {
 
     /// Clears every pool's recorded provisions so a later
     /// [`release`](Self::release) reclaims every slot entirely.
-    /// See [`ScratchPool::reset`].
+    /// See [`crate::scratch::ScratchPool::reset`].
     pub fn reset(&self) {
         for pool in &self.pools {
             pool.reset();
@@ -96,7 +96,7 @@ impl<T: ScratchElement, const N: usize> ScratchBank<T, N> {
 
     /// Returns the primary capacity for slot `INDEX`.
     ///
-    /// Forwards to [`ScratchPool::capacity`] and inherits its contract: the
+    /// Forwards to [`crate::scratch::ScratchPool::capacity`] and inherits its contract: the
     /// figure is readable at any time, including from inside a live
     /// [`Self::with_scratch`] borrow of the same slot.
     ///
@@ -105,13 +105,13 @@ impl<T: ScratchElement, const N: usize> ScratchBank<T, N> {
     /// Panics when `INDEX >= N`.
     #[inline]
     pub fn capacity<const INDEX: usize>(&self) -> usize {
-        assert!(INDEX < N, "ScratchBank slot index out of range");
+        assert!(INDEX < N, "Bank slot index out of range");
         self.pools[INDEX].capacity()
     }
 
     /// Returns the capacity of slot `slot` in pool `INDEX`.
     ///
-    /// This is the bank-level equivalent of [`ScratchPool::slot_capacity`]. It
+    /// This is the bank-level equivalent of [`crate::scratch::ScratchPool::slot_capacity`]. It
     /// keeps the per-slot mirror visible without requiring a live borrow to the
     /// slot itself, which makes hot-loop capacity accounting and warmup tuning
     /// easier to reason about while preserving the same zero-copy semantics.
@@ -121,8 +121,8 @@ impl<T: ScratchElement, const N: usize> ScratchBank<T, N> {
     /// Panics when `INDEX >= N` or `slot >= MAX_POOL_SLOTS`.
     #[inline]
     pub fn slot_capacity<const INDEX: usize>(&self, slot: usize) -> usize {
-        assert!(INDEX < N, "ScratchBank pool index out of range");
-        assert!(slot < MAX_POOL_SLOTS, "ScratchBank slot index out of range");
+        assert!(INDEX < N, "Bank pool index out of range");
+        assert!(slot < MAX_POOL_SLOTS, "Bank slot index out of range");
         self.pools[INDEX].slot_capacity(slot)
     }
 
@@ -133,7 +133,7 @@ impl<T: ScratchElement, const N: usize> ScratchBank<T, N> {
     /// Panics when `INDEX >= N`.
     #[inline]
     pub fn borrow_depth<const INDEX: usize>(&self) -> u8 {
-        assert!(INDEX < N, "ScratchBank slot index out of range");
+        assert!(INDEX < N, "Bank slot index out of range");
         self.pools[INDEX].borrow_depth()
     }
 
@@ -146,7 +146,7 @@ impl<T: ScratchElement, const N: usize> ScratchBank<T, N> {
     /// # Safety
     ///
     /// The callback inherits the initialization and pointer lifetime
-    /// requirements of [`ScratchPool::with_scratch_uninit`].
+    /// requirements of [`crate::scratch::ScratchPool::with_scratch_uninit`].
     ///
     /// # Panics
     ///
@@ -157,21 +157,21 @@ impl<T: ScratchElement, const N: usize> ScratchBank<T, N> {
         n: usize,
         f: impl FnOnce(*mut [T]) -> R,
     ) -> R {
-        assert!(INDEX < N, "ScratchBank slot index out of range");
+        assert!(INDEX < N, "Bank slot index out of range");
         // SAFETY: forwarded — caller satisfies the initialization contract.
         unsafe { self.pools[INDEX].with_scratch_uninit(n, f) }
     }
 
     /// Prewarms slot `INDEX` to at least `min_capacity` elements.
     ///
-    /// Forwards to [`ScratchPool::prewarm`]. No-op when borrowed.
+    /// Forwards to [`crate::scratch::ScratchPool::prewarm`]. No-op when borrowed.
     ///
     /// # Panics
     ///
     /// Panics when `INDEX >= N`.
     #[inline]
     pub fn prewarm<const INDEX: usize>(&self, min_capacity: usize) {
-        assert!(INDEX < N, "ScratchBank slot index out of range");
+        assert!(INDEX < N, "Bank slot index out of range");
         self.pools[INDEX].prewarm(min_capacity);
     }
 
@@ -179,7 +179,7 @@ impl<T: ScratchElement, const N: usize> ScratchBank<T, N> {
     ///
     /// `sizes[i]` is interpreted as the minimum capacity for the `i`th slot of
     /// every pool inside this bank. The method mirrors
-    /// [`ScratchPool::preload`]: out-of-range entries are ignored and zero-sized
+    /// [`crate::scratch::ScratchPool::preload`]: out-of-range entries are ignored and zero-sized
     /// entries are skipped. This lets a caller warm the entire bank in one call
     /// while keeping the same single-threaded, zero-copy semantics.
     #[inline]
@@ -196,13 +196,13 @@ impl<T: ScratchElement, const N: usize> ScratchBank<T, N> {
     /// Panics when `INDEX >= N`.
     #[inline]
     pub fn total_capacity_bytes<const INDEX: usize>(&self) -> usize {
-        assert!(INDEX < N, "ScratchBank slot index out of range");
+        assert!(INDEX < N, "Bank slot index out of range");
         self.pools[INDEX].total_capacity_bytes()
     }
 
     /// Releases every slot in every pool without tearing down the bank itself.
     ///
-    /// This is the bank-level companion to [`ScratchPool::shrink_all_slots`].
+    /// This is the bank-level companion to [`crate::scratch::ScratchPool::shrink_all_slots`].
     /// It is useful for workload boundaries where the allocator should drop all
     /// warm scratch allocations before switching to a new transform pipeline.
     #[inline]
@@ -212,3 +212,6 @@ impl<T: ScratchElement, const N: usize> ScratchBank<T, N> {
         }
     }
 }
+
+/// ScratchBank with the selected allocation policy.
+pub type ScratchBank<T, const N: usize> = Bank<T, N, mnemosyne_core::region::policy::Process>;

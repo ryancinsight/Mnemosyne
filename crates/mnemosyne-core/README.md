@@ -11,7 +11,20 @@ Core or Themis standard-library support for the same target.
 
 ```toml
 [dependencies]
-mnemosyne-memory-core = { version = "0.9.3", default-features = false }
+mnemosyne-memory-core = { version = "0.10.0-alpha.1", default-features = false }
+```
+
+## Fixed storage
+
+A freestanding application supplies the platform allocator. Core owns
+the region, initialization and release. Hosted applications use the
+Memory bindings to allocate through Mnemosyne even when a different
+allocator owns the process heap.
+
+```rust
+use mnemosyne_core::region::RegionSlice;
+let data = RegionSlice::<usize>::from_fn(3, |i| i * i);
+assert_eq!(&*data, &[0, 1, 4]);
 ```
 
 The minimum-version CI job checks Core on `aarch64-unknown-none`. The

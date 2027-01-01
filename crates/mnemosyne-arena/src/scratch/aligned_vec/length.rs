@@ -1,4 +1,4 @@
-//! Operations that change an [`AlignedVec`]'s length or content.
+//! Operations that change an [`crate::scratch::AlignedVec`]'s length or content.
 //!
 //! Length-changing operations use the storage module's doubling growth policy,
 //! so scratch reuse remains amortized while quiescent release handles retention.
@@ -6,38 +6,11 @@
 //! Read-only queries, search, sort, and in-place reordering live in
 //! [`super::query`] so each module has a single responsibility.
 
-use super::AlignedVec;
 use super::ScratchElement;
+use super::Vector;
+use mnemosyne_core::region::policy::Policy;
 
-impl<T: ScratchElement> AlignedVec<T> {
-    /// Creates an `AlignedVec` of exactly `len` zero-initialized elements.
-    ///
-    /// Equivalent to `with_capacity(len)` followed by `ensure_len(len)`, but
-    /// expressed as a single constructor. All elements are zero (valid per the
-    /// [`ScratchElement`] invariant).
-    #[inline]
-    #[must_use]
-    pub fn zeroed(len: usize) -> Self {
-        if len == 0 {
-            return Self::dangling();
-        }
-        let layout = Self::layout_for(len);
-        // SAFETY: `layout` has non-zero size (`len > 0` checked above); result
-        // is null-checked below. `alloc_zeroed` avoids eagerly faulting and
-        // double-zeroing large OS mappings.
-        let ptr = unsafe { alloc::alloc::alloc_zeroed(layout) as *mut T };
-        if ptr.is_null() {
-            alloc::alloc::handle_alloc_error(layout);
-        }
-        // SAFETY: `ptr` is valid, aligned, and zero-initialized for `len` items.
-        Self {
-            ptr,
-            len,
-            capacity: len,
-            _phantom: core::marker::PhantomData,
-        }
-    }
-
+impl<P: Policy, T: ScratchElement> Vector<T, P> {
     /// Ensures capacity for at least `min_len` elements. Only grows; never
     /// shrinks. Only zeroes **newly** allocated elements, not existing ones.
     ///
@@ -68,7 +41,7 @@ impl<T: ScratchElement> AlignedVec<T> {
     unsafe fn extend_with_zeros(&mut self, new_len: usize) {
         // SAFETY: the caller guarantees capacity and zero-validity.
         unsafe {
-            core::ptr::write_bytes(self.ptr.add(self.len), 0, new_len - self.len);
+            core::ptr::write_bytes(self.payload().add(self.len), 0, new_len - self.len);
         }
         self.len = new_len;
     }
@@ -116,7 +89,7 @@ impl<T: ScratchElement> AlignedVec<T> {
         // inside the allocation and past the initialized prefix `[0, len)`.
         // `T: Copy` (a `ScratchElement` supertrait), so the write is the whole
         // initialization and overwrites no live value.
-        unsafe { core::ptr::write(self.ptr.add(self.len), value) };
+        unsafe { core::ptr::write(self.payload().add(self.len), value) };
         self.len += 1;
     }
 
@@ -133,7 +106,11 @@ impl<T: ScratchElement> AlignedVec<T> {
         // cannot overlap that range: it is either a distinct allocation or an
         // initialized region of this one, which the destination excludes.
         unsafe {
-            core::ptr::copy_nonoverlapping(slice.as_ptr(), self.ptr.add(self.len), slice.len());
+            core::ptr::copy_nonoverlapping(
+                slice.as_ptr(),
+                self.payload().add(self.len),
+                slice.len(),
+            );
         }
         self.len += slice.len();
     }
@@ -165,7 +142,7 @@ impl<T: ScratchElement> AlignedVec<T> {
             // allocation. T is Copy, so an unwind can leave partially written
             // elements outside the initialized prefix without a destructor.
             for index in self.len..new_len {
-                unsafe { self.ptr.add(index).write(f(index)) };
+                unsafe { self.payload().add(index).write(f(index)) };
             }
         }
         self.len = new_len;
@@ -180,7 +157,7 @@ impl<T: ScratchElement> AlignedVec<T> {
         // SAFETY: `[0, self.len)` is fully initialized; `T: Copy` makes
         // overwriting sound.
         for i in 0..self.len {
-            unsafe { core::ptr::write(self.ptr.add(i), f()) };
+            unsafe { core::ptr::write(self.payload().add(i), f()) };
         }
     }
 
@@ -224,25 +201,25 @@ impl<T: ScratchElement> AlignedVec<T> {
 
 // ── Drain iterator ───────────────────────────────────────────────────────────
 
-/// A draining iterator returned by [`AlignedVec::drain`].
+/// A draining iterator returned by [`crate::scratch::AlignedVec::drain`].
 ///
 /// Yields elements in `[start, end)` by value and, on drop, shifts the
 /// tail left to close the gap.
-pub struct Drain<'a, T: ScratchElement> {
-    pub(super) buf: &'a mut AlignedVec<T>,
+pub struct RangeDrain<'a, T: ScratchElement, P: Policy> {
+    pub(super) buf: &'a mut Vector<T, P>,
     pub(super) start: usize,
     pub(super) end: usize,
     pub(super) current: usize,
 }
 
-impl<T: ScratchElement> Iterator for Drain<'_, T> {
+impl<P: Policy, T: ScratchElement> Iterator for RangeDrain<'_, T, P> {
     type Item = T;
 
     #[inline]
     fn next(&mut self) -> Option<T> {
         if self.current < self.end {
             // SAFETY: `current < end <= buf.len()` — initialized; T: Copy.
-            let val = unsafe { core::ptr::read(self.buf.ptr.add(self.current)) };
+            let val = unsafe { core::ptr::read(self.buf.payload().add(self.current)) };
             self.current += 1;
             Some(val)
         } else {
@@ -257,9 +234,9 @@ impl<T: ScratchElement> Iterator for Drain<'_, T> {
     }
 }
 
-impl<T: ScratchElement> ExactSizeIterator for Drain<'_, T> {}
+impl<P: Policy, T: ScratchElement> ExactSizeIterator for RangeDrain<'_, T, P> {}
 
-impl<T: ScratchElement> Drop for Drain<'_, T> {
+impl<P: Policy, T: ScratchElement> Drop for RangeDrain<'_, T, P> {
     fn drop(&mut self) {
         let drain_len = self.end - self.start;
         if drain_len == 0 {
@@ -271,8 +248,8 @@ impl<T: ScratchElement> Drop for Drain<'_, T> {
             // may overlap (when drain_len > 0), so we use `copy` (memmove).
             unsafe {
                 core::ptr::copy(
-                    self.buf.ptr.add(self.end),
-                    self.buf.ptr.add(self.start),
+                    self.buf.payload().add(self.end),
+                    self.buf.payload().add(self.start),
                     tail_len,
                 );
             }

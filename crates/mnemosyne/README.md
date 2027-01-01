@@ -6,8 +6,12 @@ name is `mnemosyne`; the crates.io package is `mnemosyne-memory`.
 
 ```toml
 [dependencies]
-mnemosyne-memory = "0.13.0"
+mnemosyne-memory = "0.18.0-alpha.6"
 ```
+
+For library-owned buffers use Region, RegionSlice or ByteRegion directly.
+They retain the Mnemosyne policy without replacing the application allocator.
+Only a process owner should install a global allocator.
 
 ```rust
 use mnemosyne::Mnemosyne;
@@ -15,6 +19,60 @@ use mnemosyne::Mnemosyne;
 #[global_allocator]
 static ALLOCATOR: Mnemosyne = Mnemosyne;
 ```
+
+## Scratch ownership
+
+`AlignedVec`, `ScratchPool`, `ScratchBank` and `aligned_vec!` use Mnemosyne
+even under a separate host allocator. Keep the same owner through drains
+and consuming iterators. A pool belongs to one thread at a time.
+Use slices to share initialized data across allocator boundaries.
+Conversion to or from Vec and Box copies. For process-owned buffers
+import all scratch types and the literal from mnemosyne-arena instead.
+Do not invoke scratch allocation from allocator initialization or hooks.
+
+## Fixed storage with runtime alignment
+
+Use `ByteRegion::try_new(bytes, alignment)` when the request includes space
+outside an array, such as a page for a measurement lane. For an empty
+array with a nonempty guard, pass the guard size. A zero byte request
+does not allocate. The returned pointer is valid only while the owner
+lives. Initialize before reading and destroy live values before release.
+
+The byte owner retains the original base and requested layout. A typed
+`Region` instead derives its layout from the count and type. Both compute
+the same checked backing layout, including extended alignment, and free
+the provider base. This keeps dynamic alignment out of typed handles.
+Invalid layouts fail before dispatch. Allocation refusal returns
+`RegionError::AllocationFailed`. The region integration test checks both
+boundaries and release from a different thread.
+
+## Shared ownership without changing the global allocator
+
+```rust
+use mnemosyne::Shared;
+
+let owner = Shared::new([17, 29]);
+let reader = owner.clone();
+drop(owner);
+assert_eq!(*reader, [17, 29]);
+```
+
+The handle is one pointer. A clone increments the strong count without
+allocating. Only shared access is exposed. Strong cycles retain their
+allocations. The final owner may run the destructor on another thread
+when the payload is both Send and Sync.
+
+## Fixed typed storage
+
+`Region::<T>::try_new(count)` reserves uninitialized slots. Use
+`Region::<T, 64>` for a minimum cache alignment of 64 bytes. The owner
+releases storage only. Initialize values before reading and drop live
+values before releasing the region. Never free the slot address directly.
+
+Above segment alignment, the handle retains the original base and derives
+the aligned address inside the allocation. `Shared<T>` uses this same
+storage policy. Large by-value arguments may require a larger thread
+stack independently of heap alignment.
 
 ## What this crate provides
 
