@@ -62,10 +62,9 @@ jobs:
       dispatch-package: ${{ inputs.package }}
       dispatch-version: ${{ inputs.version }}
 
-  # Release safety (Atlas ADR 0068): only the exact package/version pairs
-  # named in cohort-json can publish, and only while the sparse index lacks
-  # them, so merges that do not change this map publish nothing new. Each
-  # release PR replaces the map with its cohort (docs/roadmap-1.0.md).
+  # Atlas ADR 0068. This caller omits cohort-json, so a main push or
+  # schedule can publish pending versions across the workspace. Review
+  # the full pending set before merging. See docs/roadmap-1.0.md.
   publish-pending:
     if: github.event_name == 'push' || github.event_name == 'schedule'
     uses: ryancinsight/atlas/.github/workflows/crates-publish-pending.yml@e8830407d7086bcb142a0cfa309041555a1faced

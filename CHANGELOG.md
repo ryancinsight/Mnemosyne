@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+### Fixed
+
+- [patch] Corrected the documented scope of automatic publication and
+  tagging on main and scheduled runs (#467). The workflow is unchanged.
+
 - [patch] local: `arm_thread_exit` keeps its published two-argument signature
   again, now deprecated. Round 5 (#454) had added a third `clear_quick`
   parameter to it, which broke the API in a patch and stopped the release gate

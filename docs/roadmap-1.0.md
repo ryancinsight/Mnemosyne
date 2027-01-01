@@ -82,9 +82,17 @@ against 0.8; workspace floors `eunomia` 0.13.0 (0.13.8 out), `themis` 0.11.1,
 
 - Additive or fix-only change: patch. Breaking change before 1.0: the next
   minor, batched so each minor publishes once.
-- Publication stays armed per release PR (`cohort-json` in
-  `.github/workflows/rust-release.yml`, Atlas ADR 0068); merging ordinary PRs
-  publishes nothing. `mnemosyne-build-util` publishes only when it changes.
+- The [release caller](../.github/workflows/rust-release.yml) omits
+  `cohort-json`. Each push to main and the daily 06:10 UTC schedule can
+  publish eligible missing workspace versions, including prereleases and
+  versions left pending by earlier changes. Even a documentation merge
+  can trigger publication. Review the full pending set and obtain release
+  authorization before merging. Keep unapproved versions off main.
+- Under [Atlas ADR 0068](https://github.com/ryancinsight/atlas/blob/e8830407d7086bcb142a0cfa309041555a1faced/docs/adr/0068-publish-on-version-change.md),
+  an explicit map limits selection to the named package versions and
+  `'{}'` selects none. Selection alone does not establish publication.
+  Check packaging, SemVer, registry receipts and the corresponding
+  `crate-<package>-v<version>` releases, including after partial failures.
 - Every PR: competing-PR and monomorphization check, an independent review
   before merge, latest published dependencies, fixes at the root crate.
 - `1.0.0-beta.1`, each `1.0.0-rc.N` and `1.0.0` publish only on the owner's explicit approval.
