@@ -11,6 +11,11 @@ Atlas audited [`789168ac`](https://github.com/ryancinsight/mnemosyne/commit/7891
 
 ## Release checklist
 
+**Active target — mnemosyne-arena 0.14.2**
+
+- [x] [patch] Verify rejected growth, callback unwind and the combined complex scratch feature contract (#460, #461).
+- [ ] [patch] Reconcile #462 with #451, rerun all features and hosted checks, then verify the approved registry archive with a clean consumer.
+
 - [ ] Select the next local patch or an existing artifact for evidence-only work. Record the source, resolved crate graph and acceptance target for allocator ownership, alignment, failure recovery and task memory.
 - [ ] Close the required incoming gates for the selected crate and run the normal product path. Record native target/device, independent oracle and clean consumer evidence where required.
 - [ ] Close the named outgoing handoffs. Record the reviewed artifact or Git revision, consumer lock, enabled feature and acceptance output. Repeat when a dependency or support claim changes.
