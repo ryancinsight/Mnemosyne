@@ -34,7 +34,7 @@ rpmalloc = "0.2.2"
 snmalloc-rs = { version = "0.7.6", features = ["win8compat"], optional = true }
 criterion = { version = "0.8.2", default-features = false, features = ["cargo_bench_support", "html_reports"] }
 serde_json = "1"
-mnemosyne = { package = "mnemosyne-memory", path = "../mnemosyne", version = "0.18.0-alpha.6", default-features = false }
+mnemosyne = { package = "mnemosyne-memory", path = "../mnemosyne", version = "0.18.0-alpha.7", default-features = false }
 mnemosyne-arena = { workspace = true }
 mnemosyne-backend = { workspace = true }
 mnemosyne-core = { workspace = true }

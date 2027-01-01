@@ -1,5 +1,10 @@
 # mnemosyne Atlas v1 release handoffs
 
+## Memory 0.18.0-alpha.7 [minor]
+
+- [x] [minor] Add sole-owner observation and checked projection (#498).
+- [ ] [minor] Qualify the published API with Coeus copy-on-write storage.
+
 ## Core 0.10.0-alpha.1 and Memory 0.18.0-alpha.6 [arch]
 
 - [x] [arch] #474 Share fixed storage and backing policies across Core,

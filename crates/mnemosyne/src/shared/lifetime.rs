@@ -40,5 +40,5 @@ impl<T> Drop for Shared<T> {
 }
 
 // Moving a handle through catch_unwind leaves other owners with the same
-// shared-only access as &T. Nothing grants exclusive access to the payload.
+// shared-only access as &T. Unique projection requires T: UnwindSafe.
 impl<T: core::panic::RefUnwindSafe> core::panic::UnwindSafe for Shared<T> {}

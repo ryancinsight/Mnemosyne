@@ -1,5 +1,12 @@
 # Changelog
 
+## Memory 0.18.0-alpha.7 — Unreleased
+
+### Added
+
+- [minor] Shared::is_unique observes sole ownership. Shared::get_mut
+  allows copy-on-write callers to borrow a unique unwind-safe value (#498).
+
 ## Core 0.10.0-alpha.1 and Memory 0.18.0-alpha.6 — Unreleased
 
 ### Added
