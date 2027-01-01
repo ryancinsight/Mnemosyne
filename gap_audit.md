@@ -1,5 +1,13 @@
 # Gap Audit
 
+## Arena 0.14.3 [patch] — #471
+
+At ef51a3b the public vector and pool lifecycle issued six requests for
+a zero-sized type in addition to the nonempty control. The same test now
+observes only the control. Logical capacity and checked length arithmetic
+remain independent of byte count. Nonempty scratch still uses the process
+allocator. Verify provider identity separately before migrating consumers.
+
 ## Arena 0.14.2 candidate on 29b98f15
 
 - [patch] #460. A rejected layout pinned one word at a zero target. Publish the maximum per slot after slice creation and before callback entry. All four depths preserve targets 0, 3 and 17 on rejection. Both unwind tests pass in Miri and release.

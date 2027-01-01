@@ -9,9 +9,8 @@ use super::ScratchElement;
 
 impl<T: ScratchElement> Drop for AlignedVec<T> {
     fn drop(&mut self) {
-        if self.capacity > 0 {
-            let layout = Self::layout_for(self.capacity);
-            // SAFETY: `capacity > 0` means `self.ptr` came from `alloc`/`realloc`
+        if let Some(layout) = Self::layout_for(self.capacity) {
+            // SAFETY: a nonempty layout means `self.ptr` came from `alloc`/`realloc`
             // with `layout_for(self.capacity)`, and `capacity` tracks the most
             // recent (re)allocation, so `layout` matches the live allocation's
             // size and alignment exactly. `ScratchElement` types are non-`Drop`
