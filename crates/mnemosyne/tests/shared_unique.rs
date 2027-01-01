@@ -2,6 +2,20 @@
 use mnemosyne::{Shared, counting::measure};
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
+// This integration binary has one test. Count both allocation and release
+// to reject transient provider traffic as well as owner replacement.
+static EVENTS: AtomicUsize = AtomicUsize::new(0);
+extern "C" fn observe(_: *mut std::ffi::c_void, _: usize) {
+    EVENTS.fetch_add(1, Relaxed);
+}
+struct Hooks;
+impl Drop for Hooks {
+    fn drop(&mut self) {
+        mnemosyne::register_alloc_hook(None);
+        mnemosyne::register_free_hook(None);
+    }
+}
+
 #[test]
 fn projection_tracks_remote_owners_without_moving_the_payload() {
     let _trace = tracing::subscriber::set_default(
@@ -22,6 +36,9 @@ fn projection_tracks_remote_owners_without_moving_the_payload() {
             .expect("writer completes");
     });
     tracing::info_span!("assert").in_scope(|| {
+        let hooks = Hooks;
+        mnemosyne::register_alloc_hook(Some(observe));
+        mnemosyne::register_free_hook(Some(observe));
         let (old, traffic) = measure(|| {
             assert!(Shared::is_unique(&owner));
             let slot = Shared::get_mut(&mut owner).expect("only surviving owner");
@@ -35,6 +52,8 @@ fn projection_tracks_remote_owners_without_moving_the_payload() {
             ),
             (0, 0, 0)
         );
+        drop(hooks);
+        assert_eq!(EVENTS.load(Relaxed), 0);
         assert_eq!(old, 29);
         assert_eq!(owner.load(Relaxed), 43);
         assert_eq!(address, std::ptr::from_ref(&*owner));

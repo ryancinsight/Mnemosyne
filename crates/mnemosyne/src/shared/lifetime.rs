@@ -1,4 +1,4 @@
-//! The only access granted by a handle is a shared borrow of the payload.
+//! Dereference borrows the payload. Exclusive projection is checked in access.
 use super::{Shared, count, storage};
 use core::ops::Deref;
 
