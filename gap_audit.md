@@ -1,5 +1,11 @@
 # Gap Audit
 
+## Memory 0.18.0-alpha.4 [minor] — initialized storage
+
+RegionSlice owns a fixed initialized region. It drops only the initialized prefix
+on failure and retains the original allocation through remote release. Verify
+Horae #198 and Harmonia #159 against the packaged provider before rollout.
+
 ## Byte storage for arbitrary lane offsets
 
 - [minor] #480. At e7d36e97 a typed empty region has no backing. Apollo needs a page for an empty lane buffer. Its 4 MiB element alignment also exceeds the direct allocator limit. The public byte constructor is absent on this base. The new test writes both endpoints of nonempty requests and checks the original base after the allocating thread exits. Typed empty regions still allocate nothing. Publication and adoption remain open.

@@ -1,5 +1,11 @@
 # mnemosyne Atlas v1 release handoffs
 
+## Memory 0.18.0-alpha.4 [minor] — initialized storage
+
+RegionSlice owns a fixed initialized region. It drops only the initialized prefix
+on failure and retains the original allocation through remote release. Verify
+Horae #198 and Harmonia #159 against the packaged provider before rollout.
+
 Atlas audited [`789168ac`](https://github.com/ryancinsight/mnemosyne/commit/789168ace016a03adce4003e0360488f003918ce) on 2026-12-02. Default [`16991fe8`](https://github.com/ryancinsight/mnemosyne/commit/16991fe8c3e6e7935d181342c1a688c9a5870270) is a separate candidate (Merge pull request #289 from ryancinsight/fix/mnemosyne-heap-miri-test-helpers). Compare its manifest changes before moving Atlas. Start with **Memory 0.10.x → 0.11.x; component versions independently** and choose exact package candidate numbers through the local release plan.
 
 [Atlas provider and consumer contracts](https://github.com/ryancinsight/atlas/blob/a126c0e81cb5838f98be61808035f0dcd23b8423/docs/coordination/v1-release/README.md#provider-changes-and-consumer-acceptance) · [Atlas patch sprint checklist](https://github.com/ryancinsight/atlas/blob/a126c0e81cb5838f98be61808035f0dcd23b8423/docs/coordination/v1-release/sprints.md) · [Full crate dependency inventory](https://github.com/ryancinsight/atlas/blob/a126c0e81cb5838f98be61808035f0dcd23b8423/docs/coordination/v1-release/dependencies.tsv)
