@@ -195,20 +195,55 @@ pub unsafe fn purge_segment_pool_counted<B: HasSegmentPool>() -> usize {
     unsafe { purge_segment_pool_impl::<B>(0) }
 }
 
+struct SegmentChain {
+    head: *mut Segment,
+    tail: *mut Segment,
+    len: usize,
+}
+
+impl SegmentChain {
+    const fn new() -> Self {
+        Self {
+            head: core::ptr::null_mut(),
+            tail: core::ptr::null_mut(),
+            len: 0,
+        }
+    }
+
+    #[inline]
+    unsafe fn push_front(&mut self, segment: *mut Segment) {
+        // SAFETY: `segment` is exclusively owned by the sweep pass.
+        unsafe {
+            (*segment)
+                .next_free_segment
+                .store(self.head, core::sync::atomic::Ordering::Relaxed);
+        }
+        self.head = segment;
+        if self.tail.is_null() {
+            self.tail = segment;
+        }
+        self.len += 1;
+    }
+}
+
 unsafe fn purge_segment_pool_impl<B: HasSegmentPool>(warm_threshold: usize) -> usize {
     let pool = B::global_segment_pool();
     let mut purged = 0usize;
     let mut kept = 0usize;
-    for node in pool.nodes() {
-        let (mut head, _count) = node.take_all();
+    let mut active_nodes = pool.non_empty_nodes_mask();
+    while active_nodes != 0 {
+        let node_idx = active_nodes.trailing_zeros() as usize;
+        active_nodes &= active_nodes - 1;
+        let (mut head, _count) = pool.take_all_node(node_idx);
+        let mut repush = SegmentChain::new();
         while !head.is_null() {
             let segment = head;
             // SAFETY: segment is exclusively owned by this sweep.
             head = unsafe { load_next_segment(segment) };
             if kept < warm_threshold {
-                // SAFETY: segment is exclusively owned; returning to the node
-                // pool transfers ownership.
-                unsafe { node.push_unbounded(segment) };
+                // SAFETY: segment is exclusively owned; linked into `repush`
+                // and returned in one lock acquisition below.
+                unsafe { repush.push_front(segment) };
                 kept += 1;
                 continue;
             }
@@ -216,19 +251,24 @@ unsafe fn purge_segment_pool_impl<B: HasSegmentPool>(warm_threshold: usize) -> u
                 SegmentRelease::Released => purged += 1,
                 SegmentRelease::RetainedAfterFailure => {
                     // SAFETY: the backend declined to release `segment`, so it
-                    // remains exclusively owned by this sweep; returning it to
-                    // the node pool transfers ownership without violation.
-                    unsafe { node.push_unbounded(segment) };
+                    // and the remainder of the detached chain stay exclusively
+                    // owned by this sweep and are re-spliced in one lock.
+                    unsafe { repush.push_front(segment) };
                     while !head.is_null() {
                         let s = head;
                         // SAFETY: `s` is the next node in the detached chain.
                         head = unsafe { load_next_segment(s) };
                         // SAFETY: `s` is exclusively owned by this sweep pass.
-                        unsafe { node.push_unbounded(s) };
+                        unsafe { repush.push_front(s) };
                     }
                     break;
                 }
             }
+        }
+        if repush.len > 0 {
+            // SAFETY: `repush` is a valid, exclusively-owned chain of `repush.len`
+            // segments linked via `next_free_segment`.
+            unsafe { pool.push_chain_to_node(node_idx, repush.head, repush.tail, repush.len) };
         }
     }
     pool.record_purge(purged);
@@ -242,11 +282,11 @@ unsafe fn purge_segment_pool_impl<B: HasSegmentPool>(warm_threshold: usize) -> u
 /// Drops the physical backing of every retained free segment without
 /// removing them from the cache.
 ///
-/// Detaches each node's retained chain in one lifetime-locked `take_all` swap,
-/// asks the backend to reset the physical pages of each detached
-/// segment's mapping, and pushes the segments back onto the pool so
-/// they remain available for reuse. The address ranges stay owned by
-/// the allocator; only the OS-visible RSS is released.
+/// Detaches each active node's retained chain in one lifetime-locked `take_all`
+/// swap, asks the backend to reset the physical pages of each detached
+/// segment's mapping, and re-splices the segments back onto the pool in one
+/// lock acquisition so they remain available for reuse. The address ranges stay
+/// owned by the allocator; only the OS-visible RSS is released.
 ///
 /// Used as a lighter-weight RSS-reduction knob than `purge_segment_pool`
 /// for callers that want to keep the segment cache warm but reduce
@@ -265,13 +305,16 @@ pub unsafe fn reset_segment_pool<B: HasSegmentPool>() {
     }
 
     let pool = B::global_segment_pool();
-    // Detach each node's chain in one lifetime-locked `take_all` swap, reset each
-    // segment's user pages, and re-cache it (segments stay owned by the
-    // allocator; only RSS drops). Batch-detaching costs one atomic swap per
-    // node instead of one CAS per segment on the drain.
+    // Detach each active node's chain in one lifetime-locked `take_all` swap,
+    // reset each segment's user pages, and re-splice the whole chain back in
+    // one lock acquisition (segments stay owned by the allocator; only RSS drops).
     let mut reset_count = 0usize;
-    for node in pool.nodes() {
-        let (mut head, _count) = node.take_all();
+    let mut active_nodes = pool.non_empty_nodes_mask();
+    while active_nodes != 0 {
+        let node_idx = active_nodes.trailing_zeros() as usize;
+        active_nodes &= active_nodes - 1;
+        let (mut head, _count) = pool.take_all_node(node_idx);
+        let mut repush = SegmentChain::new();
         while !head.is_null() {
             let segment = head;
             // SAFETY: `segment` is a node of the chain `take_all` atomically
@@ -285,16 +328,18 @@ pub unsafe fn reset_segment_pool<B: HasSegmentPool>() {
             // SAFETY: segment is exclusively owned by this sweep.
             head = unsafe { load_next_segment(segment) };
             unsafe {
-                (*segment)
-                    .next_free_segment
-                    .store(core::ptr::null_mut(), core::sync::atomic::Ordering::Relaxed);
                 let reset_ptr = segment.cast::<u8>().add(ALLOC_PAGE_BYTES);
                 let reset_size = SEGMENT_SIZE - ALLOC_PAGE_BYTES;
                 if B::page_reset(reset_ptr, reset_size) {
                     reset_count += 1;
                 }
-                node.push_unbounded(segment);
+                repush.push_front(segment);
             }
+        }
+        if repush.len > 0 {
+            // SAFETY: `repush` is a valid, exclusively-owned chain of `repush.len`
+            // segments linked via `next_free_segment`.
+            unsafe { pool.push_chain_to_node(node_idx, repush.head, repush.tail, repush.len) };
         }
     }
     // One reset "call" per invocation, with the total reset count.

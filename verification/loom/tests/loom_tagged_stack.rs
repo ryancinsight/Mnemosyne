@@ -221,3 +221,130 @@ fn concurrent_pops_never_hand_out_the_same_node() {
         );
     });
 }
+
+/// Models `GlobalHugePool` / `NodeHugePool`'s exact two-level non-empty bitmask
+/// protocol introduced in PR #488:
+///
+/// - Each band stack has its own `mutation_lock` (`loom::sync::Mutex`) and
+///   element `count`.
+/// - On `0 -> >=1` push transitions and `>=1 -> 0` pop/`take_all` transitions,
+///   the band acquires the node's leaf `active_mask_lock` strictly inside its
+///   `mutation_lock`, updates `non_empty_bands` (`Release`), and updates
+///   `non_empty_nodes` (`fetch_or`/`fetch_and`, `Release`) on `0 <-> nonzero`
+///   band-mask transitions.
+/// - Remote stealers read `non_empty_nodes` (`Acquire`) and `non_empty_bands`
+///   (`Acquire`) lock-free before touching a band's lock.
+///
+/// Verifies under all C11 memory-model interleavings that:
+/// 1. Concurrent push on band 1 + drain on band 0 never drops `non_empty_nodes`
+///    while band 1 is still populated (and never leaves a stuck bit when both
+///    bands drain).
+/// 2. Any stealer observing a set bit via `Acquire` synchronizes with the
+///    corresponding item publication, and quiescent masks match exact counts.
+#[test]
+fn exact_two_level_non_empty_bitmasks_never_lose_or_stick_bits() {
+    use loom::sync::Mutex;
+
+    struct ModelHugeNode {
+        band_locks: [Mutex<usize>; 2],
+        active_mask_lock: Mutex<()>,
+        non_empty_bands: AtomicUsize,
+        non_empty_nodes: AtomicUsize,
+    }
+
+    impl ModelHugeNode {
+        fn new() -> Self {
+            Self {
+                band_locks: [Mutex::new(0), Mutex::new(0)],
+                active_mask_lock: Mutex::new(()),
+                non_empty_bands: AtomicUsize::new(0),
+                non_empty_nodes: AtomicUsize::new(0),
+            }
+        }
+
+        fn push(&self, band: usize) {
+            let mut count = self.band_locks[band].lock().unwrap();
+            let was_empty = *count == 0;
+            *count += 1;
+            if was_empty {
+                let _mask_guard = self.active_mask_lock.lock().unwrap();
+                let prev = self.non_empty_bands.load(Ordering::Relaxed);
+                self.non_empty_bands
+                    .store(prev | (1usize << band), Ordering::Release);
+                if prev == 0 {
+                    self.non_empty_nodes.fetch_or(1usize, Ordering::Release);
+                }
+            }
+        }
+
+        fn pop(&self, band: usize) -> bool {
+            let mut count = self.band_locks[band].lock().unwrap();
+            if *count == 0 {
+                return false;
+            }
+            *count -= 1;
+            if *count == 0 {
+                let _mask_guard = self.active_mask_lock.lock().unwrap();
+                let prev = self.non_empty_bands.load(Ordering::Relaxed);
+                let next = prev & !(1usize << band);
+                self.non_empty_bands.store(next, Ordering::Release);
+                if next == 0 {
+                    self.non_empty_nodes.fetch_and(!1usize, Ordering::Release);
+                }
+            }
+            true
+        }
+
+        fn steal_any(&self) -> bool {
+            if (self.non_empty_nodes.load(Ordering::Acquire) & 1usize) == 0 {
+                return false;
+            }
+            let mut bands = self.non_empty_bands.load(Ordering::Acquire);
+            while bands != 0 {
+                let band = bands.trailing_zeros() as usize;
+                bands &= bands - 1;
+                if self.pop(band) {
+                    return true;
+                }
+            }
+            false
+        }
+    }
+
+    loom::model(|| {
+        let node = Arc::new(ModelHugeNode::new());
+        // Seed band 0 with 1 item so band 0 drains concurrently with band 1's
+        // 0 -> 1 push transition (the critical `prev == 0` vs `next == 0` race).
+        node.push(0);
+
+        let t_drain = {
+            let node = Arc::clone(&node);
+            loom::thread::spawn(move || usize::from(node.pop(0)))
+        };
+        let t_push = {
+            let node = Arc::clone(&node);
+            loom::thread::spawn(move || {
+                node.push(1);
+            })
+        };
+        let t_steal = {
+            let node = Arc::clone(&node);
+            loom::thread::spawn(move || usize::from(node.steal_any()))
+        };
+
+        let mut popped = t_drain.join().expect("drainer panicked");
+        t_push.join().expect("pusher panicked");
+        popped += t_steal.join().expect("stealer panicked");
+
+        // Drain whatever remains using ONLY the exact bitmasks (`steal_any`).
+        // If `non_empty_nodes` or `non_empty_bands` lost a bit, the remaining
+        // item would be stranded and `popped` would fall short of 2.
+        while node.steal_any() {
+            popped += 1;
+        }
+
+        assert_eq!(popped, 2, "an item was stranded behind a cleared bitmask");
+        assert_eq!(node.non_empty_bands.load(Ordering::Acquire), 0);
+        assert_eq!(node.non_empty_nodes.load(Ordering::Acquire), 0);
+    });
+}

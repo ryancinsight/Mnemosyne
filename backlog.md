@@ -2,7 +2,7 @@
 
 [Atlas v1 dependency backlog and release checklist](docs/atlas-v1-handoffs.md)
 
-## Core 0.9.2 [patch]
+## Core 0.9.3 [patch]
 
 - [patch] #482 verify Core alone against the artifact guard and confirm
   the hosted crates retain their published manifests.

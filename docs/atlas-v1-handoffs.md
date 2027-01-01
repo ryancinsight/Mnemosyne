@@ -11,13 +11,14 @@ Atlas audited [`789168ac`](https://github.com/ryancinsight/mnemosyne/commit/7891
 
 ## Release checklist
 
-### Core 0.9.2 [patch]
+### Core 0.9.3 [patch]
 
 - [x] [patch] #482 separate Core feature selection from hosted workspace
   defaults and restore Arena, Local and Heap manifests.
 
 - [x] [patch] Compile Core alone with defaults disabled at the Rust 1.95
   floor on aarch64-unknown-none. Verify hosted workspace features.
+- [ ] [patch] Recheck the pending package set and release authorization before merging.
 - [ ] [patch] Repeat from the published package in an external consumer
   before changing the Moirai minimum (#474).
 

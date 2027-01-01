@@ -16,12 +16,15 @@ const _: () = assert!(NUMA_BUCKETS <= usize::BITS as usize);
 /// A NUMA-aware reclamation-safe global pool of free segments partitioned by socket node.
 pub struct GlobalSegmentPool {
     nodes: [NodeSegmentPool; NUMA_BUCKETS],
-    /// Monotone bitmask of NUMA buckets that have ever received a pushed segment.
+    /// Exact bitmask of NUMA buckets currently holding at least one retained segment.
     ///
-    /// Bits are set once (with `Release` before pushing) and never cleared, so
-    /// single-node and sparse-NUMA hosts skip unused remote buckets on every
-    /// cold `pop` miss without touching remote cache lines.
-    ever_pushed_nodes: CacheAlignedAtomicUsize,
+    /// Bit `i` is mutated exclusively while holding `nodes[i]`'s stack
+    /// `mutation_lock`: set on the `0 -> >=1` push transition and cleared on
+    /// the `>=1 -> 0` pop or `take_all` transition. Steady-state pushes and
+    /// pops do not write this cache line, while cold misses and purges skip
+    /// both never-used and previously-drained buckets without touching their
+    /// cache lines.
+    non_empty_nodes: CacheAlignedAtomicUsize,
 }
 
 impl GlobalSegmentPool {
@@ -31,18 +34,22 @@ impl GlobalSegmentPool {
         // hand-written literal, so the fan-out can never drift from the constant.
         Self {
             nodes: [const { NodeSegmentPool::new() }; NUMA_BUCKETS],
-            ever_pushed_nodes: CacheAlignedAtomicUsize::new(0),
+            non_empty_nodes: CacheAlignedAtomicUsize::new(0),
         }
     }
 
     #[inline(always)]
-    fn mark_node_pushed(&self, node: usize) {
-        let bit = 1usize << bucket_slot(node);
-        if (self.ever_pushed_nodes.value.load(Ordering::Relaxed) & bit) == 0 {
-            self.ever_pushed_nodes
-                .value
-                .fetch_or(bit, Ordering::Release);
-        }
+    fn mark_node_non_empty(&self, slot: usize) {
+        self.non_empty_nodes
+            .value
+            .fetch_or(1usize << slot, Ordering::Release);
+    }
+
+    #[inline(always)]
+    fn mark_node_empty(&self, slot: usize) {
+        self.non_empty_nodes
+            .value
+            .fetch_and(!(1usize << slot), Ordering::Release);
     }
 
     /// Pushes a segment back to the correct NUMA node pool without applying a retention limit.
@@ -55,11 +62,12 @@ impl GlobalSegmentPool {
     pub unsafe fn push_unbounded(&self, segment: *mut Segment) {
         // SAFETY: by this function's contract `segment` is a valid, initialized,
         // exclusively-owned `Segment`, so reading its `numa_node` field is sound.
-        let node = numa_bucket(unsafe { (*segment).numa_node });
-        self.mark_node_pushed(node);
+        let slot = bucket_slot(numa_bucket(unsafe { (*segment).numa_node }));
         // SAFETY: `segment` is valid, initialized, and exclusively owned per
         // this function's contract, which is exactly the node pool's contract.
-        unsafe { self.nodes[bucket_slot(node)].push_unbounded(segment) };
+        unsafe {
+            self.nodes[slot].push_unbounded_with(segment, || self.mark_node_non_empty(slot));
+        }
     }
 
     /// Pushes a segment back to its originating NUMA node pool if retention limit permits.
@@ -72,11 +80,12 @@ impl GlobalSegmentPool {
     pub unsafe fn try_push_retained(&self, segment: *mut Segment) -> bool {
         // SAFETY: by this function's contract `segment` is a valid, initialized,
         // exclusively-owned `Segment`, so reading its `numa_node` field is sound.
-        let node = numa_bucket(unsafe { (*segment).numa_node });
-        self.mark_node_pushed(node);
+        let slot = bucket_slot(numa_bucket(unsafe { (*segment).numa_node }));
         // SAFETY: `segment` is valid, initialized, and exclusively owned per
         // this function's contract, which is exactly the node pool's contract.
-        unsafe { self.nodes[bucket_slot(node)].try_push_retained(segment) }
+        unsafe {
+            self.nodes[slot].try_push_retained_with(segment, || self.mark_node_non_empty(slot))
+        }
     }
 
     /// Pushes a pre-linked chain back in one lock acquisition, without applying
@@ -94,11 +103,36 @@ impl GlobalSegmentPool {
     pub unsafe fn push_chain_unbounded(&self, head: *mut Segment, tail: *mut Segment, len: usize) {
         // SAFETY: by contract `head` is a valid, initialized, exclusively-owned
         // `Segment`, so reading its `numa_node` field is sound.
-        let node = numa_bucket(unsafe { (*head).numa_node });
-        self.mark_node_pushed(node);
+        let slot = bucket_slot(numa_bucket(unsafe { (*head).numa_node }));
         // SAFETY: forwarded contract — an exclusively-owned chain whose
         // ownership transfers to the node pool.
-        unsafe { self.nodes[bucket_slot(node)].push_chain_unbounded(head, tail, len) };
+        unsafe {
+            self.nodes[slot].push_chain_unbounded_with(head, tail, len, || {
+                self.mark_node_non_empty(slot);
+            });
+        }
+    }
+
+    /// [`Self::push_chain_unbounded`] targeting an explicit NUMA bucket slot.
+    ///
+    /// # Safety
+    ///
+    /// As [`NodeSegmentPool::push_chain_unbounded`].
+    #[inline]
+    pub(crate) unsafe fn push_chain_to_node(
+        &self,
+        node: usize,
+        head: *mut Segment,
+        tail: *mut Segment,
+        len: usize,
+    ) {
+        let slot = bucket_slot(node);
+        // SAFETY: forwarded contract.
+        unsafe {
+            self.nodes[slot].push_chain_unbounded_with(head, tail, len, || {
+                self.mark_node_non_empty(slot);
+            });
+        }
     }
 
     /// [`Self::push_chain_unbounded`] for a caller that must not wait on the
@@ -116,10 +150,13 @@ impl GlobalSegmentPool {
         len: usize,
     ) -> bool {
         // SAFETY: as `push_chain_unbounded` — `head` is a live owned `Segment`.
-        let node = numa_bucket(unsafe { (*head).numa_node });
-        self.mark_node_pushed(node);
+        let slot = bucket_slot(numa_bucket(unsafe { (*head).numa_node }));
         // SAFETY: forwarded contract — as `push_chain_unbounded`.
-        unsafe { self.nodes[bucket_slot(node)].try_push_chain_unbounded(head, tail, len) }
+        unsafe {
+            self.nodes[slot].try_push_chain_unbounded_with(head, tail, len, || {
+                self.mark_node_non_empty(slot);
+            })
+        }
     }
 
     /// [`Self::try_push_retained`] for a caller that must not wait on the
@@ -133,11 +170,13 @@ impl GlobalSegmentPool {
     pub unsafe fn try_push_retained_without_waiting(&self, segment: *mut Segment) -> bool {
         // SAFETY: by this function's contract `segment` is a valid, initialized,
         // exclusively-owned `Segment`, so reading its `numa_node` field is sound.
-        let node = numa_bucket(unsafe { (*segment).numa_node });
-        self.mark_node_pushed(node);
+        let slot = bucket_slot(numa_bucket(unsafe { (*segment).numa_node }));
         // SAFETY: `segment` is valid, initialized, and exclusively owned per
         // this function's contract, which is exactly the node pool's contract.
-        unsafe { self.nodes[bucket_slot(node)].try_push_retained_without_waiting(segment) }
+        unsafe {
+            self.nodes[slot]
+                .try_push_retained_without_waiting_with(segment, || self.mark_node_non_empty(slot))
+        }
     }
 
     /// Pops a segment from the calling thread's NUMA node pool, stealing from other nodes if empty.
@@ -145,7 +184,9 @@ impl GlobalSegmentPool {
     pub fn pop(&self) -> Option<*mut Segment> {
         let mut node = numa_bucket(current_numa_node());
         // 1. Try local node first
-        if let Some(segment) = self.nodes[bucket_slot(node)].pop() {
+        let local_slot = bucket_slot(node);
+        if let Some(segment) = self.nodes[local_slot].pop_with(|| self.mark_node_empty(local_slot))
+        {
             return Some(segment);
         }
         // Local node cache miss: refresh our TLS cached NUMA node ID in case we migrated,
@@ -178,29 +219,44 @@ impl GlobalSegmentPool {
         #[cfg(feature = "std")]
         if refreshed && new_node != node {
             node = new_node;
-            if let Some(segment) = self.nodes[bucket_slot(node)].pop() {
+            let refreshed_slot = bucket_slot(node);
+            if let Some(segment) =
+                self.nodes[refreshed_slot].pop_with(|| self.mark_node_empty(refreshed_slot))
+            {
                 return Some(segment);
             }
         }
         #[cfg(not(feature = "std"))]
         if new_node != node {
             node = new_node;
-            if let Some(segment) = self.nodes[bucket_slot(node)].pop() {
+            let refreshed_slot = bucket_slot(node);
+            if let Some(segment) =
+                self.nodes[refreshed_slot].pop_with(|| self.mark_node_empty(refreshed_slot))
+            {
                 return Some(segment);
             }
         }
-        // 2. Steal only from other NUMA nodes that have ever received a segment.
-        let active_mask = self.ever_pushed_nodes.value.load(Ordering::Acquire);
+        // 2. Steal only from other NUMA nodes that currently hold retained segments.
+        let active_mask = self.non_empty_nodes.value.load(Ordering::Acquire);
         steal_from_masked(node, active_mask, |other| {
-            self.nodes[bucket_slot(other)].pop()
+            let other_slot = bucket_slot(other);
+            self.nodes[other_slot].pop_with(|| self.mark_node_empty(other_slot))
         })
     }
 
-    /// The per-NUMA-node sub-pools, for sweeps that detach each node's chain
-    /// under a single lock (see [`NodeSegmentPool::take_all`]).
+    /// Snapshot of the exact non-empty NUMA bucket bitmask.
     #[inline]
-    pub(crate) fn nodes(&self) -> &[NodeSegmentPool] {
-        &self.nodes
+    pub(crate) fn non_empty_nodes_mask(&self) -> usize {
+        const ALL_NODES_MASK: usize = usize::MAX >> (usize::BITS as usize - NUMA_BUCKETS);
+        self.non_empty_nodes.value.load(Ordering::Acquire) & ALL_NODES_MASK
+    }
+
+    /// Detaches one NUMA bucket's entire retained chain under a single lock,
+    /// clearing its non-empty bit atomically under the same lock.
+    #[inline]
+    pub(crate) fn take_all_node(&self, node: usize) -> (*mut Segment, usize) {
+        let slot = bucket_slot(node);
+        self.nodes[slot].take_all_with(|| self.mark_node_empty(slot))
     }
 
     #[inline(always)]

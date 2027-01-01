@@ -3,7 +3,7 @@
 //! over-provision cap, walking undersized bucket heads and restoring rejects
 //! in a single splice.
 
-use super::super::node_huge_bucket::{HugeBucketBand, NodeHugeBucket};
+use super::super::node_huge_bucket::{HUGE_BUCKET_BANDS, HugeBucketBand, band_bit};
 use super::super::numa_bucket::{bucket_index as numa_bucket, bucket_slot, steal_from_masked};
 use super::GlobalHugePool;
 use super::bucket::{HUGE_POP_FIT_CAP, HUGE_SIZE_BUCKETS, huge_bucket_band, huge_bucket_index};
@@ -64,9 +64,9 @@ impl GlobalHugePool {
         let start_node = numa_bucket(numa_node);
         let bucket_idx = huge_bucket_index(size);
 
-        // `pop_from_node` already early-returns on an empty node (its leading
-        // `total_count == 0` check), so a redundant pre-load here would only
-        // re-read the same atomic. Call it directly: local node first, then steal.
+        // `pop_from_node` early-returns on an empty node/suffix via a single
+        // `non_empty_bands` Acquire load. Local node first, then steal only
+        // from currently non-empty remote nodes.
         // SAFETY: `pop_from_node` returns an exclusively-owned segment on
         // success, matching this function's ownership contract.
         if let Some(res) = unsafe { self.pop_from_node(size, start_node, bucket_idx, fits) } {
@@ -74,7 +74,7 @@ impl GlobalHugePool {
         }
 
         let active_nodes = self
-            .ever_pushed_nodes
+            .non_empty_nodes
             .value
             .load(core::sync::atomic::Ordering::Acquire);
         steal_from_masked(start_node, active_nodes, |other_node| {
@@ -92,106 +92,88 @@ impl GlobalHugePool {
         start_bucket: usize,
         fits: &impl Fn(*mut Segment) -> bool,
     ) -> Option<*mut Segment> {
-        let pool_node = &self.nodes[bucket_slot(node)];
-        if pool_node
-            .total_count
+        let node_slot = bucket_slot(node);
+        let node_bit = 1usize << node_slot;
+        let pool_node = &self.nodes[node_slot];
+
+        let mut candidate_bands = pool_node
+            .non_empty_bands
             .value
-            .load(core::sync::atomic::Ordering::Relaxed)
-            == 0
-        {
+            .load(core::sync::atomic::Ordering::Acquire)
+            >> (start_bucket * HUGE_BUCKET_BANDS);
+        if candidate_bands == 0 {
             return None;
         }
 
-        let mut candidate_buckets = pool_node
-            .ever_pushed_buckets
-            .value
-            .load(core::sync::atomic::Ordering::Acquire)
-            >> start_bucket;
-        while candidate_buckets != 0 {
-            let offset = candidate_buckets.trailing_zeros() as usize;
-            candidate_buckets &= candidate_buckets - 1;
-            let bucket_idx = start_bucket + offset;
+        // 1. Probe the request's own bucket first, checking only bands marked
+        //    non-empty in `non_empty_bands`.
+        let exact_band_bits = candidate_bands & ((1usize << HUGE_BUCKET_BANDS) - 1);
+        if exact_band_bits != 0 {
+            let bucket = &pool_node.buckets[start_bucket];
+            let (own, other) = match huge_bucket_band(size, start_bucket) {
+                HugeBucketBand::Lower => (HugeBucketBand::Lower, HugeBucketBand::Upper),
+                HugeBucketBand::Upper => (HugeBucketBand::Upper, HugeBucketBand::Lower),
+            };
+            for band in [own, other] {
+                if (exact_band_bits & (1usize << band.index())) == 0 {
+                    continue;
+                }
+                let bit = band_bit(start_bucket, band);
+                // SAFETY: single-lock walk unlinks the first matching segment
+                // in place and clears the exact band/node bit if drained.
+                if let Some(segment) = unsafe {
+                    bucket.pop_first_matching_with(band, fits, || {
+                        pool_node.mark_band_empty(bit, &self.non_empty_nodes, node_bit);
+                    })
+                } {
+                    return Some(unsafe { Self::finish_pop(pool_node, segment) });
+                }
+            }
+        }
+
+        // 2. Scan only non-empty bands in higher buckets within the fit cap.
+        candidate_bands >>= HUGE_BUCKET_BANDS;
+        let base_band = (start_bucket + 1) * HUGE_BUCKET_BANDS;
+        while candidate_bands != 0 {
+            let rel_band = candidate_bands.trailing_zeros() as usize;
+            candidate_bands &= candidate_bands - 1;
+            let abs_band = base_band + rel_band;
+            let bucket_idx = abs_band / HUGE_BUCKET_BANDS;
             if bucket_idx >= HUGE_SIZE_BUCKETS {
                 break;
             }
             // Fit cap: stop scanning once the bucket's smallest possible block
             // (its exclusive lower bound `2^(bucket_idx+13)` plus one byte)
             // would over-provision the request beyond `HUGE_POP_FIT_CAP ×`.
-            // Buckets are monotonic in block size, so every higher bucket is
-            // also inadmissible — no popping needed to know it cannot fit.
-            // `saturating_mul` degrades to "no cap" for astronomically large
-            // requests, which exceed `MAX_CACHED_HUGE_SIZE` and miss anyway.
-            if bucket_idx > start_bucket
-                && (1usize << (bucket_idx + 13)) >= size.saturating_mul(HUGE_POP_FIT_CAP)
-            {
+            if (1usize << (bucket_idx + 13)) >= size.saturating_mul(HUGE_POP_FIT_CAP) {
                 break;
             }
-
+            let band = HugeBucketBand::from_index(abs_band % HUGE_BUCKET_BANDS);
+            let bit = 1usize << abs_band;
             let bucket = &pool_node.buckets[bucket_idx];
-            if bucket.count() == 0 {
-                continue;
-            }
-
-            let popped = if bucket_idx == start_bucket {
-                // The request's own band first, as the closer length match. The
-                // other band is worth the walk because a miss costs a mapping
-                // and its page faults.
-                let (own, other) = match huge_bucket_band(size, start_bucket) {
-                    HugeBucketBand::Lower => (HugeBucketBand::Lower, HugeBucketBand::Upper),
-                    HugeBucketBand::Upper => (HugeBucketBand::Upper, HugeBucketBand::Lower),
-                };
-                // SAFETY: the helper owns each segment it detaches until it
-                // returns the fit or restores the rejected chain.
-                match unsafe { Self::pop_fitting_from_exact_bucket(bucket, own, fits) } {
-                    Some(segment) => Some(segment),
-                    // SAFETY: as above; the first walk restored its rejects.
-                    None => unsafe { Self::pop_fitting_from_exact_bucket(bucket, other, fits) },
-                }
-            } else {
-                // Higher bucket: every retained block is at least `size`.
-                match bucket.pop_head(HugeBucketBand::Lower) {
-                    Some(segment) => Some(segment),
-                    None => bucket.pop_head(HugeBucketBand::Upper),
-                }
-            };
-
-            if let Some(segment) = popped {
-                // SAFETY: the pop transferred exclusive ownership of `segment`
-                // to this caller, so reading its `huge_mapping_bytes` is sound.
-                let block_size = unsafe { (*segment).huge_mapping_bytes.get() };
-                pool_node
-                    .total_count
-                    .value
-                    .fetch_sub(1, core::sync::atomic::Ordering::Relaxed);
-                pool_node
-                    .total_bytes
-                    .value
-                    .fetch_sub(block_size, core::sync::atomic::Ordering::Relaxed);
-                return Some(segment);
+            if let Some(segment) = bucket.pop_head_with(band, || {
+                pool_node.mark_band_empty(bit, &self.non_empty_nodes, node_bit);
+            }) {
+                // SAFETY: `segment` was popped exclusively above.
+                return Some(unsafe { Self::finish_pop(pool_node, segment) });
             }
         }
         None
     }
 
-    /// Pops the first segment of at least `size` bytes from `bucket`, walking
-    /// past undersized heads.
-    ///
-    /// Rejected segments are collected into a private chain during the walk —
-    /// head, tail, and length tracked as they are popped — and restored with a
-    /// single [`NodeHugeBucket::push_chain`] splice: one CAS total instead of
-    /// one retriable CAS per rejected node on a contended head line. Because
-    /// the walk pops from the stack head and appends each reject at the private
-    /// chain's tail, the splice reinstalls the rejects in their original
-    /// relative order above whatever remains on the stack, so the bucket order
-    /// is unchanged apart from the extracted fit.
-    #[inline]
-    unsafe fn pop_fitting_from_exact_bucket(
-        bucket: &NodeHugeBucket,
-        band: HugeBucketBand,
-        fits: &impl Fn(*mut Segment) -> bool,
-    ) -> Option<*mut Segment> {
-        // SAFETY: single-lock walk unlinks the first matching segment in place,
-        // avoiding per-reject pop/re-push cycles and temporary visibility gaps.
-        unsafe { bucket.pop_first_matching(band, fits) }
+    #[inline(always)]
+    unsafe fn finish_pop(pool_node: &super::NodeHugePool, segment: *mut Segment) -> *mut Segment {
+        // SAFETY: the pop transferred exclusive ownership of `segment` to this
+        // caller, so reading its `huge_mapping_bytes` is sound.
+        let block_size = unsafe { (*segment).huge_mapping_bytes.get() };
+        pool_node
+            .total_count
+            .value
+            .fetch_sub(1, core::sync::atomic::Ordering::Relaxed);
+        pool_node
+            .total_bytes
+            .value
+            .fetch_sub(block_size, core::sync::atomic::Ordering::Relaxed);
+        segment
     }
 }

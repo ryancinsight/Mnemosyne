@@ -10,14 +10,20 @@ Themis release without defaults and forwards std explicitly. The hosted
 workspace declaration and member manifests remain unchanged. Check both
 target graphs because the shared lockfile alone cannot establish features.
 
-## Core 0.9.2 standalone feature graph [patch]
+## Core 0.9.3 standalone feature graph [patch]
 
-At 29b98f15 Core selected Themis std through workspace inheritance.
+Main 40118481 and published Core 0.9.2 both selected Themis std.
 Melinoe then failed with E0463 on aarch64-unknown-none. A hosted build
 masked this failure. The MSRV job now selects Core alone so hosted
 workspace features cannot supply std. The same target check passes
 with Rust 1.95 and 1.97. Default and minimal hosted suites each pass
-84 tests. The patch comparison passes 229 applicable checks and skips 31.
+84 tests. The patch comparison against 0.9.2 passes 223 checks and skips 30.
+
+The release workflow omits the cohort selector. Atlas selection at
+616a1189 found only Core 0.9.3 pending across 11 publishable packages.
+A push to main or a scheduled run can publish and tag eligible packages.
+Repeat the live selection before integration (#467).
+
 The facade still requires std for thread-local storage. Track the separate
 alloc-only region requirement in #474.
 

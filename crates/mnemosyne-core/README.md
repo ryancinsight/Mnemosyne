@@ -11,7 +11,7 @@ Core or Themis standard-library support for the same target.
 
 ```toml
 [dependencies]
-mnemosyne-memory-core = { version = "0.9.2", default-features = false }
+mnemosyne-memory-core = { version = "0.9.3", default-features = false }
 ```
 
 The minimum-version CI job checks Core on `aarch64-unknown-none`. The

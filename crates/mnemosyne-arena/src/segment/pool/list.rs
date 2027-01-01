@@ -72,6 +72,16 @@ impl NodeSegmentPool {
         unsafe { self.stack.push(segment) };
     }
 
+    #[inline]
+    pub(super) unsafe fn push_unbounded_with(
+        &self,
+        segment: *mut Segment,
+        on_non_empty: impl FnOnce(),
+    ) {
+        // SAFETY: forwarded contract.
+        unsafe { self.stack.push_with(segment, on_non_empty) };
+    }
+
     /// Pushes a pre-linked chain back to the pool in one lock acquisition,
     /// without applying a retention limit.
     ///
@@ -90,6 +100,18 @@ impl NodeSegmentPool {
         // SAFETY: forwarded contract — an exclusively-owned chain whose
         // ownership transfers to the stack.
         unsafe { self.stack.push_chain(head, tail, len) };
+    }
+
+    #[inline]
+    pub(super) unsafe fn push_chain_unbounded_with(
+        &self,
+        head: *mut Segment,
+        tail: *mut Segment,
+        len: usize,
+        on_non_empty: impl FnOnce(),
+    ) {
+        // SAFETY: forwarded contract.
+        unsafe { self.stack.push_chain_with(head, tail, len, on_non_empty) };
     }
 
     /// [`Self::push_chain_unbounded`] for a caller that must not wait on the
@@ -113,6 +135,21 @@ impl NodeSegmentPool {
         unsafe { self.stack.try_push_chain(head, tail, len) }
     }
 
+    #[inline]
+    pub(super) unsafe fn try_push_chain_unbounded_with(
+        &self,
+        head: *mut Segment,
+        tail: *mut Segment,
+        len: usize,
+        on_non_empty: impl FnOnce(),
+    ) -> bool {
+        // SAFETY: forwarded contract.
+        unsafe {
+            self.stack
+                .try_push_chain_with(head, tail, len, on_non_empty)
+        }
+    }
+
     /// Pushes a segment back to the bounded reusable segment pool.
     ///
     /// Returns `true` if the segment was successfully cached, or `false` if
@@ -125,6 +162,16 @@ impl NodeSegmentPool {
     /// the pool.
     #[inline]
     pub unsafe fn try_push_retained(&self, segment: *mut Segment) -> bool {
+        // SAFETY: forwarded contract.
+        unsafe { self.try_push_retained_with(segment, || {}) }
+    }
+
+    #[inline]
+    pub(super) unsafe fn try_push_retained_with(
+        &self,
+        segment: *mut Segment,
+        on_non_empty: impl FnOnce(),
+    ) -> bool {
         // Soft limit check: the retained count is advisory, so a small overshoot
         // under contention is acceptable for a cache. The alternative — holding
         // a lock to atomically check-and-push — is the contention source we are
@@ -135,7 +182,7 @@ impl NodeSegmentPool {
         }
         // SAFETY: same contract as `push_unbounded` — `segment` is an
         // exclusively-owned `Segment` transferring ownership to the stack.
-        unsafe { self.stack.push(segment) };
+        unsafe { self.stack.push_with(segment, on_non_empty) };
         true
     }
 
@@ -153,13 +200,23 @@ impl NodeSegmentPool {
     /// returns `true`.
     #[inline]
     pub unsafe fn try_push_retained_without_waiting(&self, segment: *mut Segment) -> bool {
+        // SAFETY: forwarded contract.
+        unsafe { self.try_push_retained_without_waiting_with(segment, || {}) }
+    }
+
+    #[inline]
+    pub(super) unsafe fn try_push_retained_without_waiting_with(
+        &self,
+        segment: *mut Segment,
+        on_non_empty: impl FnOnce(),
+    ) -> bool {
         let retained = self.stack.len();
         if retained >= mnemosyne_core::options::MAX_RETAINED_SEGMENTS.load(Ordering::Relaxed) {
             return false;
         }
         // SAFETY: same contract as `try_push_retained` — `segment` is an
         // exclusively-owned `Segment` transferring ownership to the stack.
-        unsafe { self.stack.try_push(segment) }
+        unsafe { self.stack.try_push_with(segment, on_non_empty) }
     }
 
     /// Detaches the entire retained chain in a single atomic swap, returning
@@ -176,10 +233,21 @@ impl NodeSegmentPool {
         self.stack.take_all()
     }
 
+    #[inline]
+    pub(super) fn take_all_with(&self, on_empty: impl FnOnce()) -> (*mut Segment, usize) {
+        self.stack.take_all_with(on_empty)
+    }
+
     /// Pops a segment from the pool, if available.
     #[inline]
     pub fn pop(&self) -> Option<*mut Segment> {
         let popped = self.stack.pop();
+        if popped.is_null() { None } else { Some(popped) }
+    }
+
+    #[inline]
+    pub(super) fn pop_with(&self, on_empty: impl FnOnce()) -> Option<*mut Segment> {
+        let popped = self.stack.pop_with(on_empty);
         if popped.is_null() { None } else { Some(popped) }
     }
 

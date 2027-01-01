@@ -9,7 +9,7 @@
   `arm_thread_exit_clearing`, and the selector macro calls it, so the
   quick-pointer reset at thread exit is unchanged.
 
-## mnemosyne-memory-core 0.9.2
+## mnemosyne-memory-core 0.9.3
 
 ### Fixed
 
