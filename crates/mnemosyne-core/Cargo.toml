@@ -16,7 +16,9 @@ name = "mnemosyne_core"
 
 [dependencies]
 aequitas = { workspace = true }
-themis = { workspace = true }
+# Workspace inheritance adds std unconditionally. Core must select that
+# feature only via its own std feature, even when packaged standalone.
+themis = { package = "themis-topology", version = "0.11.6", default-features = false }
 
 # Platform-native `pthread_key_t` and pthread TLS FFI (avoids hand-declaring
 # key width across Linux `u32` vs Apple `c_ulong`).

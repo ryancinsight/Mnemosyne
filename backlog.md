@@ -4,6 +4,9 @@
 
 ## Core 0.9.2 [patch]
 
+- [patch] #482 verify Core alone against the artifact guard and confirm
+  the hosted crates retain their published manifests.
+
 - [patch] Verify standalone Core on aarch64-unknown-none from the public
   registry after release. Keep [#474](https://github.com/ryancinsight/Mnemosyne/issues/474)
   open for alloc-only region ownership and Moirai integration.

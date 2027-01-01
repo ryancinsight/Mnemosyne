@@ -13,6 +13,9 @@
 
 ### Fixed
 
+- [patch] Keep hosted topology manifests unchanged while Core selects
+  its own Themis features (#482).
+
 - [patch] Disabling Core defaults now removes the implicit Themis std
   feature. Hosted members retain their previous feature selection (#474).
 

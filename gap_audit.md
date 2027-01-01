@@ -1,5 +1,15 @@
 # Gap Audit
 
+## Core topology dependency (#482) [patch]
+
+The pinned artifact guard rejected 5ab4429 because Arena, Local and
+Heap 0.14.1 changed their original manifests even though their resolved
+Themis features were identical. Cargo inherits features additively.
+Only Core needs a freestanding selection. It directly requests the same
+Themis release without defaults and forwards std explicitly. The hosted
+workspace declaration and member manifests remain unchanged. Check both
+target graphs because the shared lockfile alone cannot establish features.
+
 ## Core 0.9.2 standalone feature graph [patch]
 
 At 29b98f15 Core selected Themis std through workspace inheritance.

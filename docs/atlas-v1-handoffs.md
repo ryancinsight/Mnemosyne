@@ -13,6 +13,9 @@ Atlas audited [`789168ac`](https://github.com/ryancinsight/mnemosyne/commit/7891
 
 ### Core 0.9.2 [patch]
 
+- [x] [patch] #482 separate Core feature selection from hosted workspace
+  defaults and restore Arena, Local and Heap manifests.
+
 - [x] [patch] Compile Core alone with defaults disabled at the Rust 1.95
   floor on aarch64-unknown-none. Verify hosted workspace features.
 - [ ] [patch] Repeat from the published package in an external consumer

@@ -52,7 +52,7 @@ mnemosyne-backend = { path = "../mnemosyne-backend", version = "0.11.1" }
 mnemosyne-arena = { path = "../mnemosyne-arena", version = "0.14.1" }
 mnemosyne-decay = { path = "../mnemosyne-decay", version = "0.10.1" }
 mnemosyne-prof = { path = "../mnemosyne-prof", version = "0.8.0" }
-themis = { workspace = true, features = ["std"] }
+themis = { workspace = true }
 melinoe = { workspace = true, features = ["std"] }
 
 [dev-dependencies]
