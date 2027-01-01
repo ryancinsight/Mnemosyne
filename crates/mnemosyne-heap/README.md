@@ -5,7 +5,7 @@ Explicit heap handles, tiered placement, and lifetime-branded allocation for the
 
 ```toml
 [dependencies]
-mnemosyne-heap = "0.10.0"
+mnemosyne-heap = "0.15.0-alpha.1"
 ```
 
 Use the global allocator for process-wide allocation; reach for this crate when

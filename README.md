@@ -89,7 +89,7 @@ It allocates the count and payload together and releases both on final drop.
 *   Root workspace defaults are Rust-only: `cargo build` / `cargo test` from the repo root target `default-members` and do not build `mnemosyne-c-shim` or `mnemosyne-benchmarks` unless explicitly requested (for example `cargo build -p mnemosyne-c-shim`).
 
 ### 15. Scratch Pool Element Contract
-*   `mnemosyne-arena::scratch::ScratchPool<T>` and the top-level `mnemosyne::scratch` re-export support `f32`, `f64`, and `u8` unconditionally.
+*   `mnemosyne-arena::scratch::ScratchPool<T>` and the provider-bound `mnemosyne::scratch::ScratchPool<T>` support `f32`, `f64`, and `u8` unconditionally.
 *   Complex scratch lanes use the Atlas numeric SSOT: enable the `eunomia` feature and use `eunomia::Complex<f32>` or `eunomia::Complex<f64>`. Mnemosyne no longer exposes an internal `num-complex` compatibility feature; local Atlas consumers were audited and no remaining `mnemosyne/num-complex` user was found.
 
 ### 16. By-Concern Backend Module Layout (`mnemosyne-backend`)

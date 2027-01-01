@@ -9,8 +9,20 @@
 
 use std::thread;
 
-use mnemosyne::ScratchPool;
+// Count requests at the provider boundary. The facade bypasses the
+// process allocator, so measuring the global wrapper alone misses them.
+// The public facade path is independently exercised in scratch_owner.
+#[cfg(not(miri))]
+type ScratchPool<T> = mnemosyne_arena::scratch::pool::Pool<
+    T,
+    mnemosyne_arena::scratch::policy::Bound<
+        mnemosyne::counting::CountingAllocator<mnemosyne::Mnemosyne>,
+    >,
+>;
+// Match this harness's System allocator under Miri (ADR 0012).
 use mnemosyne::counting::measure;
+#[cfg(miri)]
+use mnemosyne_arena::ScratchPool;
 
 /// Transform sizes of one workload, largest last. Geometric growth from 3,000
 /// to 5,000 elements leaves capacity above the largest request, so `release`

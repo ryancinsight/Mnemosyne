@@ -6,7 +6,7 @@ name is `mnemosyne`; the crates.io package is `mnemosyne-memory`.
 
 ```toml
 [dependencies]
-mnemosyne-memory = "0.18.0-alpha.3"
+mnemosyne-memory = "0.18.0-alpha.5"
 ```
 
 ```rust
@@ -15,6 +15,16 @@ use mnemosyne::Mnemosyne;
 #[global_allocator]
 static ALLOCATOR: Mnemosyne = Mnemosyne;
 ```
+
+## Scratch ownership
+
+`AlignedVec`, `ScratchPool`, `ScratchBank` and `aligned_vec!` use Mnemosyne
+even under a separate host allocator. Keep the same owner through drains
+and consuming iterators. A pool belongs to one thread at a time.
+Use slices to share initialized data across allocator boundaries.
+Conversion to or from Vec and Box copies. For process-owned buffers
+import all scratch types and the literal from mnemosyne-arena instead.
+Do not invoke scratch allocation from allocator initialization or hooks.
 
 ## Fixed storage with runtime alignment
 

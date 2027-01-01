@@ -1,5 +1,19 @@
 # mnemosyne Atlas v1 release handoffs
 
+## Memory 0.18.0-alpha.5 [arch] — scratch ownership
+
+- [x] [arch] Record ADR 0015 approval and integrate #473 and #476.
+- [x] [arch] Verify host isolation, nested reuse, iterator ownership,
+  oversized alignment, remote destruction and conversion provenance.
+- [ ] [arch] Verify the complete packaged graph, registry identities and
+  the public hook test from a clean consumer before downstream adoption.
+
+## Memory 0.18.0-alpha.4 [minor] — initialized storage
+
+RegionSlice owns a fixed initialized region. It drops only the initialized prefix
+on failure and retains the original allocation through remote release. Verify
+Horae #198 and Harmonia #159 against the packaged provider before rollout.
+
 Atlas audited [`789168ac`](https://github.com/ryancinsight/mnemosyne/commit/789168ace016a03adce4003e0360488f003918ce) on 2026-12-02. Default [`16991fe8`](https://github.com/ryancinsight/mnemosyne/commit/16991fe8c3e6e7935d181342c1a688c9a5870270) is a separate candidate (Merge pull request #289 from ryancinsight/fix/mnemosyne-heap-miri-test-helpers). Compare its manifest changes before moving Atlas. Start with **Memory 0.10.x → 0.11.x; component versions independently** and choose exact package candidate numbers through the local release plan.
 
 [Atlas provider and consumer contracts](https://github.com/ryancinsight/atlas/blob/a126c0e81cb5838f98be61808035f0dcd23b8423/docs/coordination/v1-release/README.md#provider-changes-and-consumer-acceptance) · [Atlas patch sprint checklist](https://github.com/ryancinsight/atlas/blob/a126c0e81cb5838f98be61808035f0dcd23b8423/docs/coordination/v1-release/sprints.md) · [Full crate dependency inventory](https://github.com/ryancinsight/atlas/blob/a126c0e81cb5838f98be61808035f0dcd23b8423/docs/coordination/v1-release/dependencies.tsv)
@@ -21,6 +35,11 @@ Atlas audited [`789168ac`](https://github.com/ryancinsight/mnemosyne/commit/7891
 - [ ] [minor] Verify hosted gates and an authorized registry release before
   switching Moirai pins. Preserve the independent stable roadmap gates.
 
+## Architecture review
+
+- [arch] [ADR 0015](adr/0015-scratch-ownership.md) awaits sign-off.
+  The scratch implementation checklist remains unopened.
+
 ## Dependency backlog
 
 - Incoming gates **F01, F03**. Inspect the actual dependency version, source and activated feature before changing a product path.
@@ -28,7 +47,17 @@ Atlas audited [`789168ac`](https://github.com/ryancinsight/mnemosyne/commit/7891
 
 ## Release checklist
 
-**Active target — mnemosyne-arena 0.14.2**
+**Active target — mnemosyne-arena 0.14.4**
+
+- [x] [patch] Verify the natural alignment example in a separate consumer (#477).
+- [ ] [patch] Verify registry documentation and the bytemuck feature after publication.
+
+**Prerequisite — mnemosyne-arena 0.14.3**
+
+- [x] [patch] Count zero-sized vector and pool requests against a positive control (#471).
+- [ ] [patch] Verify the independent registry consumer after Arena 0.14.2 and 0.14.3 publish.
+
+**Prerequisite — mnemosyne-arena 0.14.2**
 
 - [x] [patch] Verify rejected growth, callback unwind and the combined complex scratch feature contract (#460, #461).
 - [x] [patch] Verify exact capacity, one byte beyond and mapping counts for #462 locally with both slack policies.

@@ -6,9 +6,10 @@
 //! `with_scratch` borrow of the same pool.
 
 use super::super::element::ScratchElement;
-use super::ScratchPool;
+use super::Pool;
+use crate::scratch::policy::Policy;
 
-impl<T: ScratchElement> ScratchPool<T> {
+impl<P: Policy, T: ScratchElement> Pool<T, P> {
     /// Returns the current borrow depth (0 = fully available).
     #[inline]
     pub fn borrow_depth(&self) -> u8 {

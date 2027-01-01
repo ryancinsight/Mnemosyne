@@ -5,17 +5,19 @@
 //! `pub(super)` so those siblings reach them through the parent.
 
 use super::ScratchElement;
+use crate::scratch::policy::Policy;
 use core::marker::PhantomData;
 
 /// A growable buffer with guaranteed byte alignment for SIMD operations.
-pub struct AlignedVec<T: ScratchElement> {
-    pub(super) ptr: *mut T,
+pub struct Vector<T: ScratchElement, P: Policy> {
+    pub(super) base: *mut T,
+    pub(super) policy: P,
     pub(super) len: usize,
     pub(super) capacity: usize,
     pub(super) _phantom: PhantomData<T>,
 }
 
-impl<T: ScratchElement> AlignedVec<T> {
+impl<P: Policy, T: ScratchElement> Vector<T, P> {
     pub(super) const ALLOCATION_ALIGNMENT: usize = {
         let natural = core::mem::align_of::<T>();
         if natural > T::ALIGN_BYTES {
@@ -29,7 +31,8 @@ impl<T: ScratchElement> AlignedVec<T> {
     #[inline]
     pub const fn dangling() -> Self {
         Self {
-            ptr: core::ptr::without_provenance_mut(Self::ALLOCATION_ALIGNMENT),
+            policy: P::INITIAL,
+            base: core::ptr::without_provenance_mut(Self::ALLOCATION_ALIGNMENT),
             len: 0,
             capacity: 0,
             _phantom: PhantomData,
@@ -39,36 +42,64 @@ impl<T: ScratchElement> AlignedVec<T> {
     /// Creates a new `AlignedVec` with the given initial capacity.
     #[inline]
     pub fn with_capacity(capacity: usize) -> Self {
-        if capacity == 0 {
-            return Self::dangling();
+        Self::allocate::<false>(capacity)
+    }
+
+    /// Creates an `AlignedVec` of exactly `len` zero-initialized elements.
+    ///
+    /// Equivalent to `with_capacity(len)` followed by `ensure_len(len)`, but
+    /// expressed as a single constructor. All elements are zero (valid per the
+    /// [`ScratchElement`] invariant).
+    #[inline]
+    #[must_use]
+    pub fn zeroed(len: usize) -> Self {
+        Self::allocate::<true>(len)
+    }
+
+    /// A logical capacity c occupies c × size_of::<T>() bytes. At zero
+    /// bytes the aligned dangling pointer remains valid for every empty
+    /// access. No allocation exists to resize, transfer or release.
+    #[inline]
+    fn allocate<const ZEROED: bool>(capacity: usize) -> Self {
+        let mut buffer = Self::dangling();
+        if let Some(layout) = Self::layout_for(capacity) {
+            // SAFETY: the layout has positive size. Zeroed storage is valid
+            // for ScratchElement, otherwise the initialized prefix stays empty.
+            let ptr = unsafe { buffer.policy.allocate::<ZEROED>(layout) };
+            if ptr.is_null() {
+                alloc::alloc::handle_alloc_error(layout);
+            }
+            buffer.base = ptr.cast();
         }
-        let layout = Self::layout_for(capacity);
-        // SAFETY: `capacity != 0` here and `layout_for` clamps the byte size to
-        // at least 1, so `layout` is a valid non-zero-size layout for the global
-        // allocator. The returned pointer is null-checked immediately below
-        // before it is stored or dereferenced.
-        let ptr = unsafe { alloc::alloc::alloc(layout) } as *mut T;
-        if ptr.is_null() {
-            alloc::alloc::handle_alloc_error(layout);
+        buffer.capacity = capacity;
+        if ZEROED {
+            buffer.len = capacity;
         }
-        Self {
-            ptr,
-            len: 0,
-            capacity,
-            _phantom: PhantomData,
+        buffer
+    }
+
+    #[inline]
+    pub(super) fn payload(&self) -> *mut T {
+        if P::PROCESS {
+            return self.base;
         }
+        // SAFETY: empty vectors store an aligned, non-null dangling address.
+        // Allocation and resize check for failure before replacing it.
+        let base = unsafe { core::ptr::NonNull::new_unchecked(self.base.cast()) };
+        crate::scratch::backing::start(base, Self::ALLOCATION_ALIGNMENT).cast()
     }
 
     /// Returns a mutable slice of the initialized elements.
     #[inline]
     pub fn as_mut_slice(&mut self) -> &mut [T] {
-        // SAFETY: `self.ptr` addresses an allocation of `self.capacity >= self.len`
-        // elements, and `[0, self.len)` is fully initialized (`with_capacity`
+        // SAFETY: the aligned pointer spans the initialized prefix, including
+        // a zero-byte range for empty or zero-sized storage. Capacity covers
+        // all `self.len` initialized elements (`with_capacity`
         // starts `len` at 0; `ensure_len` zero-initializes every newly exposed
         // element before advancing `len`). `T: ScratchElement` is `Copy`/POD, so
         // the initialized bytes form valid `T` values. `&mut self` proves
         // exclusive access for the slice's lifetime.
-        unsafe { core::slice::from_raw_parts_mut(self.ptr, self.len) }
+        unsafe { core::slice::from_raw_parts_mut(self.payload(), self.len) }
     }
 
     /// Returns a shared slice of the initialized elements.
@@ -77,7 +108,7 @@ impl<T: ScratchElement> AlignedVec<T> {
         // SAFETY: same validity argument as `as_mut_slice` — `[0, self.len)` is
         // initialized POD `T`. `&self` precludes concurrent mutation for the
         // slice's lifetime.
-        unsafe { core::slice::from_raw_parts(self.ptr, self.len) }
+        unsafe { core::slice::from_raw_parts(self.payload(), self.len) }
     }
 
     /// Number of initialized elements: the prefix `as_slice` exposes.
@@ -146,7 +177,7 @@ impl<T: ScratchElement> AlignedVec<T> {
     /// writes past `len()` do not extend the initialized prefix.
     #[inline]
     pub fn as_mut_ptr(&mut self) -> *mut T {
-        self.ptr
+        self.payload()
     }
 
     /// Returns a raw pointer to the start of the initialized slice.
@@ -155,7 +186,7 @@ impl<T: ScratchElement> AlignedVec<T> {
     /// references; the pointer is valid for `len()` elements.
     #[inline]
     pub fn as_ptr(&self) -> *const T {
-        self.ptr
+        self.payload()
     }
 
     /// Returns the pointer range `as_ptr()..as_ptr().add(len())` as a
@@ -165,9 +196,9 @@ impl<T: ScratchElement> AlignedVec<T> {
     /// rather than a fat pointer.
     #[inline]
     pub fn as_ptr_range(&self) -> core::ops::Range<*const T> {
-        // SAFETY: `self.ptr.add(self.len)` stays within (or one-past-end of)
+        // SAFETY: `self.payload().add(self.len)` stays within (or one-past-end of)
         // the allocation — `capacity >= len`.
-        let start = self.ptr as *const T;
+        let start = self.payload() as *const T;
         // SAFETY: same argument as `as_slice`.
         let end = unsafe { start.add(self.len) };
         start..end
@@ -178,36 +209,46 @@ impl<T: ScratchElement> AlignedVec<T> {
     /// Returns `as_mut_ptr()..as_mut_ptr().add(len())`.
     #[inline]
     pub fn as_mut_ptr_range(&mut self) -> core::ops::Range<*mut T> {
-        let start = self.ptr;
-        // SAFETY: `self.ptr.add(self.len)` stays within the allocation.
+        let start = self.payload();
+        // SAFETY: `self.payload().add(self.len)` stays within the allocation.
         let end = unsafe { start.add(self.len) };
         start..end
     }
 
     #[cold]
     #[inline(never)]
-    pub(super) fn grow_to(&mut self, new_capacity: usize) {
-        let new_layout = Self::layout_for(new_capacity);
-        let new_ptr = if self.capacity == 0 {
-            // SAFETY: `new_layout` has non-zero size (`layout_for` clamps to
-            // `>= 1`); the result is null-checked below before use.
-            unsafe { alloc::alloc::alloc(new_layout) as *mut T }
-        } else {
-            let old_layout = Self::layout_for(self.capacity);
-            // SAFETY: `self.ptr` was allocated by this same allocator with
-            // `old_layout` (the `capacity != 0` branch), and `old_layout` and
-            // `new_layout` share the same alignment because `layout_for`'s
-            // alignment depends only on `T`. `new_layout.size()` is non-zero.
-            // The result is null-checked below before it replaces `self.ptr`.
-            unsafe {
-                alloc::alloc::realloc(self.ptr as *mut u8, old_layout, new_layout.size()) as *mut T
+    fn resize_capacity(&mut self, capacity: usize) {
+        if let (Some(old), Some(new)) =
+            (Self::layout_for(self.capacity), Self::layout_for(capacity))
+        {
+            // SAFETY: old describes the live allocation. Both layouts have
+            // positive size and the same alignment. Realloc retains the
+            // smaller byte prefix, including every element kept below.
+            if !P::PROCESS && old.align() != Self::ALLOCATION_ALIGNMENT {
+                // A moved base may require a different offset. Keep the old
+                // allocation live until the complete retained prefix is copied.
+                let mut next = Self::with_capacity(capacity);
+                let keep = self.len.min(capacity);
+                // SAFETY: allocations are disjoint. Both cover the initialized prefix.
+                unsafe { core::ptr::copy_nonoverlapping(self.payload(), next.payload(), keep) };
+                next.len = keep;
+                *self = next;
+                return;
             }
-        };
-        if new_ptr.is_null() {
-            alloc::alloc::handle_alloc_error(new_layout);
+            // SAFETY: old and new have identical alignment and positive sizes.
+            let ptr = unsafe { self.policy.resize(self.base.cast(), old, new.size()) };
+            if ptr.is_null() {
+                alloc::alloc::handle_alloc_error(new);
+            }
+            self.base = ptr.cast();
+        } else if core::mem::size_of::<T>() != 0 {
+            // For nonzero-sized elements one capacity must be empty,
+            // so there is no initialized prefix to preserve.
+            *self = Self::with_capacity(capacity);
+            return;
         }
-        self.ptr = new_ptr;
-        self.capacity = new_capacity;
+        self.capacity = capacity;
+        self.len = self.len.min(capacity);
     }
 
     /// Replaces the backing buffer with a fresh uninitialized allocation of at
@@ -219,101 +260,45 @@ impl<T: ScratchElement> AlignedVec<T> {
     #[inline(never)]
     pub(in crate::scratch) fn reallocate_uninit_discarding(&mut self, needed: usize) {
         let new_capacity = self.capacity.saturating_mul(2).max(needed);
-        let new_layout = Self::layout_for(new_capacity);
-        // SAFETY: `new_layout` has non-zero size (`layout_for` clamps >= 1);
-        // null check precedes replacing `self.ptr`.
-        let new_ptr = unsafe { alloc::alloc::alloc(new_layout) as *mut T };
-        if new_ptr.is_null() {
-            alloc::alloc::handle_alloc_error(new_layout);
-        }
-        if self.capacity != 0 {
-            let old_layout = Self::layout_for(self.capacity);
-            // SAFETY: `self.ptr` was allocated with `old_layout` and is now replaced.
-            unsafe { alloc::alloc::dealloc(self.ptr as *mut u8, old_layout) };
-        }
-        self.ptr = new_ptr;
-        self.capacity = new_capacity;
-        self.len = 0;
+        *self = Self::with_capacity(new_capacity);
     }
 
     /// Applies the shared geometric growth policy to a required capacity.
     ///
     /// A virgin allocation is exact because `capacity` is zero; an existing
     /// allocation doubles unless the request is larger. The policy keeps
-    /// reallocation and copy traffic amortized, while [`shrink_to_capacity`]
+    /// reallocation and copy traffic amortized, while [`Self::shrink_to`]
     /// and the scratch-pool release path bound idle retention separately.
     #[cold]
     #[inline(never)]
     pub(super) fn grow_geometric(&mut self, needed: usize) {
-        self.grow_to(needed.max(self.capacity.saturating_mul(2)));
+        self.resize_capacity(needed.max(self.capacity.saturating_mul(2)));
     }
 
-    /// Reallocates the buffer down to exactly `new_capacity` elements,
-    /// returning the surplus to the allocator.
-    ///
-    /// This is the counterpart of [`grow_to`](Self::grow_to) and the only
-    /// operation on this type that gives memory back. It never grows: when
-    /// `new_capacity >= self.capacity()` it is a no-op. `len` is clamped to
-    /// the new capacity, so the type's `len <= capacity` invariant survives;
-    /// the retained elements keep their values.
-    ///
-    /// Callers that need the released region to read as fresh later must
-    /// re-zero it themselves; shrinking only preserves the initialized prefix.
-    ///
-    /// # Panics
-    ///
-    /// Panics if the allocator reports failure for the smaller layout.
-    fn shrink_to_capacity(&mut self, new_capacity: usize) {
-        if new_capacity >= self.capacity {
-            return;
-        }
-        if new_capacity == 0 {
-            if self.capacity > 0 {
-                // Let `Drop` return the old allocation, then install the
-                // dangling sentinel: `*self =` drops the old value first, so a
-                // manual `dealloc` here would free the same block twice.
-                *self = Self::dangling();
-            }
-            return;
-        }
-        let old_layout = Self::layout_for(self.capacity);
-        let new_layout = Self::layout_for(new_capacity);
-        // SAFETY: `self.ptr` was allocated by this same allocator with
-        // `old_layout` (`capacity != 0` is guaranteed by the early return
-        // above), and both layouts share the alignment of `T`.
-        // `new_layout.size()` is non-zero (`layout_for` clamps to >= 1), so
-        // this shrinks rather than frees; the result is null-checked before
-        // it replaces `self.ptr`.
-        let new_ptr =
-            unsafe { alloc::alloc::realloc(self.ptr as *mut u8, old_layout, new_layout.size()) }
-                as *mut T;
-        if new_ptr.is_null() {
-            alloc::alloc::handle_alloc_error(new_layout);
-        }
-        self.ptr = new_ptr;
-        self.capacity = new_capacity;
-        if self.len > self.capacity {
-            self.len = self.capacity;
-        }
-    }
-
-    /// Reallocates the buffer down to exactly `new_capacity` elements,
-    /// returning the surplus to the allocator.
-    ///
-    /// This is the public length-oriented entry point for the capacity
-    /// reduction operation.
+    /// Reduces capacity to the requested element count when smaller,
+    /// truncating the initialized prefix only when necessary.
     #[inline]
     pub fn shrink_to(&mut self, new_capacity: usize) {
-        self.shrink_to_capacity(new_capacity);
+        if new_capacity < self.capacity {
+            self.resize_capacity(new_capacity);
+        }
     }
 
     #[inline]
-    pub(super) fn layout_for(capacity: usize) -> core::alloc::Layout {
-        let size = capacity.saturating_mul(core::mem::size_of::<T>()).max(1);
+    pub(super) fn layout_for(capacity: usize) -> Option<core::alloc::Layout> {
+        let size = capacity.saturating_mul(core::mem::size_of::<T>());
+        if size == 0 {
+            return None;
+        }
         // The only failure is a byte size past `isize::MAX`, which is a
         // capacity overflow in `Vec` terms.
-        core::alloc::Layout::from_size_align(size, Self::ALLOCATION_ALIGNMENT)
-            .unwrap_or_else(|_| capacity_overflow())
+        let requested = core::alloc::Layout::from_size_align(size, Self::ALLOCATION_ALIGNMENT)
+            .unwrap_or_else(|_| capacity_overflow());
+        if P::PROCESS {
+            Some(requested)
+        } else {
+            Some(crate::scratch::backing::backing(requested).unwrap_or_else(|| capacity_overflow()))
+        }
     }
 }
 

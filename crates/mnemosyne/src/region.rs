@@ -1,6 +1,9 @@
+//! Typed regions support both uninitialized and fully initialized ownership.
 //! Fixed uninitialized storage with a stable address and a single release
 //! policy. The owner retains the provider base and element count. Layout
 //! derivation and aligned access share the same const specialization.
+mod initialized;
+pub use initialized::RegionSlice;
 mod bytes;
 mod layout;
 pub use bytes::ByteRegion;

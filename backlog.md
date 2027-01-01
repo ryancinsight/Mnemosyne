@@ -1,9 +1,29 @@
 # Backlog
 
+## Memory 0.18.0-alpha.5 [arch]
+
+- [arch] #471 implements [ADR 0015](docs/adr/0015-scratch-ownership.md).
+  Verify the staged graph and published identities before moving Moirai,
+  Apollo, Leto, Hephaestus and Helios onto bound scratch.
+
+## Memory 0.18.0-alpha.4 [minor] — initialized storage
+
+RegionSlice owns a fixed initialized region. It drops only the initialized prefix
+on failure and retains the original allocation through remote release. Verify
+Horae #198 and Harmonia #159 against the packaged provider before rollout.
+
 ## Memory 0.18.0-alpha.3 [minor]
 
 - [x] [minor] #480 Share alignment and release logic across byte and typed regions.
 - [ ] [minor] Replace Apollo's direct allocation and padding in #857 after upstream publication.
+
+## Arena 0.14.4
+
+- [patch] Confirm the published bytemuck example after #477 lands.
+
+## Arena 0.14.3
+
+- [patch] Verify allocation-free zero-sized scratch in the published archive.
 
 ## Arena 0.14.2
 

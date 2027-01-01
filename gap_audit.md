@@ -1,8 +1,62 @@
 # Gap Audit
 
+## Bound scratch [arch] — #471
+
+At d39d9442 the public 17-word zeroed vector requested 136 bytes from
+the host and issued no provider allocation on arm64 macOS. The unchanged
+assertion now observes one direct allocation and no host traffic. Reuse
+with changed values makes no request. Two worker retention tests correctly
+caught that process counting no longer observes scratch. They now instrument
+the bound allocator directly, preserving byte and repeat-workload checks.
+A separate consumer installs CountingAllocator<System> and observes actual
+Mnemosyne hooks through the public constructors. Verify the published
+graph before updating downstream requirements.
+
+## Scratch provider admission
+
+[arch] #471, proposed ADR 0015. At e7d36e9 an external consumer resolved
+Memory 0.18.0-alpha.2 and Arena 0.14.2 through a staged local registry.
+The process allocator counted requests forwarded to System. Mnemosyne
+allocation and free hooks independently counted provider traffic. After
+warming Region, each operation used 17 usize elements and checked the
+last written value. Counts exclude harness setup.
+
+| Operation | Host requests | Provider allocations | Provider frees |
+| --- | ---: | ---: | ---: |
+| AlignedVec zeroed and dropped | 1 | 0 | 0 |
+| First ScratchPool borrow | 1 | 0 | 0 |
+| Same pool and length, changed data | 0 | 0 | 0 |
+| Region with 64-byte minimum alignment, dropped | 0 | 1 | 1 |
+
+This is a local package experiment on arm64 macOS. The registry release,
+other platforms and replacement policy remain unverified.
+
+## Memory 0.18.0-alpha.4 [minor] — initialized storage
+
+RegionSlice owns a fixed initialized region. It drops only the initialized prefix
+on failure and retains the original allocation through remote release. Verify
+Horae #198 and Harmonia #159 against the packaged provider before rollout.
+
 ## Byte storage for arbitrary lane offsets
 
 - [minor] #480. At e7d36e97 a typed empty region has no backing. Apollo needs a page for an empty lane buffer. Its 4 MiB element alignment also exceeds the direct allocator limit. The public byte constructor is absent on this base. The new test writes both endpoints of nonempty requests and checks the original base after the allocating thread exits. Typed empty regions still allocate nothing. Publication and adoption remain open.
+
+## Arena 0.14.4 [patch] — #477
+
+The previous alignment advice produced E0119 in a separate consumer of
+0e0590e. Declaring alignment on the element type avoids overlap with the
+sealed blanket implementation. The example checks 256-byte alignment after
+growth and pool admission, retained values and zero initialization.
+The previously ignored default pool example checks length, alignment
+and last-element access.
+
+## Arena 0.14.3 [patch] — #471
+
+At ef51a3b the public vector and pool lifecycle issued six requests for
+a zero-sized type in addition to the nonempty control. The same test now
+observes only the control. Logical capacity and checked length arithmetic
+remain independent of byte count. Nonempty scratch still uses the process
+allocator. Verify provider identity separately before migrating consumers.
 
 ## Arena 0.14.2 candidate on 29b98f15
 

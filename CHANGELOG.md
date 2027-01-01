@@ -1,5 +1,27 @@
 # Changelog
 
+## Memory 0.18.0-alpha.5 and Arena 0.15.0-alpha.1 — Unreleased
+
+### Breaking
+
+- [arch] ADR 0015 binds Memory scratch to Mnemosyne. Import all owning
+  scratch types, iterators and the literal macro from the same crate.
+  Choose Memory for provider hooks or Arena for process ownership.
+  Exchange slices across that boundary. Memory copies when converting
+  to or from a process Vec or Box, including matching layouts. Arena
+  retains its exact-fit transfer rules. Existing allocations must be
+  released by their original owner. There is no forwarding interval for
+  this prerelease because the same constructor cannot select both owners.
+- [minor] The single Arena graph also requires Decay 0.11.0-alpha.1,
+  Local and Heap 0.15.0-alpha.1 and C Shim 0.9.0-alpha.1. Update direct
+  requirements together. No global allocator installation is required.
+
+## Memory 0.18.0-alpha.4 [minor] — initialized storage
+
+RegionSlice owns a fixed initialized region. It drops only the initialized prefix
+on failure and retains the original allocation through remote release. Verify
+Horae #198 and Harmonia #159 against the packaged provider before rollout.
+
 ## Unreleased
 
 - [patch] local: `arm_thread_exit` keeps its published two-argument signature
@@ -36,6 +58,20 @@
 - [minor] `Shared<T>` stores a strong count and payload in one Mnemosyne
   allocation without changing the process allocator. The last owner releases
   storage on its own thread, including during destructor unwind (#466).
+
+## mnemosyne-arena 0.14.4 — Unreleased
+
+### Fixed
+
+- [patch] Demonstrate natural alignment for scratch elements covered by
+  the bytemuck blanket implementation (#477).
+
+## mnemosyne-arena 0.14.3 — Unreleased
+
+### Fixed
+
+- [patch] Keep logical capacity and alignment without requesting storage
+  for zero-sized scratch elements (#471).
 
 ## mnemosyne-arena 0.14.2 — Unreleased
 
