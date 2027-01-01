@@ -125,26 +125,21 @@ pub fn try_free_cpu(ptr: *mut u8, class: usize, encrypted: bool) -> bool {
     let mut refreshed = false;
 
     for _ in 0..2 {
-        let mut found_idx = None;
-        let mut is_double_free = false;
-        for i in 0..MAX_CACHED_BLOCKS {
-            let val = slot.blocks[class][i].load(Ordering::Relaxed);
+        // Scan every entry for duplicates, even past the first hole.
+        // Independent bits avoid a serial chain of first-empty selections.
+        const _: () = assert!(MAX_CACHED_BLOCKS <= usize::BITS as usize);
+        let mut empty = 0_usize;
+        for (i, entry) in slot.blocks[class].iter().enumerate() {
+            let val = entry.load(Ordering::Relaxed);
             if val == ptr {
-                is_double_free = true;
-                break;
+                mnemosyne_core::abort::abort_on_corruption(
+                    "per-CPU cache: block already cached (double free)",
+                );
             }
-            if val.is_null() && found_idx.is_none() {
-                found_idx = Some(i);
-            }
+            empty |= usize::from(val.is_null()) << i;
         }
 
-        if is_double_free {
-            mnemosyne_core::abort::abort_on_corruption(
-                "per-CPU cache: block already cached (double free)",
-            );
-        }
-
-        let Some(idx) = found_idx else {
+        if empty == 0 {
             if !refreshed {
                 let new_cpu_id = refresh_current_cpu_id();
                 if new_cpu_id != cpu_id {
@@ -155,7 +150,8 @@ pub fn try_free_cpu(ptr: *mut u8, class: usize, encrypted: bool) -> bool {
                 }
             }
             return false;
-        };
+        }
+        let idx = empty.trailing_zeros() as usize;
 
         // Strong, not weak. The two-round budget in this loop exists for
         // *CPU migration* — the retry re-reads the processor id and moves
