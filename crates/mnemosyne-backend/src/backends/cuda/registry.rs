@@ -6,13 +6,13 @@
 //! is full the owning backend releases the fresh driver allocation and
 //! returns null from `allocate`; there is no host-allocation fallback.
 
-#[cfg(test)]
-use core::sync::atomic::AtomicUsize;
-use core::sync::atomic::{AtomicPtr, Ordering};
+use core::sync::atomic::{AtomicPtr, AtomicUsize, Ordering};
 
 /// Capacity of each registry table. Registration fails (and the backend
 /// returns null) once a table holds this many live pointers.
-const MAX_TRACKED_CUDA_ALLOCATIONS: usize = 256;
+const MAX_TRACKED_CUDA_ALLOCATIONS: usize = 1024;
+
+const _: () = assert!(MAX_TRACKED_CUDA_ALLOCATIONS.is_power_of_two());
 
 #[inline(always)]
 fn slot_hash(ptr: *mut u8) -> usize {
@@ -23,7 +23,6 @@ fn slot_hash(ptr: *mut u8) -> usize {
 /// A bounded registry for tracking active CUDA allocations.
 pub struct CudaAllocationRegistry {
     slots: [AtomicPtr<u8>; MAX_TRACKED_CUDA_ALLOCATIONS],
-    #[cfg(test)]
     count: AtomicUsize,
 }
 
@@ -32,9 +31,22 @@ impl CudaAllocationRegistry {
     pub(super) const fn new() -> Self {
         Self {
             slots: [const { AtomicPtr::new(core::ptr::null_mut()) }; MAX_TRACKED_CUDA_ALLOCATIONS],
-            #[cfg(test)]
             count: AtomicUsize::new(0),
         }
+    }
+
+    /// Approximate number of live pointers currently tracked in this registry.
+    #[inline]
+    #[must_use]
+    pub fn live_allocations(&self) -> usize {
+        self.count.load(Ordering::Acquire)
+    }
+
+    /// Maximum number of concurrent live pointers this registry can track.
+    #[inline]
+    #[must_use]
+    pub const fn capacity(&self) -> usize {
+        MAX_TRACKED_CUDA_ALLOCATIONS
     }
 }
 
@@ -69,7 +81,6 @@ pub(super) fn register_cuda_ptr_in(registry: &CudaAllocationRegistry, ptr: *mut 
                 )
                 .is_ok()
         {
-            #[cfg(test)]
             registry.count.fetch_add(1, Ordering::Release);
             return true;
         }
@@ -104,7 +115,6 @@ pub(super) fn unregister_cuda_ptr_in(registry: &CudaAllocationRegistry, ptr: *mu
                 )
                 .is_ok()
         {
-            #[cfg(test)]
             registry.count.fetch_sub(1, Ordering::Release);
             return true;
         }
@@ -273,7 +283,9 @@ mod tests {
         }
         assert!(
             seen.iter().all(|&hit| hit),
-            "2 MiB-aligned CUDA pointers must hash uniformly across all 256 slots"
+            "2 MiB-aligned CUDA pointers must hash uniformly across all {MAX_TRACKED_CUDA_ALLOCATIONS} slots"
         );
+        assert_eq!(CudaAllocationRegistry::new().capacity(), 1024);
+        assert_eq!(CudaAllocationRegistry::new().live_allocations(), 0);
     }
 }

@@ -38,6 +38,31 @@ impl<T: ScratchElement> AlignedVec<T> {
         }
     }
 
+    /// Fallible counterpart to [`zeroed`](Self::zeroed).
+    ///
+    /// Returns [`super::AlignedAllocError::CapacityOverflow`] if `len * size_of::<T>()`
+    /// overflows or exceeds `isize::MAX`, or
+    /// [`super::AlignedAllocError::AllocFailure`] if the allocator returns null.
+    #[inline]
+    pub fn try_zeroed(len: usize) -> Result<Self, super::AlignedAllocError> {
+        if len == 0 {
+            return Ok(Self::dangling());
+        }
+        let layout = Self::try_layout_for(len)?;
+        // SAFETY: `layout` has non-zero size (`len > 0` checked above); result
+        // is null-checked below before returning.
+        let ptr = unsafe { alloc::alloc::alloc_zeroed(layout) as *mut T };
+        if ptr.is_null() {
+            return Err(super::AlignedAllocError::AllocFailure { layout });
+        }
+        Ok(Self {
+            ptr,
+            len,
+            capacity: len,
+            _phantom: core::marker::PhantomData,
+        })
+    }
+
     /// Ensures capacity for at least `min_len` elements. Only grows; never
     /// shrinks. Only zeroes **newly** allocated elements, not existing ones.
     ///
