@@ -438,7 +438,7 @@ dependencies = [
 
 [[package]]
 name = "mnemosyne-memory"
-version = "0.17.1"
+version = "0.18.0-alpha.3"
 dependencies = [
  "eunomia",
  "mnemosyne-arena",
@@ -448,6 +448,8 @@ dependencies = [
  "mnemosyne-local",
  "mnemosyne-memory-core",
  "mnemosyne-prof",
+ "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]

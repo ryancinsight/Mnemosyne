@@ -4,6 +4,23 @@ Atlas audited [`789168ac`](https://github.com/ryancinsight/mnemosyne/commit/7891
 
 [Atlas provider and consumer contracts](https://github.com/ryancinsight/atlas/blob/a126c0e81cb5838f98be61808035f0dcd23b8423/docs/coordination/v1-release/README.md#provider-changes-and-consumer-acceptance) · [Atlas patch sprint checklist](https://github.com/ryancinsight/atlas/blob/a126c0e81cb5838f98be61808035f0dcd23b8423/docs/coordination/v1-release/sprints.md) · [Full crate dependency inventory](https://github.com/ryancinsight/atlas/blob/a126c0e81cb5838f98be61808035f0dcd23b8423/docs/coordination/v1-release/dependencies.tsv)
 
+## Memory 0.18.0-alpha.3 [minor] — byte layout checklist
+
+- [x] [minor] #480 Check invalid and empty layouts, boundary writes and remote release after thread exit.
+- [ ] [minor] Validate the packaged provider with Apollo's lane tests and confirm registry availability before downstream adoption.
+
+## Memory 0.18.0-alpha.2 [minor] — shared endpoint checklist
+
+- [x] [minor] Verify extended alignment, remote unwind and the original
+  release address under both Miri models (#472).
+- [ ] [minor] Qualify the registry-only Moirai pool and deque with the
+  same Memory identity after the prerequisite packages publish.
+
+- [x] [minor] Check the strong-count transitions under Loom, the allocation
+  under both Miri borrowing models and the real Moirai scheduler in isolation.
+- [ ] [minor] Verify hosted gates and an authorized registry release before
+  switching Moirai pins. Preserve the independent stable roadmap gates.
+
 ## Dependency backlog
 
 - Incoming gates **F01, F03**. Inspect the actual dependency version, source and activated feature before changing a product path.

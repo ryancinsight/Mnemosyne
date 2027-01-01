@@ -28,3 +28,7 @@ themis = { package = "themis-topology", version = "0.11.6", default-features = f
 # so mirror its Unix-only `libc` dependency for `os_tls.rs`.
 [target.'cfg(unix)'.dependencies]
 libc = { version = "0.2", default-features = false }
+
+[dev-dependencies]
+tracing = { version = "0.1.45", default-features = false, features = ["std"] }
+tracing-subscriber = { version = "0.3.24", default-features = false, features = ["fmt"] }

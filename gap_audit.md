@@ -1,10 +1,50 @@
 # Gap Audit
 
+## Byte storage for arbitrary lane offsets
+
+- [minor] #480. At e7d36e97 a typed empty region has no backing. Apollo needs a page for an empty lane buffer. Its 4 MiB element alignment also exceeds the direct allocator limit. The public byte constructor is absent on this base. The new test writes both endpoints of nonempty requests and checks the original base after the allocating thread exits. Typed empty regions still allocate nothing. Publication and adoption remain open.
+
 ## Arena 0.14.2 candidate on 29b98f15
 
 - [patch] #460. A rejected layout pinned one word at a zero target. Publish the maximum per slot after slice creation and before callback entry. All four depths preserve targets 0, 3 and 17 on rejection. Both unwind tests pass in Miri and release.
 - [patch] #461. The combined features failed to compile both complex types. Weak forwarding activates Eunomia’s Zeroable implementation only with both features. Standalone bytemuck, standalone eunomia and combined minimal suites pass 167, 163 and 168 tests.
 - [patch] #462. Reproduced a forced bucket crossing on ef38e9a. The public regression passes on #451 (fef68d7) and the adaptation to main’s NUMA and bucket masks. A strict byte lookup rejects the shorter mapping. Payload lookup reuses it through the last writable byte and rejects one byte more. Default and minimal each pass 163 tests, all features pass 175. Both cache tests pass 100 stress iterations on arm64 macOS. Native Windows recommit and post-integration CI remain open.
+
+## Typed region ownership [minor] — #472
+
+At 23a3964 the shared-owner test aborted on a 4 MiB aligned zero-sized
+payload. The reference count makes its block nonempty. Region reserves
+at most A minus S extra bytes for alignment A above segment alignment S.
+A base aligned to S has a residue that is a multiple of S modulo A.
+The original base and derived layout survive remote release and unwind.
+The ordinary path has no padding surcharge. Construction by value still
+requires enough stack for the Rust argument, even for some aligned ZSTs.
+
+The native provider tests and both Miri borrowing models exercise direct
+and extended layouts, last release on a different thread, and destructor
+unwind. A local default-feature Moirai trial combining f03a571a and
+ce62b86f passed 206 Core and Scheduler cases including a 4 MiB aligned
+nonempty task. The owner-thread counter stayed at zero during construction,
+stealer cloning, growth and shrink. Thirteen provider addresses matched
+their frees. This trial used local paths. Registry adoption remains open.
+
+## Shared endpoint ownership [minor] — #466
+
+Moirai ce62b86f uses one process allocation in the Chase-Lev constructor.
+In an isolated source trial, switch the non-Loom Mnemosyne feature path
+to `Shared`, keep tracked Loom ownership and the minimal build unchanged,
+and start the process counter before construction. The original result
+is one request. The provider path records zero on the owner thread through
+construction, stealer cloning, growth, drain and shrink. Thirteen provider
+addresses match their releases across the aligned and zero-sized task
+deques, including last release on another thread. The extended storage
+test also passes Miri. This is a local trial, with no change to Moirai pins.
+
+The facade test observes allocation bounds, alignment, drop counts and
+unwind cleanup. The Loom test runs the production count transitions with
+instrumented atomics. It checks prior writes at the winning release before
+thread join and checks that overflow leaves the counter intact. The model
+does not exercise raw storage. Strong cycles require caller intervention.
 
 ## Incremental release baseline
 
