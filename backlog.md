@@ -3,7 +3,7 @@
 ## Arena 0.14.2
 
 - [patch] #460 and #461 restore bounded scratch retention and complex element support under combined features. Await hosted checks and package verification.
-- [patch] Coordinate #462 with #451 before release. Verify cache reuse across size buckets after integration.
+- [patch] Verify #462 on the integrated branch and coordinate with #451. Keep one mask-based lookup when reconciling the overlapping pool changes.
 
 [Atlas v1 dependency backlog and release checklist](docs/atlas-v1-handoffs.md)
 

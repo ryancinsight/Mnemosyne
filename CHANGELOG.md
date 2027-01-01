@@ -13,6 +13,7 @@
 
 ### Fixed
 
+- Reuse fitting huge mappings across bucket boundaries when alignment consumes less space than reserved. Strict byte requests still require the full length (#462).
 - Rejected bounded scratch growth preserves the previous release target. A callback panic retains an admitted request (#460).
 - Complex scratch elements remain available when both the eunomia and bytemuck features are enabled (#461).
 
