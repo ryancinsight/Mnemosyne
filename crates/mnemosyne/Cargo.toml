@@ -18,8 +18,8 @@ name = "mnemosyne"
 mnemosyne-local = { path = "../mnemosyne-local", version = "0.14.2" }
 mnemosyne-heap = { path = "../mnemosyne-heap", version = "0.14.2", optional = true }
 mnemosyne-arena = { path = "../mnemosyne-arena", version = "0.14.1" }
-mnemosyne-backend = { path = "../mnemosyne-backend", version = "0.11.0" }
-mnemosyne-core = { package = "mnemosyne-memory-core", path = "../mnemosyne-core", version = "0.9.0" }
+mnemosyne-backend = { path = "../mnemosyne-backend", version = "0.11.3" }
+mnemosyne-core = { package = "mnemosyne-memory-core", path = "../mnemosyne-core", version = "0.9.1" }
 mnemosyne-decay = { path = "../mnemosyne-decay", version = "0.10.1" }
 mnemosyne-prof = { path = "../mnemosyne-prof", version = "0.8.0" }
 eunomia = { workspace = true, optional = true }
