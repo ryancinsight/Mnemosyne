@@ -95,7 +95,7 @@ macro_rules! impl_local_allocator_selector {
                                 fn clear_quick() {
                                     $slot_access::set_quick_allocator_ptr(core::ptr::null_mut());
                                 }
-                                $crate::arm_thread_exit(slot, &$exit_guard, clear_quick);
+                                $crate::arm_thread_exit_clearing(slot, &$exit_guard, clear_quick);
                             }
                             #[cfg(not(nightly_tls_active))]
                             {
