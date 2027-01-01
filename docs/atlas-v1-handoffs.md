@@ -3,7 +3,7 @@
 ## Freestanding design [arch]
 
 - [x] [arch] Record #474 design constraints in [ADR 0016](adr/0016-fixed-regions.md).
-- [ ] [arch] Obtain the fixed-region decision before opening implementation.
+- [x] [arch] Ryan Clanton approved ADR 0016 on 2027-01-01.
 
 ## Memory 0.18.0-alpha.5 [arch] — scratch ownership
 

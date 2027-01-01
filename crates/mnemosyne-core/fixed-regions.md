@@ -1,6 +1,6 @@
 # Fixed region storage contract
 
-Proposed by [ADR 0016](../../docs/adr/0016-fixed-regions.md).
+Approved in [ADR 0016](../../docs/adr/0016-fixed-regions.md).
 
 ## Layout and lifetime
 

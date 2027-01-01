@@ -1,6 +1,6 @@
 # ADR 0016: Give fixed regions a freestanding owner in Core
 
-- Status: Proposed
+- Status: Accepted (Ryan Clanton, 2027-01-01)
 - Class: `[arch]`
 - Date: 2027-01-01
 - Tracking issue [#474](https://github.com/ryancinsight/Mnemosyne/issues/474)
@@ -12,7 +12,7 @@ Memory 0.18.0-alpha.5 retains hosted thread-local state even when defaults
 are disabled. Core 0.9.3 removes a separate topology dependency on std.
 That patch alone cannot supply initialized regions to either library.
 
-## Proposed decision
+## Decision
 
 Move fixed byte, typed and initialized ownership into Core. Move ADR 0015's
 shared backing layout and sealed allocation policies down with them.

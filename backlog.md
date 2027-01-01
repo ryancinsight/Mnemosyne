@@ -2,7 +2,7 @@
 
 ## Fixed regions [arch]
 
-- [arch] #474 awaits review of [ADR 0016](docs/adr/0016-fixed-regions.md) before implementation.
+- [arch] #474 implements [ADR 0016](docs/adr/0016-fixed-regions.md).
 
 ## Memory 0.18.0-alpha.5 [arch]
 
