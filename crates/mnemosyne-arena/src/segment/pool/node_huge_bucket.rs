@@ -4,13 +4,16 @@
 //! node and decides what to retain; these types are the storage it decides
 //! over, and they know nothing about that policy.
 
-use super::cache_aligned::CacheAlignedAtomicUsize;
+use super::cache_aligned::{CacheAlignedAtomicUsize, CacheAlignedSegmentLock};
 use super::huge_pool::HUGE_SIZE_BUCKETS;
 use super::tagged_stack::TaggedSegmentStack;
+use core::sync::atomic::Ordering;
 use mnemosyne_core::types::Segment;
 
 /// Number of ordered bands within one logarithmic huge-size bucket.
 pub(super) const HUGE_BUCKET_BANDS: usize = 2;
+
+const _: () = assert!(HUGE_SIZE_BUCKETS * HUGE_BUCKET_BANDS <= usize::BITS as usize);
 
 /// Ordered half-bucket used to avoid scanning known-undersized mappings.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -22,15 +25,26 @@ pub(super) enum HugeBucketBand {
 }
 
 impl HugeBucketBand {
+    #[cfg(test)]
     pub(super) const ALL: [Self; HUGE_BUCKET_BANDS] = [Self::Lower, Self::Upper];
 
     #[inline(always)]
-    const fn index(self) -> usize {
+    pub(super) const fn index(self) -> usize {
         match self {
             Self::Lower => 0,
             Self::Upper => 1,
         }
     }
+
+    #[inline(always)]
+    pub(super) const fn from_index(index: usize) -> Self {
+        if index == 0 { Self::Lower } else { Self::Upper }
+    }
+}
+
+#[inline(always)]
+pub(super) const fn band_bit(bucket_idx: usize, band: HugeBucketBand) -> usize {
+    1usize << (bucket_idx * HUGE_BUCKET_BANDS + band.index())
 }
 
 /// A size-bucket for cached huge allocations.
@@ -55,42 +69,60 @@ impl NodeHugeBucket {
         self.stacks.iter().map(TaggedSegmentStack::len).sum()
     }
 
-    /// Pushes a segment onto the selected ordered-band stack.
+    /// Pushes a segment onto the selected ordered-band stack, invoking
+    /// `on_non_empty` under that band's mutation lock if the band transitions
+    /// from empty to non-empty.
     ///
     /// # Safety
     ///
     /// `segment` must be a valid, initialized, and exclusively owned huge
     /// allocation segment. Ownership transfers to this bucket on success.
     #[inline]
-    pub(super) unsafe fn push(&self, segment: *mut Segment, band: HugeBucketBand) {
+    pub(super) unsafe fn push_with(
+        &self,
+        segment: *mut Segment,
+        band: HugeBucketBand,
+        on_non_empty: impl FnOnce(),
+    ) {
         // SAFETY: the caller's contract guarantees that `segment` is valid and
         // initialized, so its page-0 size is readable before publication.
         let block_size = unsafe { (*segment).huge_mapping_bytes.get() };
         // SAFETY: forwarded contract — `segment` is an exclusively-owned huge
         // `Segment` whose ownership transfers to the stack with its exact size.
-        unsafe { self.stacks[band.index()].push_with_bytes(segment, block_size) };
+        unsafe {
+            self.stacks[band.index()].push_with_bytes_and(segment, block_size, on_non_empty);
+        }
     }
 
-    /// Pops the head segment from one ordered band, if any.
+    /// Pops the head segment from one ordered band, if any, invoking `on_empty`
+    /// under that band's mutation lock if the band drains to zero.
     #[inline]
-    pub(super) fn pop_head(&self, band: HugeBucketBand) -> Option<*mut Segment> {
-        let popped = self.stacks[band.index()].pop_with_bytes();
+    pub(super) fn pop_head_with(
+        &self,
+        band: HugeBucketBand,
+        on_empty: impl FnOnce(),
+    ) -> Option<*mut Segment> {
+        let popped = self.stacks[band.index()].pop_with_bytes_and(on_empty);
         (!popped.is_null()).then_some(popped)
     }
 
-    /// Walks and unlinks the first segment matching `fits` under one lock acquisition.
+    /// Walks and unlinks the first segment matching `fits` under one lock
+    /// acquisition, invoking `on_empty` under that lock if the band drains to
+    /// zero.
     ///
     /// # Safety
     ///
-    /// Same contract as [`TaggedSegmentStack::pop_first_matching`].
+    /// Same contract as [`TaggedSegmentStack::pop_first_matching_with`].
     #[inline]
-    pub(super) unsafe fn pop_first_matching(
+    pub(super) unsafe fn pop_first_matching_with(
         &self,
         band: HugeBucketBand,
         fits: &impl Fn(*mut Segment) -> bool,
+        on_empty: impl FnOnce(),
     ) -> Option<*mut Segment> {
         // SAFETY: forwarded from caller contract.
-        let popped = unsafe { self.stacks[band.index()].pop_first_matching::<true>(fits) };
+        let popped =
+            unsafe { self.stacks[band.index()].pop_first_matching_with::<true>(fits, on_empty) };
         (!popped.is_null()).then_some(popped)
     }
 
@@ -99,11 +131,16 @@ impl NodeHugeBucket {
         self.stacks[band.index()].bytes()
     }
 
-    /// Detaches both retained band chains along with each band's lock-consistent
-    /// `(head, count, bytes)` tuple.
+    /// Detaches one band's retained chain along with its lock-consistent
+    /// `(head, count, bytes)` tuple, invoking `on_empty` under that band's lock
+    /// if the band was non-empty.
     #[inline]
-    pub(super) fn take_all(&self) -> [(*mut Segment, usize, usize); HUGE_BUCKET_BANDS] {
-        HugeBucketBand::ALL.map(|band| self.stacks[band.index()].take_all_with_bytes())
+    pub(super) fn take_band_with(
+        &self,
+        band: HugeBucketBand,
+        on_empty: impl FnOnce(),
+    ) -> (*mut Segment, usize, usize) {
+        self.stacks[band.index()].take_all_with_bytes_and(on_empty)
     }
 }
 
@@ -121,9 +158,14 @@ pub struct NodeHugePool {
     /// Advisory total bytes of huge blocks retained on this node, maintained
     /// with one `Relaxed` add/sub alongside every `total_count` update.
     pub(crate) total_bytes: CacheAlignedAtomicUsize,
-    /// Monotone bitmask of size buckets that have ever received a pushed block
-    /// on this node, letting `pop` and `purge` skip never-used buckets in O(1).
-    pub(crate) ever_pushed_buckets: CacheAlignedAtomicUsize,
+    /// Exact bitmask of `(bucket, band)` stacks currently holding at least one
+    /// cached block on this node (bit `bucket_idx * 2 + band.index()`).
+    pub(crate) non_empty_bands: CacheAlignedAtomicUsize,
+    /// Leaf lock serializing `0 <-> nonzero` transitions between
+    /// `non_empty_bands` and [`super::huge_pool::GlobalHugePool`]'s
+    /// `non_empty_nodes` bitmask. Always acquired strictly inside a band
+    /// stack's `mutation_lock` and never touched on steady-state pushes/pops.
+    pub(crate) active_mask_lock: CacheAlignedSegmentLock,
 }
 
 impl Default for NodeHugePool {
@@ -140,7 +182,41 @@ impl NodeHugePool {
             buckets: [const { NodeHugeBucket::new() }; HUGE_SIZE_BUCKETS],
             total_count: CacheAlignedAtomicUsize::new(0),
             total_bytes: CacheAlignedAtomicUsize::new(0),
-            ever_pushed_buckets: CacheAlignedAtomicUsize::new(0),
+            non_empty_bands: CacheAlignedAtomicUsize::new(0),
+            active_mask_lock: CacheAlignedSegmentLock::new(),
+        }
+    }
+
+    #[inline]
+    pub(super) fn mark_band_non_empty(
+        &self,
+        bit: usize,
+        global_nodes: &CacheAlignedAtomicUsize,
+        node_bit: usize,
+    ) {
+        let _guard = self.active_mask_lock.lock();
+        let prev = self.non_empty_bands.value.load(Ordering::Relaxed);
+        self.non_empty_bands
+            .value
+            .store(prev | bit, Ordering::Release);
+        if prev == 0 {
+            global_nodes.value.fetch_or(node_bit, Ordering::Release);
+        }
+    }
+
+    #[inline]
+    pub(super) fn mark_band_empty(
+        &self,
+        bit: usize,
+        global_nodes: &CacheAlignedAtomicUsize,
+        node_bit: usize,
+    ) {
+        let _guard = self.active_mask_lock.lock();
+        let prev = self.non_empty_bands.value.load(Ordering::Relaxed);
+        let next = prev & !bit;
+        self.non_empty_bands.value.store(next, Ordering::Release);
+        if next == 0 {
+            global_nodes.value.fetch_and(!node_bit, Ordering::Release);
         }
     }
 }

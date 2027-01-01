@@ -44,8 +44,10 @@ const _: () = assert!(HUGE_SIZE_BUCKETS <= usize::BITS as usize);
 /// A NUMA-aware reclamation-safe global pool of free huge allocations.
 pub struct GlobalHugePool {
     nodes: [NodeHugePool; NUMA_BUCKETS],
-    /// Monotone bitmask of NUMA buckets that have ever received a pushed huge block.
-    ever_pushed_nodes: CacheAlignedAtomicUsize,
+    /// Exact bitmask of NUMA buckets currently holding at least one retained
+    /// huge block, maintained under each node's `active_mask_lock` on
+    /// `0 <-> nonzero` band-mask transitions.
+    non_empty_nodes: CacheAlignedAtomicUsize,
 }
 
 impl Default for GlobalHugePool {
@@ -75,7 +77,22 @@ impl GlobalHugePool {
         // hand-written literal, so the fan-out can never drift from the constant.
         Self {
             nodes: [const { NodeHugePool::new() }; NUMA_BUCKETS],
-            ever_pushed_nodes: CacheAlignedAtomicUsize::new(0),
+            non_empty_nodes: CacheAlignedAtomicUsize::new(0),
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn non_empty_nodes_bits(&self) -> usize {
+        self.non_empty_nodes
+            .value
+            .load(core::sync::atomic::Ordering::Acquire)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn non_empty_bands_bits(&self, node: usize) -> usize {
+        self.nodes[super::numa_bucket::bucket_slot(node)]
+            .non_empty_bands
+            .value
+            .load(core::sync::atomic::Ordering::Acquire)
     }
 }
