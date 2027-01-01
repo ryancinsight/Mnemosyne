@@ -11,6 +11,19 @@ Atlas audited [`789168ac`](https://github.com/ryancinsight/mnemosyne/commit/7891
 
 ## Release checklist
 
+### Core 0.9.3 [patch]
+
+- [x] [patch] #482 separate Core feature selection from hosted workspace
+  defaults and restore Arena, Local and Heap manifests.
+
+- [x] [patch] Compile Core alone with defaults disabled at the Rust 1.95
+  floor on aarch64-unknown-none. Verify hosted workspace features.
+- [ ] [patch] Recheck the pending package set and release authorization before merging.
+- [ ] [patch] Repeat from the published package in an external consumer
+  before changing the Moirai minimum (#474).
+
+### Workspace qualification
+
 - [ ] Select the next local patch or an existing artifact for evidence-only work. Record the source, resolved crate graph and acceptance target for allocator ownership, alignment, failure recovery and task memory.
 - [ ] Close the required incoming gates for the selected crate and run the normal product path. Record native target/device, independent oracle and clean consumer evidence where required.
 - [ ] Close the named outgoing handoffs. Record the reviewed artifact or Git revision, consumer lock, enabled feature and acceptance output. Repeat when a dependency or support claim changes.

@@ -4,13 +4,18 @@ Core types, constants, size classes, and synchronization primitives for the
 [Mnemosyne](https://github.com/ryancinsight/mnemosyne) allocator. The library
 name is `mnemosyne_core`; the crates.io package is `mnemosyne-memory-core`.
 
-This is the foundation crate: every other Mnemosyne crate depends on it, and it
-depends on nothing in the workspace. It is `#![no_std]`.
+Core enables standard-library support by default. Standalone consumers
+without a standard library can disable the default features. Cargo unifies
+features across dependencies, so verify that no other dependency enables
+Core or Themis standard-library support for the same target.
 
 ```toml
 [dependencies]
-mnemosyne-memory-core = "0.5.0"
+mnemosyne-memory-core = { version = "0.9.3", default-features = false }
 ```
+
+The minimum-version CI job checks Core on `aarch64-unknown-none`. The
+allocator facade and its thread-local caches still require `std`.
 
 ## Contents
 
