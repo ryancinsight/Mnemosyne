@@ -4,7 +4,7 @@
 
 - [patch] #460. A rejected layout pinned one word at a zero target. Publish the maximum per slot after slice creation and before callback entry. All four depths preserve targets 0, 3 and 17 on rejection. Both unwind tests pass in Miri and release.
 - [patch] #461. The combined features failed to compile both complex types. Weak forwarding activates Eunomia’s Zeroable implementation only with both features. Standalone bytemuck, standalone eunomia and combined minimal suites pass 167, 163 and 168 tests.
-- [patch] #462. Default and minimal suites pass 162 each. All features compile and pass strict Clippy, but 1 of 174 tests fails intermittently on macOS arm64. Unmodified main also misses a fitting huge mapping across buckets. #451 owns the lower-bucket search. Reconcile and rerun before release.
+- [patch] #462. Reproduced a forced bucket crossing on ef38e9a. The public regression passes on #451 (fef68d7) and the adaptation to main’s NUMA and bucket masks. A strict byte lookup rejects the shorter mapping. Payload lookup reuses it through the last writable byte and rejects one byte more. Default and minimal each pass 163 tests, all features pass 175. Both cache tests pass 100 stress iterations on arm64 macOS. Native Windows recommit and post-integration CI remain open.
 
 ## Incremental release baseline
 

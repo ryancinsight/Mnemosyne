@@ -413,8 +413,11 @@ fn test_huge_pool_pop_fitting_takes_short_blocks_the_caller_accepts() {
         assert_eq!(pool.retained_bytes(), 5 * MIB + 128 * 1024);
         // The caller can accept a block from either band.
         for (accepted, left) in [(lower, 1), (upper, 0)] {
-            let popped =
-                pool.pop_fitting(request, NumaNodeId::ZERO, &|segment| segment == accepted);
+            let popped = pool.pop_fitting::<{ mnemosyne_core::constants::SEGMENT_ALIGN }>(
+                request,
+                NumaNodeId::ZERO,
+                &|segment| segment == accepted,
+            );
             assert_eq!(popped, Some(accepted));
             assert_eq!(pool.retained_blocks(), left);
         }
@@ -427,9 +430,11 @@ fn test_huge_pool_pop_fitting_takes_short_blocks_the_caller_accepts() {
         assert!(pool.try_push(upper, NumaNodeId::ZERO));
         let beyond = max + mnemosyne_core::constants::SEGMENT_ALIGN + 1;
         assert!(
-            pool.pop_fitting(beyond, NumaNodeId::ZERO, &|_| panic!(
-                "no block may be offered"
-            ))
+            pool.pop_fitting::<{ mnemosyne_core::constants::SEGMENT_ALIGN }>(
+                beyond,
+                NumaNodeId::ZERO,
+                &|_| panic!("no block may be offered")
+            )
             .is_none()
         );
         assert_eq!(pool.pop(max, NumaNodeId::ZERO), Some(upper));

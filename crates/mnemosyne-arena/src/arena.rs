@@ -1,5 +1,8 @@
 //! Global arena operations coordinating large and huge allocations.
 
+mod payload;
+use payload::{huge_segment_holds, payload_address};
+
 use crate::segment::alloc::decommit_mapping_slack;
 use crate::segment::{HasSegmentPool, deallocate_segment};
 use mnemosyne_core::OS_PAGE_BYTES;
@@ -116,40 +119,6 @@ unsafe fn advise_payload_huge_pages<B: HasSegmentPool>(
         // the page-aligned `mapping_end`, so the range lies inside the live mapping.
         let _advised = unsafe { B::advise_huge_pages(raw_ptr.map_addr(|_| start), end - start) };
     }
-}
-
-/// Whether the cached huge mapping behind `segment` can hold `size` bytes at
-/// `alignment`.
-///
-/// `derive_large_or_huge_layout` reserves `SEGMENT_ALIGN` of rounding room for
-/// a base address it cannot know yet. A cached mapping has its base, so what it
-/// did not need for rounding (1 MiB on average) is payload room. Every mapping
-/// at least as long as the derived layout satisfies this.
-///
-/// # Safety
-///
-/// `segment` must be a live, initialized huge segment the caller owns.
-#[inline]
-unsafe fn huge_segment_holds(segment: *mut Segment, size: usize, alignment: usize) -> bool {
-    // SAFETY: per this function's contract the header is live and unaliased.
-    let (raw_addr, mapping_size) = unsafe {
-        (
-            (*segment).raw_alloc_ptr.addr(),
-            (*segment).huge_mapping_bytes.get(),
-        )
-    };
-    payload_address(raw_addr, alignment)
-        .and_then(|user_addr| user_addr.checked_add(size))
-        .zip(raw_addr.checked_add(mapping_size))
-        .is_some_and(|(payload_end, mapping_end)| payload_end <= mapping_end)
-}
-
-/// The payload address of a large/huge mapping at `raw_addr`: past the
-/// `SEGMENT_ALIGN`-aligned header page, rounded up to `alignment`.
-#[inline(always)]
-fn payload_address(raw_addr: usize, alignment: usize) -> Option<usize> {
-    let aligned_addr = checked_align_up(raw_addr, SEGMENT_ALIGN)?;
-    checked_align_up(aligned_addr.checked_add(ALLOC_PAGE_BYTES)?, alignment)
 }
 
 /// Performs the metadata initialization common to **both** fresh allocations and
@@ -333,11 +302,15 @@ pub unsafe fn allocate_large_or_huge_with_freshness<B: HasSegmentPool>(
     // SAFETY: `B: HasSegmentPool` exposes a valid global huge pool; `pop`
     // returns either `None` or a segment it exclusively transfers to this caller.
     let cached = unsafe {
-        B::global_huge_pool().pop_fitting(total_alloc_size, numa_node, &|segment| {
-            // SAFETY: the pool hands over a live segment it owns exclusively.
-            (*segment).huge_mapping_bytes.get() >= total_alloc_size
-                || huge_segment_holds(segment, size, alignment)
-        })
+        B::global_huge_pool().pop_fitting::<SEGMENT_ALIGN>(
+            total_alloc_size,
+            numa_node,
+            &|segment| {
+                // SAFETY: the band lock pins this live segment during inspection.
+                (*segment).huge_mapping_bytes.get() >= total_alloc_size
+                    || huge_segment_holds(segment, size, alignment)
+            },
+        )
     };
     let is_cache_hit = cached.is_some();
 
