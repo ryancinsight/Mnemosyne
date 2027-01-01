@@ -23,14 +23,16 @@ failure exposes no slice and triggers no release.
 The shared block in Memory currently extracts a raw base and restores
 the owner on final release. Keep that transfer specific to the stateless
 Mnemosyne binding. A general consuming transfer must carry the allocator,
-base and count together. Reestablish the release guard before running
+original base and typed count together. Byte storage must carry the full
+requested Layout including runtime alignment. Reestablish the release guard before running
 user destruction. Never hand a provider allocation to a process Vec.
 
 ## Verification
 
 Exercise exact-size and oversized alignment, overflow, empty and drop-bearing
 zero-sized values, partial initialization and cross-thread final release.
-Check stateful allocator identity and two-word stateless typed owners.
+Check stateful allocator identity and two-word typed owners for the
+Process and Mnemosyne bindings. Allow padding for over-aligned policies.
 Run both Miri aliasing models. Verify the hosted System counting test
 observes thirteen distinct live allocations and matching releases for
 one coupled pair and two time integrators. Require zero host traffic.

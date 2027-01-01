@@ -23,8 +23,11 @@ libraries must neither register a global allocator nor implement their own
 allocation, alignment or destruction logic.
 
 Preserve the hosted constructors and their type inference. Select a concrete
-policy at compile time. Store the actual allocator in the owner. A zero-sized
-policy adds no words to the base and count. A stateful allocator must survive
+policy at compile time. Store the actual allocator in the owner. The Process
+and Mnemosyne bindings preserve the two-word typed owner. An over-aligned
+zero-sized policy can introduce padding. Move a supplied allocator into
+the owner explicitly. Reserve ConstAllocator::INITIAL for convenience
+constructors requiring const initialization. A stateful allocator must survive
 moves and be available for the final release. Never synthesize a replacement
 from Default. Require transfer and sharing bounds on both element and policy.
 
