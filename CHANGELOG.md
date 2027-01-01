@@ -1,5 +1,11 @@
 # Changelog
 
+## Memory 0.18.0-alpha.4 [minor] — initialized storage
+
+RegionSlice owns a fixed initialized region. It drops only the initialized prefix
+on failure and retains the original allocation through remote release. Verify
+Horae #198 and Harmonia #159 against the packaged provider before rollout.
+
 ## Unreleased
 
 - [patch] local: `arm_thread_exit` keeps its published two-argument signature
