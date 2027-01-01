@@ -1,7 +1,9 @@
 //! Fixed uninitialized storage with a stable address and a single release
 //! policy. The owner retains the provider base and element count. Layout
 //! derivation and aligned access share the same const specialization.
+mod bytes;
 mod layout;
+pub use bytes::ByteRegion;
 mod lifetime;
 
 use crate::Mnemosyne;
@@ -49,14 +51,7 @@ impl<T, const MIN_ALIGN: usize> Region<T, MIN_ALIGN> {
     #[inline]
     pub fn try_new(len: usize) -> Result<Self, RegionError> {
         let layout = Self::layout(len)?;
-        let base = if layout.size() == 0 {
-            layout.dangling_ptr()
-        } else {
-            // SAFETY: layout is valid and nonempty. A failed request
-            // produces no owner. The original base survives until drop.
-            NonNull::new(unsafe { Mnemosyne.alloc(layout) })
-                .ok_or(RegionError::AllocationFailed(layout))?
-        };
+        let base = lifetime::acquire(layout)?;
         Ok(Self {
             base,
             len,

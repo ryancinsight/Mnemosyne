@@ -9,6 +9,13 @@
   `arm_thread_exit_clearing`, and the selector macro calls it, so the
   quick-pointer reset at thread exit is unchanged.
 
+## mnemosyne-memory 0.18.0-alpha.3 — Unreleased
+
+### Added
+
+- [minor] #480 adds `ByteRegion::try_new(bytes, alignment)` for independent
+  byte counts and runtime alignment. Typed regions retain their two-word layout.
+
 ## mnemosyne-memory 0.18.0-alpha.2 — Unreleased
 
 ### Added

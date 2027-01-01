@@ -1,5 +1,5 @@
 //! The process-wide hooks are private to this integration executable.
-use mnemosyne::{Region, RegionError};
+use mnemosyne::{ByteRegion, Region, RegionError};
 use std::{
     ffi::c_void,
     sync::atomic::{AtomicUsize, Ordering::SeqCst},
@@ -98,4 +98,54 @@ fn regions_preserve_layout_and_ownership() {
     exercise::<64>(9);
     exercise::<2097152>(5);
     exercise::<4194304>(11);
+    byte_layouts();
+}
+
+fn byte_layouts() {
+    let initial = ALLOCS.load(SeqCst);
+    for (bytes, alignment) in [(1, 0), (0, 3), (usize::MAX, 64), (isize::MAX as usize, 2)] {
+        assert!(matches!(
+            ByteRegion::try_new(bytes, alignment),
+            Err(RegionError::InvalidLayout)
+        ));
+    }
+    let empty = ByteRegion::try_new(0, 4194304).unwrap_or_else(|error| panic!("{error:?}"));
+    assert_eq!(empty.as_ptr().addr() % 4194304, 0);
+    drop(empty);
+    assert_eq!(ALLOCS.load(SeqCst), initial);
+    assert_eq!(FREES.load(SeqCst), initial);
+    for (bytes, alignment) in [(4096, 4194304), (4099, 4096), (17, 1), (8193, 8388608)] {
+        let before = ALLOCS.load(SeqCst);
+        let owner = tracing::info_span!("act", bytes, alignment).in_scope(|| {
+            std::thread::spawn(move || {
+                let region = ByteRegion::try_new(bytes, alignment)
+                    .unwrap_or_else(|error| panic!("{error:?}"));
+                // SAFETY: these nonempty requests contain both boundary bytes.
+                unsafe {
+                    region.as_ptr().write(17);
+                    region.as_ptr().add(bytes - 1).write(251);
+                }
+                region
+            })
+            .join()
+            .unwrap_or_else(|payload| std::panic::resume_unwind(payload))
+        });
+        tracing::info_span!("assert", bytes, alignment).in_scope(|| {
+            let base = BASE.load(SeqCst);
+            let start = owner.as_ptr();
+            assert_eq!(start.addr() % alignment, 0);
+            assert_eq!(ALLOCS.load(SeqCst), before + 1);
+            assert_eq!(FREES.load(SeqCst), before);
+            assert!(start.addr() >= base);
+            assert!(start.addr() - base + bytes <= SIZE.load(SeqCst));
+            // SAFETY: join synchronizes both writes and the owner is still live.
+            unsafe {
+                assert_eq!(start.read(), 17);
+                assert_eq!(start.add(bytes - 1).read(), 251);
+            }
+            drop(owner);
+            assert_eq!(FREES.load(SeqCst), before + 1);
+            assert_eq!(FREED.load(SeqCst), base);
+        });
+    }
 }

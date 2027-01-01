@@ -1,5 +1,10 @@
 # Backlog
 
+## Memory 0.18.0-alpha.3 [minor]
+
+- [x] [minor] #480 Share alignment and release logic across byte and typed regions.
+- [ ] [minor] Replace Apollo's direct allocation and padding in #857 after upstream publication.
+
 ## Arena 0.14.2
 
 - [patch] #460 and #461 restore bounded scratch retention and complex element support under combined features. Await hosted checks and package verification.

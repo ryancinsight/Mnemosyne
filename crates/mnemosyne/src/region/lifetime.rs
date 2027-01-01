@@ -1,4 +1,4 @@
-use super::{GlobalAlloc, Mnemosyne, Region};
+use super::{GlobalAlloc, Layout, Mnemosyne, NonNull, Region, RegionError, layout};
 
 // SAFETY: a moved region exclusively owns its storage and Mnemosyne
 // supports remote release. Initialized values must be transferable.
@@ -21,7 +21,28 @@ impl<T, const A: usize> Drop for Region<T, A> {
             };
             // SAFETY: this is the unique owner of the original provider
             // base and the same nonempty layout computed at construction.
-            unsafe { Mnemosyne.dealloc(self.base.as_ptr(), layout) };
+            unsafe { release(self.base, layout) };
         }
     }
+}
+
+#[inline]
+pub(super) fn acquire(requested: Layout) -> Result<NonNull<u8>, RegionError> {
+    let layout = layout::backing(requested)?;
+    if layout.size() == 0 {
+        return Ok(layout.dangling_ptr());
+    }
+    // SAFETY: the validated backing layout is nonempty.
+    NonNull::new(unsafe { Mnemosyne.alloc(layout) }).ok_or(RegionError::AllocationFailed(layout))
+}
+
+/// # Safety
+/// Pass the live original base from acquire and the same nonempty request once.
+#[inline]
+pub(super) unsafe fn release(base: NonNull<u8>, requested: Layout) {
+    let Ok(layout) = layout::backing(requested) else {
+        mnemosyne_core::abort::abort_on_corruption("invalid region backing layout");
+    };
+    // SAFETY: the immutable request reproduces the exact acquisition layout.
+    unsafe { Mnemosyne.dealloc(base.as_ptr(), layout) };
 }

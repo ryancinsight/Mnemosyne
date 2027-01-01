@@ -1,5 +1,9 @@
 # Gap Audit
 
+## Byte storage for arbitrary lane offsets
+
+- [minor] #480. At e7d36e97 a typed empty region has no backing. Apollo needs a page for an empty lane buffer. Its 4 MiB element alignment also exceeds the direct allocator limit. The public byte constructor is absent on this base. The new test writes both endpoints of nonempty requests and checks the original base after the allocating thread exits. Typed empty regions still allocate nothing. Publication and adoption remain open.
+
 ## Arena 0.14.2 candidate on 29b98f15
 
 - [patch] #460. A rejected layout pinned one word at a zero target. Publish the maximum per slot after slice creation and before callback entry. All four depths preserve targets 0, 3 and 17 on rejection. Both unwind tests pass in Miri and release.
