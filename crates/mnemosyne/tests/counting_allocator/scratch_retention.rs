@@ -15,7 +15,7 @@ use std::thread;
 #[cfg(not(miri))]
 type ScratchPool<T> = mnemosyne_arena::scratch::pool::Pool<
     T,
-    mnemosyne_arena::scratch::policy::Bound<
+    mnemosyne_core::region::policy::Bound<
         mnemosyne::counting::CountingAllocator<mnemosyne::Mnemosyne>,
     >,
 >;

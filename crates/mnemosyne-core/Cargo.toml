@@ -1,7 +1,7 @@
 [package]
 name = "mnemosyne-memory-core"
 license = "MIT OR Apache-2.0"
-version = "0.9.1"
+version = "0.10.0-alpha.1"
 edition = "2024"
 rust-version.workspace = true
 repository.workspace = true
@@ -16,7 +16,9 @@ name = "mnemosyne_core"
 
 [dependencies]
 aequitas = { workspace = true }
-themis = { workspace = true }
+# Workspace inheritance adds std unconditionally. Core must select that
+# feature only via its own std feature, even when packaged standalone.
+themis = { package = "themis-topology", version = "0.11.6", default-features = false }
 
 # Platform-native `pthread_key_t` and pthread TLS FFI (avoids hand-declaring
 # key width across Linux `u32` vs Apple `c_ulong`).
@@ -29,7 +31,7 @@ windows-sys = { version = "0.101.0", features = ["Win32_System_SystemInformation
 
 [features]
 default = ["std"]
-std = []
+std = ["themis/std"]
 
 [lints]
 workspace = true

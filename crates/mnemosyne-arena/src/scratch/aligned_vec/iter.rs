@@ -2,7 +2,7 @@
 
 use super::ScratchElement;
 use super::Vector;
-use crate::scratch::policy::Policy;
+use mnemosyne_core::region::policy::Policy;
 
 /// Consuming iterator that moves elements out of an `AlignedVec<T>`.
 ///

@@ -45,6 +45,15 @@ themis = { package = "themis-topology", version = "0.11.6", default-features = f
 eunomia = { version = "0.14.1", default-features = false }
 melinoe = { version = "0.10.2", default-features = false }
 
+# One version floor per internal provider. Features stay with consumers.
+mnemosyne-core = { package = "mnemosyne-memory-core", path = "crates/mnemosyne-core", version = "0.10.0-alpha.1" }
+mnemosyne-backend = { path = "crates/mnemosyne-backend", version = "0.12.0-alpha.1" }
+mnemosyne-prof = { path = "crates/mnemosyne-prof", version = "0.9.0-alpha.1" }
+mnemosyne-arena = { path = "crates/mnemosyne-arena", version = "0.15.0-alpha.2" }
+mnemosyne-decay = { path = "crates/mnemosyne-decay", version = "0.11.0-alpha.2" }
+mnemosyne-local = { path = "crates/mnemosyne-local", version = "0.15.0-alpha.2" }
+mnemosyne-heap = { path = "crates/mnemosyne-heap", version = "0.15.0-alpha.2" }
+
 # Dev/test keep line tables only: full DWARF dominates target/ size for an
 # allocator workspace while backtraces need only line info. Overflow checks are
 # pinned on (not left to profile defaults) because integer wraparound in size

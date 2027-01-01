@@ -2,7 +2,7 @@
 
 use super::element::ScratchElement;
 use super::pool::{MAX_POOL_SLOTS, Pool};
-use crate::scratch::policy::Policy;
+use mnemosyne_core::region::policy::Policy;
 
 /// A fixed set of same-typed scratch pools for domain-specific temporary roles.
 ///
@@ -214,4 +214,4 @@ impl<P: Policy, T: ScratchElement, const N: usize> Bank<T, N, P> {
 }
 
 /// ScratchBank with the selected allocation policy.
-pub type ScratchBank<T, const N: usize> = Bank<T, N, crate::scratch::policy::Process>;
+pub type ScratchBank<T, const N: usize> = Bank<T, N, mnemosyne_core::region::policy::Process>;

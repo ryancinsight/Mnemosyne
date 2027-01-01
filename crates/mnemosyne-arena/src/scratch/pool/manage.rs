@@ -4,7 +4,7 @@
 use super::super::aligned_vec::Vector;
 use super::super::element::ScratchElement;
 use super::{MAX_POOL_SLOTS, Pool};
-use crate::scratch::policy::Policy;
+use mnemosyne_core::region::policy::Policy;
 
 impl<P: Policy, T: ScratchElement> Pool<T, P> {
     /// Reclaims every slot's storage above its recorded provision.

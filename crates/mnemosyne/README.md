@@ -6,8 +6,12 @@ name is `mnemosyne`; the crates.io package is `mnemosyne-memory`.
 
 ```toml
 [dependencies]
-mnemosyne-memory = "0.18.0-alpha.5"
+mnemosyne-memory = "0.18.0-alpha.6"
 ```
+
+For library-owned buffers use Region, RegionSlice or ByteRegion directly.
+They retain the Mnemosyne policy without replacing the application allocator.
+Only a process owner should install a global allocator.
 
 ```rust
 use mnemosyne::Mnemosyne;
