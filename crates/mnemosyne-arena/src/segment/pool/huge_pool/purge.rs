@@ -19,12 +19,14 @@ impl GlobalHugePool {
     }
 
     pub(crate) unsafe fn purge_counted<B: mnemosyne_core::MemoryBackend>(&self) -> usize {
+        const ALL_NODES_MASK: usize = usize::MAX >> (usize::BITS as usize - NUMA_BUCKETS);
+        const ALL_BUCKETS_MASK: usize = usize::MAX >> (usize::BITS as usize - HUGE_SIZE_BUCKETS);
         let mut released_bytes = 0usize;
         let mut active_nodes = self
             .ever_pushed_nodes
             .value
             .load(core::sync::atomic::Ordering::Acquire)
-            & ((1usize << NUMA_BUCKETS) - 1);
+            & ALL_NODES_MASK;
         while active_nodes != 0 {
             let node = active_nodes.trailing_zeros() as usize;
             active_nodes &= active_nodes - 1;
@@ -41,7 +43,7 @@ impl GlobalHugePool {
                 .ever_pushed_buckets
                 .value
                 .load(core::sync::atomic::Ordering::Acquire)
-                & ((1usize << HUGE_SIZE_BUCKETS) - 1);
+                & ALL_BUCKETS_MASK;
             while active_buckets != 0 {
                 let bucket_idx = active_buckets.trailing_zeros() as usize;
                 active_buckets &= active_buckets - 1;
