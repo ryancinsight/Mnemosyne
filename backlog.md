@@ -1,5 +1,10 @@
 # Backlog
 
+## Copy-on-write [minor] — #498
+
+Keep uniqueness and release ordering inside Shared. Check Coeus storage
+detachment and its metadata traffic with an independent host allocator.
+
 ## Fixed regions [arch]
 
 - [arch] #474 implements [ADR 0016](docs/adr/0016-fixed-regions.md).

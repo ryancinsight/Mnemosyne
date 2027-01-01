@@ -1,5 +1,12 @@
 # Gap Audit
 
+## Shared ownership [minor] — #498
+
+At 8e332baf Coeus needs a separate host reference counter for uniqueness.
+A public regression fails to compile there. Checked projection now rejects a
+second owner and preserves the address after remote release. A Loom case
+checks publication before join. Registry and consumer gates remain open.
+
 ## Region integration on af52258c [arch]
 
 The migration keeps the Core feature selection from #475 and the main

@@ -61,3 +61,26 @@ fn trace() -> tracing::subscriber::DefaultGuard {
             .finish(),
     )
 }
+
+#[test]
+fn unique_observation_acquires_the_other_owners_write_before_join() {
+    let _trace = trace();
+    loom::model(|| {
+        let state = tracing::info_span!("arrange")
+            .in_scope(|| Arc::new((AtomicUsize::new(2), AtomicUsize::new(0))));
+        let remote = state.clone();
+        let writer = thread::spawn(move || {
+            remote.1.store(17, Relaxed);
+            assert!(!count::release(&remote.0));
+        });
+        let exclusive = tracing::info_span!("act").in_scope(|| count::unique(&state.0));
+        tracing::info_span!("assert").in_scope(|| {
+            if exclusive {
+                assert_eq!(state.1.load(Relaxed), 17);
+            }
+            writer.join().expect("writer completes");
+            assert!(count::unique(&state.0));
+            assert!(count::release(&state.0));
+        });
+    });
+}

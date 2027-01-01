@@ -438,7 +438,7 @@ dependencies = [
 
 [[package]]
 name = "mnemosyne-memory"
-version = "0.18.0-alpha.6"
+version = "0.18.0-alpha.7"
 dependencies = [
  "bytemuck",
  "eunomia",

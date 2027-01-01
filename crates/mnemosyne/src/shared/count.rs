@@ -32,3 +32,11 @@ pub(super) fn release(count: &AtomicUsize) -> bool {
     fence(Acquire);
     true
 }
+
+/// The surviving strong handle pins the count above zero. A load of one
+/// acquires earlier owners' releases through the RMW release sequence.
+/// Exclusive access to the sole handle then prevents cloning.
+#[inline]
+pub(super) fn unique(count: &AtomicUsize) -> bool {
+    count.load(Acquire) == 1
+}

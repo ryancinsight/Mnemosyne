@@ -6,7 +6,7 @@ name is `mnemosyne`; the crates.io package is `mnemosyne-memory`.
 
 ```toml
 [dependencies]
-mnemosyne-memory = "0.18.0-alpha.6"
+mnemosyne-memory = "0.18.0-alpha.7"
 ```
 
 For library-owned buffers use Region, RegionSlice or ByteRegion directly.

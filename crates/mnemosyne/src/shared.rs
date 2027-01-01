@@ -4,6 +4,7 @@
 //! No weak observers or mutable projections can outlive the final strong release.
 use core::{marker::PhantomData, ptr::NonNull, sync::atomic};
 
+mod access;
 mod count;
 mod lifetime;
 mod storage;
@@ -23,7 +24,7 @@ struct Block<T> {
 /// ```
 /// use mnemosyne::Shared;
 /// use std::{cell::UnsafeCell, sync::atomic::AtomicPtr};
-/// // Shared ownership only exposes a borrow, even when a pointer guards
+/// // Concurrent ownership only exposes a shared borrow, even when a pointer guards
 /// // interior mutable slots. Moving the handle across unwind is safe.
 /// fn require_unwind<T: std::panic::UnwindSafe>() {}
 /// require_unwind::<Shared<AtomicPtr<UnsafeCell<usize>>>>();
