@@ -11,7 +11,7 @@ mod storage;
 mod traits;
 
 pub use iter::IntoIter;
-pub use storage::AlignedVec;
+pub use storage::{AlignedAllocError, AlignedVec};
 
 use super::element::ScratchElement;
 

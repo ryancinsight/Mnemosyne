@@ -1,8 +1,8 @@
 //! Bounded lock-free pointer registries for live ROCm/HIP allocations.
 
-use core::sync::atomic::{AtomicPtr, Ordering};
+use core::sync::atomic::{AtomicPtr, AtomicUsize, Ordering};
 
-const MAX_TRACKED_ROCM_ALLOCATIONS: usize = 256;
+const MAX_TRACKED_ROCM_ALLOCATIONS: usize = 1024;
 
 const _: () = assert!(MAX_TRACKED_ROCM_ALLOCATIONS.is_power_of_two());
 
@@ -16,6 +16,7 @@ fn slot_index(ptr: *mut u8) -> usize {
 /// the matching runtime entry point.
 pub struct RocmAllocationRegistry {
     slots: [AtomicPtr<u8>; MAX_TRACKED_ROCM_ALLOCATIONS],
+    count: AtomicUsize,
 }
 
 impl RocmAllocationRegistry {
@@ -24,7 +25,22 @@ impl RocmAllocationRegistry {
     pub const fn new() -> Self {
         Self {
             slots: [const { AtomicPtr::new(core::ptr::null_mut()) }; MAX_TRACKED_ROCM_ALLOCATIONS],
+            count: AtomicUsize::new(0),
         }
+    }
+
+    /// Approximate number of live pointers currently tracked in this registry.
+    #[inline]
+    #[must_use]
+    pub fn live_allocations(&self) -> usize {
+        self.count.load(Ordering::Acquire)
+    }
+
+    /// Maximum number of concurrent live pointers this registry can track.
+    #[inline]
+    #[must_use]
+    pub const fn capacity(&self) -> usize {
+        MAX_TRACKED_ROCM_ALLOCATIONS
     }
 }
 
@@ -56,6 +72,7 @@ pub(super) fn register_rocm_ptr_in(registry: &RocmAllocationRegistry, ptr: *mut 
                 )
                 .is_ok()
         {
+            registry.count.fetch_add(1, Ordering::Release);
             return true;
         }
     }
@@ -80,6 +97,7 @@ pub(super) fn unregister_rocm_ptr_in(registry: &RocmAllocationRegistry, ptr: *mu
                 )
                 .is_ok()
         {
+            registry.count.fetch_sub(1, Ordering::Release);
             return true;
         }
     }

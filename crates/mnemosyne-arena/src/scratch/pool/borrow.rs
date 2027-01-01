@@ -169,3 +169,60 @@ impl<T: ScratchElement> ScratchPool<T> {
         }
     }
 }
+
+#[cfg(feature = "eunomia")]
+impl ScratchPool<u8> {
+    /// Borrows a zeroed 64-byte-aligned byte scratch slot and exposes it as
+    /// `&mut [T]` for any non-ZST `T: eunomia::Pod` whose alignment does not
+    /// exceed [`DEFAULT_SCRATCH_ALIGN`](super::super::DEFAULT_SCRATCH_ALIGN).
+    ///
+    /// Lets generic kernels share a single thread-local `ScratchPool<u8>`
+    /// without monomorphizing separate TLS pools per element type.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `T` is zero-sized, requires alignment above
+    /// `DEFAULT_SCRATCH_ALIGN`, or `count * size_of::<T>()` overflows `usize`.
+    #[inline]
+    pub fn with_scratch_as<T: eunomia::Pod, R>(
+        &self,
+        count: usize,
+        f: impl FnOnce(&mut [T]) -> R,
+    ) -> R {
+        assert!(
+            core::mem::size_of::<T>() > 0,
+            "ScratchPool::with_scratch_as does not support zero-sized types"
+        );
+        assert!(
+            core::mem::align_of::<T>() <= super::super::DEFAULT_SCRATCH_ALIGN,
+            "ScratchPool::with_scratch_as alignment {} exceeds DEFAULT_SCRATCH_ALIGN",
+            core::mem::align_of::<T>()
+        );
+        let Some(byte_len) = count.checked_mul(core::mem::size_of::<T>()) else {
+            panic!("ScratchPool::with_scratch_as byte size overflow");
+        };
+        self.borrow_slot::<false, R>(byte_len, |bytes| {
+            let typed: &mut [T] = eunomia::layout::cast_slice_mut(bytes);
+            f(typed)
+        })
+    }
+}
+
+#[cfg(all(test, feature = "eunomia"))]
+mod tests {
+    use super::ScratchPool;
+
+    #[test]
+    fn with_scratch_as_provides_aligned_typed_zeroed_slices() {
+        let pool = ScratchPool::<u8>::new();
+        let sum = pool.with_scratch_as::<f32, f32>(16, |slice| {
+            assert_eq!(slice.len(), 16);
+            assert_eq!(slice.as_ptr().addr() % 64, 0);
+            assert!(slice.iter().all(|&v| v == 0.0));
+            slice[0] = 2.5;
+            slice[15] = 7.5;
+            slice.iter().sum()
+        });
+        assert_eq!(sum, 10.0);
+    }
+}

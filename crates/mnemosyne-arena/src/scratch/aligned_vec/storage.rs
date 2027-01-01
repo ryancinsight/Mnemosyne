@@ -7,6 +7,35 @@
 use super::ScratchElement;
 use core::marker::PhantomData;
 
+/// Error returned by fallible [`AlignedVec`] allocation and reservation methods.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AlignedAllocError {
+    /// Requested element count overflows `usize` or exceeds `isize::MAX` bytes.
+    CapacityOverflow,
+    /// The underlying allocator returned null for `layout`.
+    AllocFailure {
+        /// Requested layout that could not be satisfied.
+        layout: core::alloc::Layout,
+    },
+}
+
+impl core::fmt::Display for AlignedAllocError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::CapacityOverflow => f.write_str("AlignedVec: capacity overflow"),
+            Self::AllocFailure { layout } => write!(
+                f,
+                "AlignedVec: allocation failed (size={}, align={})",
+                layout.size(),
+                layout.align()
+            ),
+        }
+    }
+}
+
+#[cfg(feature = "std")]
+impl std::error::Error for AlignedAllocError {}
+
 /// A growable buffer with guaranteed byte alignment for SIMD operations.
 pub struct AlignedVec<T: ScratchElement> {
     pub(super) ptr: *mut T,
@@ -57,6 +86,64 @@ impl<T: ScratchElement> AlignedVec<T> {
             capacity,
             _phantom: PhantomData,
         }
+    }
+
+    /// Fallible counterpart to [`with_capacity`](Self::with_capacity).
+    ///
+    /// Returns [`AlignedAllocError::CapacityOverflow`] if the layout exceeds
+    /// `isize::MAX` bytes, or [`AlignedAllocError::AllocFailure`] if the
+    /// allocator returns null.
+    #[inline]
+    pub fn try_with_capacity(capacity: usize) -> Result<Self, AlignedAllocError> {
+        if capacity == 0 {
+            return Ok(Self::dangling());
+        }
+        let layout = Self::try_layout_for(capacity)?;
+        // SAFETY: `capacity != 0` and `try_layout_for` clamps byte size to
+        // at least 1, so `layout` is valid for the global allocator. The pointer
+        // is null-checked below before being stored.
+        let ptr = unsafe { alloc::alloc::alloc(layout) } as *mut T;
+        if ptr.is_null() {
+            return Err(AlignedAllocError::AllocFailure { layout });
+        }
+        Ok(Self {
+            ptr,
+            len: 0,
+            capacity,
+            _phantom: PhantomData,
+        })
+    }
+
+    /// Fallibly reserves capacity for at least `additional` more elements
+    /// without initializing them or changing `len`.
+    #[inline]
+    pub fn try_reserve_exact(&mut self, additional: usize) -> Result<(), AlignedAllocError> {
+        let needed = self
+            .len
+            .checked_add(additional)
+            .ok_or(AlignedAllocError::CapacityOverflow)?;
+        if needed <= self.capacity {
+            return Ok(());
+        }
+        let new_layout = Self::try_layout_for(needed)?;
+        let new_ptr = if self.capacity == 0 {
+            // SAFETY: `new_layout` has non-zero size (`try_layout_for` clamps
+            // to `>= 1`); null check precedes storing `new_ptr`.
+            unsafe { alloc::alloc::alloc(new_layout) as *mut T }
+        } else {
+            let old_layout = Self::try_layout_for(self.capacity)?;
+            // SAFETY: `self.ptr` was allocated with `old_layout`, both layouts
+            // share `Self::ALLOCATION_ALIGNMENT`, and `new_layout.size() >= 1`.
+            unsafe {
+                alloc::alloc::realloc(self.ptr as *mut u8, old_layout, new_layout.size()) as *mut T
+            }
+        };
+        if new_ptr.is_null() {
+            return Err(AlignedAllocError::AllocFailure { layout: new_layout });
+        }
+        self.ptr = new_ptr;
+        self.capacity = needed;
+        Ok(())
     }
 
     /// Returns a mutable slice of the initialized elements.
@@ -308,6 +395,18 @@ impl<T: ScratchElement> AlignedVec<T> {
     }
 
     #[inline]
+    pub(super) fn try_layout_for(
+        capacity: usize,
+    ) -> Result<core::alloc::Layout, AlignedAllocError> {
+        let byte_size = capacity
+            .checked_mul(core::mem::size_of::<T>())
+            .ok_or(AlignedAllocError::CapacityOverflow)?;
+        let size = byte_size.max(1);
+        core::alloc::Layout::from_size_align(size, Self::ALLOCATION_ALIGNMENT)
+            .map_err(|_| AlignedAllocError::CapacityOverflow)
+    }
+
+    #[inline]
     pub(super) fn layout_for(capacity: usize) -> core::alloc::Layout {
         let size = capacity.saturating_mul(core::mem::size_of::<T>()).max(1);
         // The only failure is a byte size past `isize::MAX`, which is a
@@ -324,4 +423,32 @@ impl<T: ScratchElement> AlignedVec<T> {
 #[track_caller]
 pub(super) fn capacity_overflow() -> ! {
     panic!("AlignedVec: capacity overflow")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{AlignedAllocError, AlignedVec};
+
+    #[test]
+    fn fallible_constructors_and_reserve_exact() {
+        assert_eq!(
+            AlignedVec::<u64>::try_with_capacity(usize::MAX).err(),
+            Some(AlignedAllocError::CapacityOverflow)
+        );
+        assert_eq!(
+            AlignedVec::<u64>::try_zeroed(usize::MAX).err(),
+            Some(AlignedAllocError::CapacityOverflow)
+        );
+        let mut v = AlignedVec::<u32>::try_with_capacity(0).expect("zero capacity");
+        assert_eq!(v.capacity(), 0);
+        v.try_reserve_exact(8).expect("reserve 8");
+        assert!(v.capacity() >= 8);
+        assert_eq!(
+            v.try_reserve_exact(usize::MAX).err(),
+            Some(AlignedAllocError::CapacityOverflow)
+        );
+        let z = AlignedVec::<u32>::try_zeroed(16).expect("zeroed 16");
+        assert_eq!(z.len(), 16);
+        assert!(z.as_slice().iter().all(|&x| x == 0));
+    }
 }

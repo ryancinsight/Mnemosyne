@@ -27,7 +27,7 @@ pub mod tile_budget;
 pub mod types;
 pub mod validation;
 
-pub use align::{Align, checked_align_up};
+pub use align::{Align, checked_align_up, checked_align_up_u64};
 pub use constants::*;
 pub use domain_budget::{AtomicDomainBudget, DomainBudgetPolicy, DomainPressure, MemoryDomainId};
 pub use kernel_budget::{KernelResourceBudget, OccupancyLimits};

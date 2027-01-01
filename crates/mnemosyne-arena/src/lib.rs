@@ -19,8 +19,8 @@ pub use arena::{
 };
 pub use numa::{bind_segment_to_numa_node, current_numa_node};
 pub use scratch::{
-    AlignedBuf, AlignedVec, DEFAULT_SCRATCH_ALIGN, Drain, IntoIter, ScratchBank, ScratchElement,
-    ScratchPool,
+    AlignedAllocError, AlignedBuf, AlignedVec, DEFAULT_SCRATCH_ALIGN, Drain, IntoIter, ScratchBank,
+    ScratchElement, ScratchPool,
 };
 pub use segment::{
     AcquiredSegment, ArenaMemoryStats, GlobalHugePool, GlobalSegmentPool, HasSegmentPool,
