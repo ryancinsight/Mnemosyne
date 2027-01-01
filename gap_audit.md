@@ -1,5 +1,16 @@
 # Gap Audit
 
+## Core 0.9.2 standalone feature graph [patch]
+
+At 29b98f15 Core selected Themis std through workspace inheritance.
+Melinoe then failed with E0463 on aarch64-unknown-none. A hosted build
+masked this failure. The MSRV job now selects Core alone so hosted
+workspace features cannot supply std. The same target check passes
+with Rust 1.95 and 1.97. Default and minimal hosted suites each pass
+84 tests. The patch comparison passes 223 applicable checks and skips 30.
+The facade still requires std for thread-local storage. Track the separate
+alloc-only region requirement in #474.
+
 ## Incremental release baseline
 
 Reviewed [mnemosyne-memory 0.10.2](crates/mnemosyne/Cargo.toml) at [2326baa3ff15](https://github.com/ryancinsight/Mnemosyne/tree/2326baa3ff1523b7015a77e011ef6c0fd1884986). The exact version appears in the [registry](https://crates.io/crates/mnemosyne-memory/0.10.2).

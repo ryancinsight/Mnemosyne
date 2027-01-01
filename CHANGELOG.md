@@ -1,5 +1,12 @@
 # Changelog
 
+## mnemosyne-memory-core 0.9.2
+
+### Fixed
+
+- [patch] Disabling Core defaults now removes the implicit Themis std
+  feature. Hosted members retain their previous feature selection (#474).
+
 ## Mnemosyne 0.17.0 cohort
 
 ### Breaking

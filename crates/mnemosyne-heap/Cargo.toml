@@ -36,7 +36,7 @@ mnemosyne-prof = { path = "../mnemosyne-prof", version = "0.8.0" }
 # when packaged. `default-features = false, features = ["std"]`
 # matches `mnemosyne-local`/`mnemosyne-arena` so a single themis build is
 # shared by all three.
-themis = { workspace = true }
+themis = { workspace = true, features = ["std"] }
 
 [dev-dependencies]
 # The integration tests reset global options through the gated hook.

@@ -2,6 +2,12 @@
 
 [Atlas v1 dependency backlog and release checklist](docs/atlas-v1-handoffs.md)
 
+## Core 0.9.2 [patch]
+
+- [patch] Verify standalone Core on aarch64-unknown-none from the public
+  registry after release. Keep [#474](https://github.com/ryancinsight/Mnemosyne/issues/474)
+  open for alloc-only region ownership and Moirai integration.
+
 <a id="mnemosyne-stable-qualification"></a>
 ## MNEMOSYNE-STABLE-QUALIFICATION — the version ladder
 
