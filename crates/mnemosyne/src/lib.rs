@@ -12,6 +12,7 @@ extern crate std;
 mod allocator;
 pub mod counting;
 mod options;
+mod region;
 pub mod scratch;
 mod shared;
 mod stats;
@@ -75,6 +76,7 @@ pub use mnemosyne_prof::{
     register_free_hook,
 };
 pub use options::{configure, get_options};
+pub use region::{ByteRegion, Region, RegionError};
 pub use scratch::{
     AlignedBuf, AlignedVec, DEFAULT_SCRATCH_ALIGN, Drain, IntoIter, MAX_POOL_SLOTS, ScratchBank,
     ScratchElement, ScratchPool,

@@ -9,6 +9,26 @@
   `arm_thread_exit_clearing`, and the selector macro calls it, so the
   quick-pointer reset at thread exit is unchanged.
 
+## mnemosyne-memory 0.18.0-alpha.3 — Unreleased
+
+### Added
+
+- [minor] #480 adds `ByteRegion::try_new(bytes, alignment)` for independent
+  byte counts and runtime alignment. Typed regions retain their two-word layout.
+
+## mnemosyne-memory 0.18.0-alpha.2 — Unreleased
+
+### Added
+
+- [minor] `Region<T, MIN_ALIGN>` provides fixed typed storage through
+  Mnemosyne. Empty and zero-sized arrays retain their alignment without
+  an allocation. The caller manages element initialization and destruction.
+
+### Fixed
+
+- [patch] Shared owners now keep the provider base for release when the
+  payload alignment exceeds a segment. Release also runs on unwind (#472).
+
 ## mnemosyne-memory 0.18.0-alpha.1 — Unreleased
 
 ### Added

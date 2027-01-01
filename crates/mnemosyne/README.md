@@ -6,7 +6,7 @@ name is `mnemosyne`; the crates.io package is `mnemosyne-memory`.
 
 ```toml
 [dependencies]
-mnemosyne-memory = "0.18.0-alpha.1"
+mnemosyne-memory = "0.18.0-alpha.3"
 ```
 
 ```rust
@@ -15,6 +15,22 @@ use mnemosyne::Mnemosyne;
 #[global_allocator]
 static ALLOCATOR: Mnemosyne = Mnemosyne;
 ```
+
+## Fixed storage with runtime alignment
+
+Use `ByteRegion::try_new(bytes, alignment)` when the request includes space
+outside an array, such as a page for a measurement lane. For an empty
+array with a nonempty guard, pass the guard size. A zero byte request
+does not allocate. The returned pointer is valid only while the owner
+lives. Initialize before reading and destroy live values before release.
+
+The byte owner retains the original base and requested layout. A typed
+`Region` instead derives its layout from the count and type. Both compute
+the same checked backing layout, including extended alignment, and free
+the provider base. This keeps dynamic alignment out of typed handles.
+Invalid layouts fail before dispatch. Allocation refusal returns
+`RegionError::AllocationFailed`. The region integration test checks both
+boundaries and release from a different thread.
 
 ## Shared ownership without changing the global allocator
 
@@ -31,6 +47,18 @@ The handle is one pointer. A clone increments the strong count without
 allocating. Only shared access is exposed. Strong cycles retain their
 allocations. The final owner may run the destructor on another thread
 when the payload is both Send and Sync.
+
+## Fixed typed storage
+
+`Region::<T>::try_new(count)` reserves uninitialized slots. Use
+`Region::<T, 64>` for a minimum cache alignment of 64 bytes. The owner
+releases storage only. Initialize values before reading and drop live
+values before releasing the region. Never free the slot address directly.
+
+Above segment alignment, the handle retains the original base and derives
+the aligned address inside the allocation. `Shared<T>` uses this same
+storage policy. Large by-value arguments may require a larger thread
+stack independently of heap alignment.
 
 ## What this crate provides
 

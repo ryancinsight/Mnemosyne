@@ -106,4 +106,26 @@ fn provider_owns_count_and_payload_through_last_release() {
         assert_eq!(FREES.load(SeqCst), 3);
         assert_eq!(RELEASED.load(SeqCst), BASE.load(SeqCst));
     });
+    #[cfg(panic = "unwind")]
+    tracing::info_span!("act", payload = "extended_unwind").in_scope(|| {
+        #[repr(align(4194304))]
+        struct Extended(Panicking);
+        // Rust may align even zero-sized by-value temporaries on the
+        // constructor stack. Only a pointer crosses the thread boundary.
+        let owner = std::thread::Builder::new()
+            .stack_size(256 * 1024 * 1024)
+            .spawn(|| Shared::new(Extended(Panicking)))
+            .expect("aligned constructor thread")
+            .join()
+            .expect("construction");
+        let last = owner.clone();
+        drop(owner);
+        let panic = std::thread::spawn(move || drop(last))
+            .join()
+            .expect_err("remote destructor unwinds");
+        assert_eq!(panic.downcast_ref::<&str>(), Some(&"payload destructor"));
+        assert_eq!(ALLOCS.load(SeqCst), 4);
+        assert_eq!(FREES.load(SeqCst), 4);
+        assert_eq!(RELEASED.load(SeqCst), BASE.load(SeqCst));
+    });
 }
