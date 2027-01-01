@@ -6,7 +6,7 @@ name is `mnemosyne`; the crates.io package is `mnemosyne-memory`.
 
 ```toml
 [dependencies]
-mnemosyne-memory = "0.18.0-alpha.2"
+mnemosyne-memory = "0.18.0-alpha.3"
 ```
 
 ```rust
@@ -15,6 +15,22 @@ use mnemosyne::Mnemosyne;
 #[global_allocator]
 static ALLOCATOR: Mnemosyne = Mnemosyne;
 ```
+
+## Fixed storage with runtime alignment
+
+Use `ByteRegion::try_new(bytes, alignment)` when the request includes space
+outside an array, such as a page for a measurement lane. For an empty
+array with a nonempty guard, pass the guard size. A zero byte request
+does not allocate. The returned pointer is valid only while the owner
+lives. Initialize before reading and destroy live values before release.
+
+The byte owner retains the original base and requested layout. A typed
+`Region` instead derives its layout from the count and type. Both compute
+the same checked backing layout, including extended alignment, and free
+the provider base. This keeps dynamic alignment out of typed handles.
+Invalid layouts fail before dispatch. Allocation refusal returns
+`RegionError::AllocationFailed`. The region integration test checks both
+boundaries and release from a different thread.
 
 ## Shared ownership without changing the global allocator
 

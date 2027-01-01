@@ -15,28 +15,37 @@ impl<T, const MIN_ALIGN: usize> Region<T, MIN_ALIGN> {
 
     #[inline]
     pub(super) fn layout(len: usize) -> Result<Layout, RegionError> {
-        let requested = Layout::array::<T>(len)
+        Layout::array::<T>(len)
             .and_then(|layout| layout.align_to(MIN_ALIGN))
-            .map_err(|_| RegionError::InvalidLayout)?;
-        if requested.size() == 0 || Self::ALIGN <= SEGMENT_ALIGN {
-            return Ok(requested);
-        }
-        let padding = Self::ALIGN - SEGMENT_ALIGN;
-        let bytes = requested
-            .size()
-            .checked_add(padding)
-            .ok_or(RegionError::InvalidLayout)?;
-        Layout::from_size_align(bytes, SEGMENT_ALIGN).map_err(|_| RegionError::InvalidLayout)
+            .map_err(|_| RegionError::InvalidLayout)
     }
 
     #[inline]
     pub(crate) fn start(base: NonNull<u8>) -> *mut T {
-        let raw = base.as_ptr();
-        if Self::ALIGN > SEGMENT_ALIGN {
-            // The empty layout's dangling base already meets ALIGN.
-            raw.wrapping_add(raw.align_offset(Self::ALIGN)).cast()
-        } else {
-            raw.cast()
-        }
+        start(base, Self::ALIGN).cast()
+    }
+}
+
+#[inline]
+pub(super) fn backing(requested: Layout) -> Result<Layout, RegionError> {
+    if requested.size() == 0 || requested.align() <= SEGMENT_ALIGN {
+        return Ok(requested);
+    }
+    let padding = requested.align() - SEGMENT_ALIGN;
+    let bytes = requested
+        .size()
+        .checked_add(padding)
+        .ok_or(RegionError::InvalidLayout)?;
+    Layout::from_size_align(bytes, SEGMENT_ALIGN).map_err(|_| RegionError::InvalidLayout)
+}
+
+#[inline]
+pub(super) fn start(base: NonNull<u8>, alignment: usize) -> *mut u8 {
+    let raw = base.as_ptr();
+    if alignment > SEGMENT_ALIGN {
+        // The empty layout's dangling base already meets alignment.
+        raw.wrapping_add(raw.align_offset(alignment))
+    } else {
+        raw
     }
 }
