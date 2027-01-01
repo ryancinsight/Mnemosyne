@@ -26,7 +26,11 @@ fn prefix_ownership_survives_clone_and_unwind() {
     tracing::info_span!("assert").in_scope(|| {
         assert_eq!((data[7].1, copy[7].1), (50, 49));
         assert_ne!(data.as_ptr(), copy.as_ptr());
-        std::thread::scope(|s| s.spawn(move || drop(copy)).join().unwrap());
+        std::thread::scope(|s| {
+            s.spawn(move || drop(copy))
+                .join()
+                .expect("remote destruction must complete")
+        });
         assert_eq!(dropped.load(SeqCst), 13);
         drop(data);
         assert_eq!(dropped.load(SeqCst), 26);
