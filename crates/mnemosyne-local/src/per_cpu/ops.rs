@@ -31,7 +31,7 @@ fn try_alloc_cpu_raw(class: usize) -> *mut u8 {
         return core::ptr::null_mut();
     }
 
-    // Avoid eagerly allocating the 720 KiB per-CPU table before any block has
+    // Avoid eagerly allocating the per-CPU table before any block has
     // ever been freed into it.
     let Some(cache) = PER_CPU_CACHE.try_get() else {
         return core::ptr::null_mut();
@@ -115,7 +115,13 @@ pub fn try_free_cpu(ptr: *mut u8, class: usize, encrypted: bool) -> bool {
     }
 
     let mut cpu_id = get_current_cpu_id();
-    let mut slot: &CpuCacheSlot = &PER_CPU_CACHE.slots[cpu_id];
+    // On allocation failure the caller still owns the block and routes it
+    // to the page-local free list. Never invoke the infallible Deref here.
+    let Some(cache) = PER_CPU_CACHE.try_get_or_init() else {
+        return false;
+    };
+
+    let mut slot: &CpuCacheSlot = &cache.slots[cpu_id];
     let mut refreshed = false;
 
     for _ in 0..2 {
@@ -143,7 +149,7 @@ pub fn try_free_cpu(ptr: *mut u8, class: usize, encrypted: bool) -> bool {
                 let new_cpu_id = refresh_current_cpu_id();
                 if new_cpu_id != cpu_id {
                     cpu_id = new_cpu_id;
-                    slot = &PER_CPU_CACHE.slots[cpu_id];
+                    slot = &cache.slots[cpu_id];
                     refreshed = true;
                     continue;
                 }
@@ -174,7 +180,7 @@ pub fn try_free_cpu(ptr: *mut u8, class: usize, encrypted: bool) -> bool {
                     let new_cpu_id = refresh_current_cpu_id();
                     if new_cpu_id != cpu_id {
                         cpu_id = new_cpu_id;
-                        slot = &PER_CPU_CACHE.slots[cpu_id];
+                        slot = &cache.slots[cpu_id];
                     }
                     refreshed = true;
                 } else {

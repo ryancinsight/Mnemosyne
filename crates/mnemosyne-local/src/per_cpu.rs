@@ -7,6 +7,7 @@
 
 mod ops;
 mod state;
+mod storage;
 #[cfg(test)]
 mod tests;
 mod types;
