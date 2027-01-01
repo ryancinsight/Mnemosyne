@@ -17,7 +17,7 @@ Melinoe then failed with E0463 on aarch64-unknown-none. A hosted build
 masked this failure. The MSRV job now selects Core alone so hosted
 workspace features cannot supply std. The same target check passes
 with Rust 1.95 and 1.97. Default and minimal hosted suites each pass
-84 tests. The patch comparison passes 223 applicable checks and skips 30.
+84 tests. The patch comparison passes 229 applicable checks and skips 31.
 The facade still requires std for thread-local storage. Track the separate
 alloc-only region requirement in #474.
 
