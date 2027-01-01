@@ -54,7 +54,8 @@ impl TaggedSegmentStack {
         self.state.len()
     }
 
-    /// Splices a pre-linked chain onto the stack and adds `len` to the count.
+    /// Splices a pre-linked chain onto the stack and adds `len` to the count,
+    /// returning whether the stack transitioned from empty (`0 -> >=1`).
     ///
     /// The single publishing path behind every push form: a lone segment is
     /// just the `head == tail`, `len == 1` chain, so the tag and ordering
@@ -65,7 +66,7 @@ impl TaggedSegmentStack {
     /// The caller must hold this stack's `mutation_lock`, and `head`/`tail`
     /// must satisfy [`Self::push_chain`]'s contract.
     #[inline]
-    unsafe fn splice_locked(&self, head: *mut Segment, tail: *mut Segment, len: usize) {
+    unsafe fn splice_locked(&self, head: *mut Segment, tail: *mut Segment, len: usize) -> bool {
         debug_assert!(!head.is_null() && !tail.is_null() && len >= 1);
         // `mutation_lock` serializes every stack mutation, so a plain load +
         // Release store replaces the redundant CAS loop and `fetch_add` RMW.
@@ -83,6 +84,7 @@ impl TaggedSegmentStack {
         self.state.head.store(next, Ordering::Release);
         let count = self.state.count.load(Ordering::Relaxed);
         self.state.count.store(count + len, Ordering::Release);
+        count == 0
     }
 
     /// Pushes `segment` onto the stack and increments the count.
@@ -96,7 +98,19 @@ impl TaggedSegmentStack {
     #[inline]
     pub(crate) unsafe fn push(&self, segment: *mut Segment) {
         // SAFETY: a lone segment is a one-node chain (head == tail, len == 1).
-        unsafe { self.push_chain(segment, segment, 1) }
+        unsafe { self.push_chain_with(segment, segment, 1, || {}) }
+    }
+
+    /// [`Self::push`] invoking `on_non_empty` under `mutation_lock` when the
+    /// stack transitions from empty to non-empty.
+    ///
+    /// # Safety
+    ///
+    /// As [`Self::push`]; `on_non_empty` must not re-enter this stack.
+    #[inline]
+    pub(crate) unsafe fn push_with(&self, segment: *mut Segment, on_non_empty: impl FnOnce()) {
+        // SAFETY: a lone segment is a one-node chain (head == tail, len == 1).
+        unsafe { self.push_chain_with(segment, segment, 1, on_non_empty) }
     }
 
     /// Pushes `segment` unless the lifetime lock is busy, reporting whether it
@@ -106,10 +120,27 @@ impl TaggedSegmentStack {
     ///
     /// As [`Self::push`]; ownership transfers to the stack only when this
     /// returns `true`.
+    #[cfg(test)]
     #[inline]
     pub(crate) unsafe fn try_push(&self, segment: *mut Segment) -> bool {
         // SAFETY: forwarded — a lone segment is a one-node chain.
-        unsafe { self.try_push_chain(segment, segment, 1) }
+        unsafe { self.try_push_chain_with(segment, segment, 1, || {}) }
+    }
+
+    /// [`Self::try_push`] invoking `on_non_empty` under `mutation_lock` when
+    /// the stack transitions from empty to non-empty.
+    ///
+    /// # Safety
+    ///
+    /// As [`Self::try_push`]; `on_non_empty` must not re-enter this stack.
+    #[inline]
+    pub(crate) unsafe fn try_push_with(
+        &self,
+        segment: *mut Segment,
+        on_non_empty: impl FnOnce(),
+    ) -> bool {
+        // SAFETY: forwarded — a lone segment is a one-node chain.
+        unsafe { self.try_push_chain_with(segment, segment, 1, on_non_empty) }
     }
 
     /// Pushes a pre-linked chain of `len` segments in a single tagged CAS and
@@ -130,9 +161,29 @@ impl TaggedSegmentStack {
     /// node. Ownership of every chain node transfers to the stack.
     #[inline]
     pub(crate) unsafe fn push_chain(&self, head: *mut Segment, tail: *mut Segment, len: usize) {
+        // SAFETY: forwarded contract.
+        unsafe { self.push_chain_with(head, tail, len, || {}) };
+    }
+
+    /// [`Self::push_chain`] invoking `on_non_empty` under `mutation_lock` when
+    /// the stack transitions from empty to non-empty.
+    ///
+    /// # Safety
+    ///
+    /// As [`Self::push_chain`]; `on_non_empty` must not re-enter this stack.
+    #[inline]
+    pub(crate) unsafe fn push_chain_with(
+        &self,
+        head: *mut Segment,
+        tail: *mut Segment,
+        len: usize,
+        on_non_empty: impl FnOnce(),
+    ) {
         let _guard = self.mutation_lock.lock();
         // SAFETY: forwarded contract, with the lock held by the guard above.
-        unsafe { self.splice_locked(head, tail, len) };
+        if unsafe { self.splice_locked(head, tail, len) } {
+            on_non_empty();
+        }
     }
 
     /// Chain form of [`Self::try_push`].
@@ -148,11 +199,31 @@ impl TaggedSegmentStack {
         tail: *mut Segment,
         len: usize,
     ) -> bool {
+        // SAFETY: forwarded contract.
+        unsafe { self.try_push_chain_with(head, tail, len, || {}) }
+    }
+
+    /// [`Self::try_push_chain`] invoking `on_non_empty` under `mutation_lock`
+    /// when the stack transitions from empty to non-empty.
+    ///
+    /// # Safety
+    ///
+    /// As [`Self::try_push_chain`]; `on_non_empty` must not re-enter this stack.
+    #[inline]
+    pub(crate) unsafe fn try_push_chain_with(
+        &self,
+        head: *mut Segment,
+        tail: *mut Segment,
+        len: usize,
+        on_non_empty: impl FnOnce(),
+    ) -> bool {
         let Some(_guard) = self.mutation_lock.try_lock() else {
             return false;
         };
         // SAFETY: forwarded contract, with the lock held by the guard above.
-        unsafe { self.splice_locked(head, tail, len) };
+        if unsafe { self.splice_locked(head, tail, len) } {
+            on_non_empty();
+        }
         true
     }
 
@@ -162,15 +233,23 @@ impl TaggedSegmentStack {
         self.state.bytes()
     }
 
-    /// Pushes `segment` and adds `bytes` under the stack's lifetime lock.
+    /// Pushes `segment` and adds `bytes` under the stack's lifetime lock,
+    /// invoking `on_non_empty` under the lock on an empty-to-non-empty
+    /// transition.
     ///
     /// # Safety
     ///
-    /// As [`Self::push`]; `bytes` must equal the segment's retained mapping size.
+    /// As [`Self::push`]; `bytes` must equal the segment's retained mapping
+    /// size, and `on_non_empty` must not re-enter this stack.
     #[inline]
-    pub(crate) unsafe fn push_with_bytes(&self, segment: *mut Segment, bytes: usize) {
+    pub(crate) unsafe fn push_with_bytes_and(
+        &self,
+        segment: *mut Segment,
+        bytes: usize,
+        on_non_empty: impl FnOnce(),
+    ) {
         // SAFETY: forwarded — a lone segment is a one-node chain.
-        unsafe { self.push_chain_with_bytes(segment, segment, 1, bytes) };
+        unsafe { self.push_chain_with_bytes_and(segment, segment, 1, bytes, on_non_empty) };
     }
 
     /// Pushes a pre-linked chain of `len` segments and adds `bytes` under the
@@ -178,22 +257,27 @@ impl TaggedSegmentStack {
     ///
     /// # Safety
     ///
-    /// As [`Self::push_chain`]; `bytes` must equal the sum of the chain's sizes.
+    /// As [`Self::push_chain`]; `bytes` must equal the sum of the chain's sizes,
+    /// and `on_non_empty` must not re-enter this stack.
     #[inline]
-    pub(crate) unsafe fn push_chain_with_bytes(
+    pub(crate) unsafe fn push_chain_with_bytes_and(
         &self,
         head: *mut Segment,
         tail: *mut Segment,
         len: usize,
         bytes: usize,
+        on_non_empty: impl FnOnce(),
     ) {
         let _guard = self.mutation_lock.lock();
         // SAFETY: forwarded contract, with the lock held by the guard above.
-        unsafe { self.splice_locked(head, tail, len) };
+        let became_non_empty = unsafe { self.splice_locked(head, tail, len) };
         let current_bytes = self.state.bytes.load(Ordering::Relaxed);
         self.state
             .bytes
             .store(current_bytes + bytes, Ordering::Relaxed);
+        if became_non_empty {
+            on_non_empty();
+        }
     }
 
     /// Pops the head segment, returning null when empty, decrementing the count
@@ -204,18 +288,27 @@ impl TaggedSegmentStack {
     /// against stale head state but is not treated as a reclamation mechanism.
     #[inline]
     pub(crate) fn pop(&self) -> *mut Segment {
-        self.pop_inner::<false>()
+        self.pop_inner_with::<false>(|| {})
+    }
+
+    /// [`Self::pop`] invoking `on_empty` under `mutation_lock` when the pop
+    /// drains the stack to zero.
+    #[inline]
+    pub(crate) fn pop_with(&self, on_empty: impl FnOnce()) -> *mut Segment {
+        self.pop_inner_with::<false>(on_empty)
     }
 
     /// Pops the head segment and subtracts its `huge_mapping_bytes` while
-    /// holding `mutation_lock`, preventing underflow races with `take_all_with_bytes`.
+    /// holding `mutation_lock`, preventing underflow races with
+    /// `take_all_with_bytes`, and invokes `on_empty` under the lock when
+    /// drained to zero.
     #[inline]
-    pub(crate) fn pop_with_bytes(&self) -> *mut Segment {
-        self.pop_inner::<true>()
+    pub(crate) fn pop_with_bytes_and(&self, on_empty: impl FnOnce()) -> *mut Segment {
+        self.pop_inner_with::<true>(on_empty)
     }
 
     #[inline]
-    fn pop_inner<const TRACK_BYTES: bool>(&self) -> *mut Segment {
+    fn pop_inner_with<const TRACK_BYTES: bool>(&self, on_empty: impl FnOnce()) -> *mut Segment {
         // Lock-free empty pre-check avoids spinning/acquiring `mutation_lock`
         // across empty NUMA buckets on cold pool misses.
         if self.state.count.load(Ordering::Acquire) == 0 {
@@ -236,7 +329,8 @@ impl TaggedSegmentStack {
         let next = TaggedHead::tagged_successor(next_ptr, current);
         self.state.head.store(next, Ordering::Release);
         let count = self.state.count.load(Ordering::Relaxed);
-        self.state.count.store(count - 1, Ordering::Release);
+        let new_count = count - 1;
+        self.state.count.store(new_count, Ordering::Release);
         if TRACK_BYTES {
             // SAFETY: `current_ptr` was detached under `mutation_lock`.
             let bytes = unsafe { (*current_ptr).huge_mapping_bytes.get() };
@@ -244,6 +338,9 @@ impl TaggedSegmentStack {
             self.state
                 .bytes
                 .store(current_bytes - bytes, Ordering::Relaxed);
+        }
+        if new_count == 0 {
+            on_empty();
         }
         // SAFETY: `current_ptr` is now exclusively owned by this thread.
         unsafe {
@@ -255,16 +352,19 @@ impl TaggedSegmentStack {
     }
 
     /// Walks and unlinks the first segment satisfying `fits` under a single
-    /// `mutation_lock` acquisition, avoiding per-reject pop/re-push cycles.
+    /// `mutation_lock` acquisition, avoiding per-reject pop/re-push cycles, and
+    /// invokes `on_empty` under the lock when drained to zero.
     ///
     /// # Safety
     ///
     /// `fits` receives a live segment pinned by `mutation_lock` and must not
-    /// mutate stack links or re-enter this stack.
+    /// mutate stack links or re-enter this stack. `on_empty` must not re-enter
+    /// this stack.
     #[inline]
-    pub(crate) unsafe fn pop_first_matching<const TRACK_BYTES: bool>(
+    pub(crate) unsafe fn pop_first_matching_with<const TRACK_BYTES: bool>(
         &self,
         fits: &impl Fn(*mut Segment) -> bool,
+        on_empty: impl FnOnce(),
     ) -> *mut Segment {
         if self.state.count.load(Ordering::Acquire) == 0 {
             return core::ptr::null_mut();
@@ -286,7 +386,8 @@ impl TaggedSegmentStack {
                     unsafe { (*prev).next_free_segment.store(next, Ordering::Relaxed) };
                 }
                 let count = self.state.count.load(Ordering::Relaxed);
-                self.state.count.store(count - 1, Ordering::Release);
+                let new_count = count - 1;
+                self.state.count.store(new_count, Ordering::Release);
                 if TRACK_BYTES {
                     // SAFETY: `node` is detached under `mutation_lock`.
                     let bytes = unsafe { (*node).huge_mapping_bytes.get() };
@@ -294,6 +395,9 @@ impl TaggedSegmentStack {
                     self.state
                         .bytes
                         .store(current_bytes - bytes, Ordering::Relaxed);
+                }
+                if new_count == 0 {
+                    on_empty();
                 }
                 // SAFETY: `node` is now exclusively owned by this thread.
                 unsafe {
@@ -313,20 +417,37 @@ impl TaggedSegmentStack {
     /// null) and the prior count, leaving the stack empty.
     #[inline]
     pub(crate) fn take_all(&self) -> (*mut Segment, usize) {
+        self.take_all_with(|| {})
+    }
+
+    /// [`Self::take_all`] invoking `on_empty` under `mutation_lock` when the
+    /// detached chain was non-empty.
+    #[inline]
+    pub(crate) fn take_all_with(&self, on_empty: impl FnOnce()) -> (*mut Segment, usize) {
         let _guard = self.mutation_lock.lock();
         let head = TaggedHead::ptr(self.state.head.swap_null(Ordering::Acquire));
         let count = self.state.count.swap(0, Ordering::Relaxed);
+        if count > 0 {
+            on_empty();
+        }
         (head, count)
     }
 
     /// Detaches the entire chain along with its prior count and byte total
-    /// under one lock acquisition, leaving head, count, and bytes at zero.
+    /// under one lock acquisition, leaving head, count, and bytes at zero, and
+    /// invokes `on_empty` under the lock when `count > 0`.
     #[inline]
-    pub(crate) fn take_all_with_bytes(&self) -> (*mut Segment, usize, usize) {
+    pub(crate) fn take_all_with_bytes_and(
+        &self,
+        on_empty: impl FnOnce(),
+    ) -> (*mut Segment, usize, usize) {
         let _guard = self.mutation_lock.lock();
         let head = TaggedHead::ptr(self.state.head.swap_null(Ordering::Acquire));
         let count = self.state.count.swap(0, Ordering::Relaxed);
         let bytes = self.state.bytes.swap(0, Ordering::Relaxed);
+        if count > 0 {
+            on_empty();
+        }
         (head, count, bytes)
     }
 }

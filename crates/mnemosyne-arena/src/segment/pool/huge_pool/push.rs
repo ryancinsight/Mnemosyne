@@ -2,6 +2,7 @@
 //! free huge mapping to its NUMA-node size bucket when the advisory budgets
 //! permit.
 
+use super::super::node_huge_bucket::band_bit;
 use super::super::numa_bucket::{bucket_index as numa_bucket, bucket_slot};
 use super::GlobalHugePool;
 use super::bucket::{huge_bucket_band, huge_bucket_index};
@@ -25,9 +26,9 @@ impl GlobalHugePool {
             return false;
         }
 
-        let node = numa_bucket(numa_node);
+        let node_slot = bucket_slot(numa_bucket(numa_node));
         let bucket_idx = huge_bucket_index(size);
-        let pool_node = &self.nodes[bucket_slot(node)];
+        let pool_node = &self.nodes[node_slot];
         let bucket = &pool_node.buckets[bucket_idx];
         let band = huge_bucket_band(size, bucket_idx);
 
@@ -44,36 +45,9 @@ impl GlobalHugePool {
             return false;
         }
 
-        // Mark node and bucket active once (monotone bitmasks) before
-        // publishing counts so concurrent stealers and purges never miss them.
-        let node_bit = 1usize << bucket_slot(node);
-        if (self
-            .ever_pushed_nodes
-            .value
-            .load(core::sync::atomic::Ordering::Relaxed)
-            & node_bit)
-            == 0
-        {
-            self.ever_pushed_nodes
-                .value
-                .fetch_or(node_bit, core::sync::atomic::Ordering::Release);
-        }
-        let bucket_bit = 1usize << bucket_idx;
-        if (pool_node
-            .ever_pushed_buckets
-            .value
-            .load(core::sync::atomic::Ordering::Relaxed)
-            & bucket_bit)
-            == 0
-        {
-            pool_node
-                .ever_pushed_buckets
-                .value
-                .fetch_or(bucket_bit, core::sync::atomic::Ordering::Release);
-        }
-
-        // Publish totals before `bucket.push` so the stack lock's Release orders
-        // these increments before any concurrent `pop` or `purge` subtracts them.
+        // Publish totals before `bucket.push_with` so the stack lock's Release
+        // orders these increments before any concurrent `pop` or `purge`
+        // observes the published band/node bit or subtracts them.
         pool_node
             .total_count
             .value
@@ -82,10 +56,14 @@ impl GlobalHugePool {
             .total_bytes
             .value
             .fetch_add(size, core::sync::atomic::Ordering::Relaxed);
+        let node_bit = 1usize << node_slot;
+        let bit = band_bit(bucket_idx, band);
         // SAFETY: by this function's contract, ownership of `segment`
         // transfers to the pool on a successful cache insertion.
         unsafe {
-            bucket.push(segment, band);
+            bucket.push_with(segment, band, || {
+                pool_node.mark_band_non_empty(bit, &self.non_empty_nodes, node_bit);
+            });
         }
         true
     }

@@ -318,3 +318,111 @@ fn huge_pool_purge_retains_segments_when_unmap_returns_false() {
     // SAFETY: `recovered` came from `Box::into_raw` and is reclaimed once here.
     unsafe { drop(Box::from_raw(recovered)) };
 }
+
+#[test]
+fn segment_pool_exact_non_empty_bitmask_clears_on_drain_and_take_all() {
+    let pool = GlobalSegmentPool::new();
+    assert_eq!(pool.non_empty_nodes_mask(), 0);
+
+    let seg0 = boxed_huge_segment(0x10_000, 0);
+    let seg1 = boxed_huge_segment(0x20_000, 0);
+    let seg2 = boxed_huge_segment(0x30_000, 0);
+    // SAFETY: freshly boxed exclusive segments.
+    unsafe {
+        (*seg0).numa_node = NumaNodeId::new(1);
+        (*seg1).numa_node = NumaNodeId::new(1);
+        (*seg2).numa_node = NumaNodeId::new(3);
+        pool.push_unbounded(seg0);
+        assert_eq!(pool.non_empty_nodes_mask(), 1usize << 1);
+        pool.push_unbounded(seg1);
+        assert_eq!(pool.non_empty_nodes_mask(), 1usize << 1);
+        pool.push_unbounded(seg2);
+        assert_eq!(pool.non_empty_nodes_mask(), (1usize << 1) | (1usize << 3));
+    }
+
+    // Popping one from node 1 leaves node 1 bit set; draining node 1 via take_all clears only bit 1.
+    let (_head, detached) = pool.take_all_node(1);
+    assert_eq!(detached, 2);
+    assert_eq!(pool.non_empty_nodes_mask(), 1usize << 3);
+
+    // Popping the final remote segment (node 3) clears bit 3 to zero.
+    let popped = pool.pop().expect("node 3 segment must be stolen");
+    assert_eq!(popped, seg2);
+    assert_eq!(pool.non_empty_nodes_mask(), 0);
+
+    // SAFETY: each boxed segment was detached/popped above and is freed once.
+    unsafe {
+        drop(Box::from_raw(seg0));
+        drop(Box::from_raw(seg1));
+        drop(Box::from_raw(seg2));
+    }
+}
+
+#[test]
+fn huge_pool_exact_non_empty_bitmasks_clear_across_bands_and_nodes_under_contention() {
+    const THREADS: usize = 6;
+    const ITERS: usize = 5_000;
+    // Two bands in bucket 1 (Lower: 20 KiB, Upper: 32 KiB) and one in bucket 2 (64 KiB)
+    // spread across two NUMA nodes to exercise multi-band node-bit transitions.
+    const SIZES: [usize; 3] = [20 * 1024, 32 * 1024, 64 * 1024];
+    let pool = Arc::new(GlobalHugePool::new());
+    assert_eq!(pool.non_empty_nodes_bits(), 0);
+
+    let mut originals = Vec::with_capacity(THREADS * SIZES.len());
+    for t in 0..THREADS {
+        let node = NumaNodeId::new((t % 2) as u32);
+        for (i, &size) in SIZES.iter().enumerate() {
+            let seg = boxed_huge_segment(0x100_000 + (t * 4 + i) * 0x10_000, size);
+            originals.push((seg, size, node));
+            // SAFETY: freshly boxed exclusive segment.
+            unsafe { assert!(pool.try_push(seg, node)) };
+        }
+    }
+    assert_eq!(pool.non_empty_nodes_bits(), 0b11);
+    assert_ne!(pool.non_empty_bands_bits(0), 0);
+    assert_ne!(pool.non_empty_bands_bits(1), 0);
+
+    let barrier = Arc::new(Barrier::new(THREADS));
+    let mut handles = Vec::with_capacity(THREADS);
+    for t in 0..THREADS {
+        let pool = Arc::clone(&pool);
+        let barrier = Arc::clone(&barrier);
+        handles.push(thread::spawn(move || {
+            let node = NumaNodeId::new((t % 2) as u32);
+            let req = SIZES[t % SIZES.len()];
+            barrier.wait();
+            for _ in 0..ITERS {
+                // SAFETY: popped segment is exclusively owned until re-pushed.
+                if let Some(seg) = unsafe { pool.pop(req, node) } {
+                    // SAFETY: re-push returns ownership to the pool.
+                    unsafe { assert!(pool.try_push(seg, node)) };
+                }
+            }
+        }));
+    }
+    for h in handles {
+        h.join().expect("worker panicked");
+    }
+
+    // Drain every segment using the smallest size first (respecting fit cap) and verify masks return to 0.
+    let mut recovered = HashSet::with_capacity(originals.len());
+    for &req in &SIZES {
+        for node_id in [NumaNodeId::new(0), NumaNodeId::new(1)] {
+            // SAFETY: single-threaded drain after all workers joined.
+            while let Some(seg) = unsafe { pool.pop(req, node_id) } {
+                assert!(recovered.insert(seg));
+            }
+        }
+    }
+    assert_eq!(recovered.len(), originals.len());
+    assert_eq!(pool.retained_blocks(), 0);
+    assert_eq!(pool.non_empty_bands_bits(0), 0);
+    assert_eq!(pool.non_empty_bands_bits(1), 0);
+    assert_eq!(pool.non_empty_nodes_bits(), 0);
+
+    for (seg, _, _) in originals {
+        assert!(recovered.contains(&seg));
+        // SAFETY: each original was boxed once and drained once above.
+        unsafe { drop(Box::from_raw(seg)) };
+    }
+}

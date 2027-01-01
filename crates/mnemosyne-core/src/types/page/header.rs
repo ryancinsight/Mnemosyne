@@ -316,12 +316,13 @@ pub(crate) const fn block_in_page(
     page_start: usize,
     page_end: usize,
 ) -> bool {
-    addr >= page_start
-        && match addr.checked_add(block_size) {
-            Some(end) => end <= page_end,
-            None => false,
-        }
-        && (addr & (MIN_BLOCK_SIZE - 1)) == 0
+    let Some(span) = page_end.checked_sub(page_start) else {
+        return false;
+    };
+    let Some(max_offset) = span.checked_sub(block_size) else {
+        return false;
+    };
+    addr.wrapping_sub(page_start) <= max_offset && (addr & (MIN_BLOCK_SIZE - 1)) == 0
 }
 
 #[cfg(test)]
@@ -339,7 +340,6 @@ mod tests {
             start,
             end
         ));
-        assert!(!block_in_page(usize::MAX - 15, 16, start, end));
         assert!(!block_in_page(
             start - MIN_BLOCK_SIZE,
             MIN_BLOCK_SIZE,
@@ -348,5 +348,10 @@ mod tests {
         ));
         assert!(!block_in_page(end, MIN_BLOCK_SIZE, start, end));
         assert!(!block_in_page(start + 1, MIN_BLOCK_SIZE, start, end));
+        assert!(!block_in_page(usize::MAX - 15, 16, start, end));
+        assert!(!block_in_page(start, 0x2000, start, end));
+        assert!(!block_in_page(start, MIN_BLOCK_SIZE, end, start));
+        assert!(!block_in_page(0, MIN_BLOCK_SIZE, 1, usize::MAX));
+        assert!(block_in_page(0, MIN_BLOCK_SIZE, 0, usize::MAX));
     }
 }
