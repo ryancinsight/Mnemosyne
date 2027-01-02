@@ -131,8 +131,11 @@ impl<P: AllocPolicy, B: HasSegmentPool + LocalAllocatorSelector<B>, const N: usi
         self.try_acquire_from(start)
     }
 
-    /// Acquires an exclusive shard lease, rotating across shards with bounded
-    /// spin backoff until a shard becomes available.
+    /// Acquires an exclusive shard lease, rotating across shards and spinning
+    /// with [`core::hint::spin_loop`] until a shard becomes available.
+    ///
+    /// Callers in `std` environments that want yielding or bounded backoff
+    /// should poll [`Self::try_acquire`] instead.
     #[inline]
     #[must_use]
     pub fn acquire(&self) -> ShardLease<'_, P, B> {
@@ -247,6 +250,15 @@ impl<P: AllocPolicy, B: HasSegmentPool + LocalAllocatorSelector<B>, const N: usi
 ///
 /// Intentionally `!Send + !Sync` so a single lease cannot be transferred or
 /// shared across threads while its shard is marked busy.
+///
+/// ```compile_fail
+/// use mnemosyne_backend::MemoryBackendWrapper as Backend;
+/// use mnemosyne_core::StandardPolicy;
+/// use mnemosyne_heap::ShardLease;
+///
+/// fn assert_send<T: Send>() {}
+/// assert_send::<ShardLease<'_, StandardPolicy, Backend>>();
+/// ```
 pub struct ShardLease<'a, P: AllocPolicy, B: HasSegmentPool + LocalAllocatorSelector<B>> {
     shard: &'a CacheAlignedShard<P, B>,
     shard_index: usize,

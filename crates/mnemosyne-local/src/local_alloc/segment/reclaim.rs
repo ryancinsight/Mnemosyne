@@ -147,10 +147,13 @@ impl<B: HasSegmentPool> ThreadAllocator<B> {
                     // `OccupiedPageBits` skips bit 0, so every `i` lies in
                     // `1..PAGES_PER_SEGMENT`.
                     for i in OccupiedPageBits::new((*curr).page_occupied_mask) {
+                        let span = usize::from((*curr).pages[i].page_span)
+                            .max(1)
+                            .min(mnemosyne_core::constants::PAGES_PER_SEGMENT - i);
                         core::ptr::write_bytes(
                             Page::page_start_in_segment(curr, i),
                             byte,
-                            mnemosyne_core::constants::ALLOC_PAGE_BYTES,
+                            span * mnemosyne_core::constants::ALLOC_PAGE_BYTES,
                         );
                     }
                 }
@@ -314,7 +317,7 @@ impl<B: HasSegmentPool> ThreadAllocator<B> {
                         && (*pg).list_state == crate::local_alloc::medium::MEDIUM_LIST_LIVE
                     {
                         let span = (*pg).page_span as usize;
-                        if span > 0 {
+                        if crate::local_alloc::medium::valid_medium_run(i, span) {
                             let run_mask = crate::local_alloc::medium::page_range_mask(i, i + span);
                             (*segment).page_occupied_mask &= !run_mask;
                             (*segment).page_zeroed_mask &= !run_mask;
@@ -373,7 +376,7 @@ impl<B: HasSegmentPool> ThreadAllocator<B> {
                     let list_state = (*pg).list_state;
                     if list_state == crate::local_alloc::medium::MEDIUM_LIST_FREE {
                         let span = (*pg).page_span as usize;
-                        if span > 0
+                        if crate::local_alloc::medium::valid_medium_run(i, span)
                             && mnemosyne_arena::reset_page_run_in_segment::<B>(curr, i, span, false)
                         {
                             let run_mask = crate::local_alloc::medium::page_range_mask(i, i + span);
@@ -473,7 +476,7 @@ unsafe fn unlink_segment_pages<B: HasSegmentPool>(
             // SAFETY: list_state 5 means `pg` is linked in `medium_free_runs`.
             unsafe {
                 let span = (*pg).page_span as usize;
-                if span > 0 {
+                if crate::local_alloc::medium::valid_medium_run(i, span) {
                     alloc.unlink_medium_free_run(pg, span);
                     (*segment).medium_page_mask &=
                         !crate::local_alloc::medium::page_range_mask(i, i + span);
@@ -489,7 +492,7 @@ unsafe fn unlink_segment_pages<B: HasSegmentPool>(
             let pg = &raw mut (*segment).pages[i];
             if (*pg).list_state == crate::local_alloc::medium::MEDIUM_LIST_LIVE {
                 let span = (*pg).page_span as usize;
-                if span > 0 {
+                if crate::local_alloc::medium::valid_medium_run(i, span) {
                     (*segment).medium_page_mask &=
                         !crate::local_alloc::medium::page_range_mask(i, i + span);
                 }

@@ -210,13 +210,13 @@ fn test_medium_slab_metadata_corruption_aborts_process() {
         return;
     }
 
-    let current_exe = env::current_exe().unwrap();
+    let current_exe = env::current_exe().expect("current test executable path");
     let output = Command::new(current_exe)
         .arg("tests::corruption::test_medium_slab_metadata_corruption_aborts_process")
         .arg("--exact")
         .env("RUN_MEDIUM_SLAB_METADATA_CORRUPTION_ABORT_TEST", "1")
         .output()
-        .unwrap();
+        .expect("spawn subprocess for medium corruption abort test");
 
     if output.status.success() {
         std::println!(

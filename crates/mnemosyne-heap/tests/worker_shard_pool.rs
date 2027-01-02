@@ -116,3 +116,34 @@ fn maintenance_wake_bits_and_signal_all() {
     }
     assert_eq!(pool.stats().sweep_count, 7);
 }
+
+#[test]
+fn shard_lease_realloc_preserves_payload_across_grow_and_shrink() {
+    let pool: WorkerShardPool<StandardPolicy, Backend, 2> = WorkerShardPool::new();
+    let small = Layout::from_size_align(48, 16).expect("small layout");
+    let grown = Layout::from_size_align(512, 16).expect("grown layout");
+    let shrunk = Layout::from_size_align(64, 16).expect("shrunk layout");
+
+    let lease = pool.acquire_preferred(0);
+    let p = lease.alloc(small);
+    assert!(!p.is_null());
+    // SAFETY: `p` is live and holds at least `small.size()` bytes on this shard.
+    unsafe {
+        for i in 0..small.size() {
+            p.add(i).write((i as u8).wrapping_mul(3).wrapping_add(7));
+        }
+        let usable = mnemosyne_local::usable_size(p);
+        let p = lease.realloc(p, small, grown, usable);
+        assert!(!p.is_null());
+        for i in 0..small.size() {
+            assert_eq!(p.add(i).read(), (i as u8).wrapping_mul(3).wrapping_add(7));
+        }
+        let usable = mnemosyne_local::usable_size(p);
+        let p = lease.realloc(p, grown, shrunk, usable);
+        assert!(!p.is_null());
+        for i in 0..small.size() {
+            assert_eq!(p.add(i).read(), (i as u8).wrapping_mul(3).wrapping_add(7));
+        }
+        lease.free(p);
+    }
+}

@@ -377,7 +377,8 @@ impl<B: HasSegmentPool> ThreadAllocator<B> {
                             if (medium_mask & bit) != 0 {
                                 let state = (*page_ptr).list_state;
                                 let span = (*page_ptr).page_span as usize;
-                                if state == crate::local_alloc::medium::MEDIUM_LIST_LIVE && span > 0
+                                if state == crate::local_alloc::medium::MEDIUM_LIST_LIVE
+                                    && crate::local_alloc::medium::valid_medium_run(i, span)
                                 {
                                     let run_mask =
                                         crate::local_alloc::medium::page_range_mask(i, i + span);
@@ -397,7 +398,7 @@ impl<B: HasSegmentPool> ThreadAllocator<B> {
                                         );
                                     }
                                 } else if state == crate::local_alloc::medium::MEDIUM_LIST_FREE
-                                    && span > 0
+                                    && crate::local_alloc::medium::valid_medium_run(i, span)
                                 {
                                     self.push_medium_free_run(
                                         seg_ptr,

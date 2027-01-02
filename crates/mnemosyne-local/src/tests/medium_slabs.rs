@@ -228,17 +228,36 @@ fn orphaned_medium_slab_survives_adoption_without_tail_corruption() {
     .expect("orphan producer panicked");
 
     let med = med_send.0;
-    // Allocate a burst of small blocks so the adopter exercises orphan adoption
-    // if eligible without touching medium tail pages.
-    let mut smalls = std::vec::Vec::new();
-    for _ in 0..64 {
-        // SAFETY: valid small allocation.
-        let p = unsafe { thread_alloc::<StandardPolicy, MemoryBackendWrapper>(64, 8) };
-        assert!(!p.is_null());
-        // SAFETY: writes within allocated 64 bytes.
-        unsafe { p.write_bytes(0x11, 64) };
-        smalls.push(p);
-    }
+    // Drain any retained free segments so a fresh adopter thread must adopt the
+    // orphaned segment rather than grabbing an empty cached segment.
+    // SAFETY: no concurrent pool mutators during this isolated test.
+    unsafe { mnemosyne_arena::purge_segment_pool::<MemoryBackendWrapper>() };
+
+    let adopted = thread::spawn(move || {
+        let mut smalls = std::vec::Vec::new();
+        for _ in 0..64 {
+            // SAFETY: valid small allocation.
+            let p = unsafe { thread_alloc::<StandardPolicy, MemoryBackendWrapper>(64, 8) };
+            assert!(!p.is_null());
+            // SAFETY: writes within allocated 64 bytes.
+            unsafe { p.write_bytes(0x11, 64) };
+            smalls.push(p);
+        }
+        let adopted_after = thread_allocator_stats::<StandardPolicy, MemoryBackendWrapper>()
+            .orphan_segments_adopted;
+        for p in smalls {
+            // SAFETY: freed once on its owning thread.
+            unsafe { thread_free::<StandardPolicy, MemoryBackendWrapper>(p) };
+        }
+        adopted_after
+    })
+    .join()
+    .expect("adopter thread panicked");
+    assert!(
+        adopted >= 1,
+        "expected fresh adopter thread to adopt the orphaned medium-slab segment"
+    );
+
     // SAFETY: `med` stayed live across thread exit and all tail pages belong to it.
     unsafe {
         assert!(
@@ -247,9 +266,37 @@ fn orphaned_medium_slab_survives_adoption_without_tail_corruption() {
                 .all(|&b| b == 0x7E),
             "medium slab contents corrupted across orphan adoption"
         );
-        for p in smalls {
-            thread_free::<StandardPolicy, MemoryBackendWrapper>(p);
-        }
         thread_free::<StandardPolicy, MemoryBackendWrapper>(med);
+    }
+}
+
+#[test]
+fn hardened_policy_medium_slab_cross_thread_free_reclaims_cleanly() {
+    use mnemosyne_core::policy::HardenedPolicy;
+    let size = 2 * ALLOC_PAGE_BYTES;
+    // SAFETY: producer allocates under HardenedPolicy; helper frees once remotely.
+    unsafe {
+        let med = thread_alloc::<HardenedPolicy, MemoryBackendWrapper>(size, 64);
+        assert!(!med.is_null());
+        med.write_bytes(0x4D, size);
+        let med_addr = med.addr();
+        let before = thread_allocator_stats::<HardenedPolicy, MemoryBackendWrapper>()
+            .cross_thread_reclaimed_blocks;
+
+        let send_med = SendPtr(med);
+        thread::spawn(move || {
+            let p = send_med;
+            thread_free::<HardenedPolicy, MemoryBackendWrapper>(p.0);
+        })
+        .join()
+        .expect("hardened helper free thread panicked");
+
+        let reallocated = thread_alloc::<HardenedPolicy, MemoryBackendWrapper>(size, 64);
+        assert!(!reallocated.is_null());
+        assert_eq!(reallocated.addr(), med_addr);
+        let after = thread_allocator_stats::<HardenedPolicy, MemoryBackendWrapper>()
+            .cross_thread_reclaimed_blocks;
+        assert!(after > before);
+        thread_free::<HardenedPolicy, MemoryBackendWrapper>(reallocated);
     }
 }

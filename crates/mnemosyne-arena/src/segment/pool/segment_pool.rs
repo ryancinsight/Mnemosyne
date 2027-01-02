@@ -396,10 +396,16 @@ impl GlobalSegmentPool {
     /// Caller must be executing in the single-threaded `pthread_atfork` child
     /// handler after [`Self::lock_all_for_fork`].
     pub(crate) unsafe fn reset_all_for_fork_child(&self) {
-        for node in self.nodes.iter().rev() {
+        let mut non_empty_mask = 0usize;
+        for (slot, node) in self.nodes.iter().enumerate().rev() {
             // SAFETY: reset in exact reverse order of `lock_all_for_fork`.
-            unsafe { node.reset_for_fork_child() };
+            if unsafe { node.reset_for_fork_child() } > 0 {
+                non_empty_mask |= 1usize << slot;
+            }
         }
+        self.non_empty_nodes
+            .value
+            .store(non_empty_mask, Ordering::SeqCst);
     }
 }
 

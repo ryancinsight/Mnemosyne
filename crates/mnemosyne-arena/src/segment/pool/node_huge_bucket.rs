@@ -259,13 +259,25 @@ impl NodeHugePool {
     ///
     /// Caller must be executing in the single-threaded `pthread_atfork` child
     /// handler after [`Self::lock_all_for_fork`].
-    pub(super) unsafe fn reset_all_for_fork_child(&self) {
+    pub(super) unsafe fn reset_all_for_fork_child(&self) -> bool {
+        let mut total_count = 0usize;
+        let mut total_bytes = 0usize;
+        let mut bands_mask = 0usize;
         // SAFETY: exact reverse order of `lock_all_for_fork`.
         unsafe { self.active_mask_lock.unlock_raw() };
-        for bucket in self.buckets.iter().rev() {
+        for (bucket_idx, bucket) in self.buckets.iter().enumerate().rev() {
             // SAFETY: exact reverse order.
-            unsafe { bucket.reset_all_for_fork_child() };
+            let (count, bytes, local_mask) = unsafe { bucket.reset_all_for_fork_child() };
+            total_count = total_count.saturating_add(count);
+            total_bytes = total_bytes.saturating_add(bytes);
+            bands_mask |= local_mask << (bucket_idx * HUGE_BUCKET_BANDS);
         }
+        self.total_count.value.store(total_count, Ordering::SeqCst);
+        self.total_bytes.value.store(total_bytes, Ordering::SeqCst);
+        self.non_empty_bands
+            .value
+            .store(bands_mask, Ordering::SeqCst);
+        bands_mask != 0
     }
 }
 
@@ -290,10 +302,19 @@ impl NodeHugeBucket {
     ///
     /// Caller must be executing in the single-threaded `pthread_atfork` child
     /// handler after [`Self::lock_all_for_fork`].
-    pub(super) unsafe fn reset_all_for_fork_child(&self) {
-        for stack in self.stacks.iter().rev() {
+    pub(super) unsafe fn reset_all_for_fork_child(&self) -> (usize, usize, usize) {
+        let mut total_count = 0usize;
+        let mut total_bytes = 0usize;
+        let mut local_mask = 0usize;
+        for (band_idx, stack) in self.stacks.iter().enumerate().rev() {
             // SAFETY: exact reverse order of `lock_all_for_fork`.
-            unsafe { stack.reset_for_fork_child() };
+            let (count, bytes) = unsafe { stack.reset_for_fork_child::<true>() };
+            total_count = total_count.saturating_add(count);
+            total_bytes = total_bytes.saturating_add(bytes);
+            if count > 0 {
+                local_mask |= 1usize << band_idx;
+            }
         }
+        (total_count, total_bytes, local_mask)
     }
 }

@@ -434,8 +434,11 @@ unsafe fn alloc_medium_slab<
     }
     // SAFETY: thread-affine live TLS slot with re-entrancy gate clear.
     unsafe { crate::tls_slot::LocalAllocatorSlot::<B>::set_allocating(slot_ptr, true) };
+    // SAFETY: `slot_ptr` is non-null, properly aligned, and exclusive while `is_allocating` is true.
     let alloc = unsafe { &mut *(slot_ptr as *mut ThreadAllocator<B>) };
+    // SAFETY: `alloc` is exclusively borrowed and `slot_ptr` carries full slot provenance.
     let ptr = unsafe { alloc.alloc_medium_run::<P, ZEROED>(span_pages, slot_ptr) };
+    // SAFETY: releases the re-entrancy gate set above on the same thread-affine slot.
     unsafe { crate::tls_slot::LocalAllocatorSlot::<B>::set_allocating(slot_ptr, false) };
     if ptr.is_null() {
         // SAFETY: fallback on medium slab OOM/recommit refusal.

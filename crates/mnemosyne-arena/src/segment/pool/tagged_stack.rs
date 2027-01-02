@@ -322,7 +322,7 @@ impl TaggedSegmentStack {
                     current,
                     next,
                     Ordering::SeqCst,
-                    Ordering::SeqCst,
+                    Ordering::Acquire,
                 ) {
                     Ok(_) => {
                         popped = current_ptr;
@@ -517,17 +517,26 @@ impl TaggedSegmentStack {
         unsafe { self.reclaim_lock.unlock_raw() };
     }
 
-    /// Resets reader epoch counts and releases `reclaim_lock` in a forked child.
+    /// Resets reader epoch counts, recomputes exact `count` (and `bytes` when
+    /// `TRACK_BYTES`) from the published `head` chain, and releases
+    /// `reclaim_lock` in a forked child.
     ///
     /// # Safety
     ///
     /// Caller must be executing in the single-threaded `pthread_atfork` child
     /// handler after [`Self::lock_for_fork`].
     #[inline]
-    pub(crate) unsafe fn reset_for_fork_child(&self) {
+    pub(crate) unsafe fn reset_for_fork_child<const TRACK_BYTES: bool>(&self) -> (usize, usize) {
         self.reclaim.reset_for_fork_child();
+        let head = TaggedHead::ptr(self.state.head.load(Ordering::Relaxed));
+        let (walked_len, walked_bytes) = Self::walk_detached::<TRACK_BYTES>(head);
+        self.state.count.store(walked_len, Ordering::SeqCst);
+        if TRACK_BYTES {
+            self.state.bytes.store(walked_bytes, Ordering::SeqCst);
+        }
         // SAFETY: forwarded from caller.
         unsafe { self.reclaim_lock.unlock_raw() };
+        (walked_len, walked_bytes)
     }
 }
 

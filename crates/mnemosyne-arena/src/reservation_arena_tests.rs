@@ -291,3 +291,55 @@ fn global_reservation_arena_shares_chunk_and_purges_when_empty() {
     let expected = (DEFAULT_RESERVATION_SLOTS + 1) * SEGMENT_SIZE;
     assert_eq!(reclaimed, expected);
 }
+
+#[test]
+fn decay_two_tier_with_warm_unmaps_empty_chunk_and_retains_warm_chunk() {
+    if cfg!(any(
+        miri,
+        feature = "segment-tail-guards",
+        feature = "segment-header-guards"
+    )) {
+        return;
+    }
+    let _guard = GLOBAL_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+    let _arena = RestoreReservationArena::set(true);
+    // SAFETY: guarded by `GLOBAL_LOCK` with no concurrent users of `ArenaTestBackend`.
+    let _ = unsafe { purge_segment_pool_counted::<ArenaTestBackend>() };
+
+    // Allocate enough segments to spill into a second reservation chunk.
+    let total = DEFAULT_RESERVATION_SLOTS + 1;
+    let mut segs = std::vec::Vec::with_capacity(total);
+    for _ in 0..total {
+        // SAFETY: exclusively owned allocations from `ArenaTestBackend`.
+        segs.push(unsafe { allocate_segment::<ArenaTestBackend>() }.expect("segment"));
+    }
+    // SAFETY: initialized segments owned by this test.
+    let chunk_first = unsafe { Segment::arena_chunk_slot(segs[0]) };
+    // SAFETY: initialized segments owned by this test.
+    let chunk_last = unsafe { Segment::arena_chunk_slot(segs[total - 1]) };
+    assert!(chunk_first > 0 && chunk_last > 0);
+    assert_ne!(
+        chunk_first, chunk_last,
+        "last segment must spill to chunk 2"
+    );
+
+    // Push chunk-2 segment first so the LIFO pool retains `segs[0]` (chunk 1)
+    // as the single warm segment and evicts chunk 2's sole segment.
+    for seg in segs.into_iter().rev() {
+        // SAFETY: transfers ownership into `ArenaTestBackend`'s global pool.
+        unsafe { ArenaTestBackend::global_segment_pool().push_unbounded(seg) };
+    }
+
+    let expected_chunk_bytes = (DEFAULT_RESERVATION_SLOTS + 1) * SEGMENT_SIZE;
+    // SAFETY: guarded by `GLOBAL_LOCK`.
+    let reclaimed = unsafe { crate::decay_two_tier_segment_pool::<ArenaTestBackend>(1) };
+    assert_eq!(ArenaTestBackend::global_segment_pool().retained_count(), 1);
+    assert_eq!(
+        reclaimed, expected_chunk_bytes,
+        "warm decay must unmap the empty second chunk while preserving the warm chunk"
+    );
+
+    // SAFETY: drain the final warm segment so chunk 1 is reclaimed cleanly.
+    let reclaimed_rest = unsafe { purge_segment_pool_counted::<ArenaTestBackend>() };
+    assert_eq!(reclaimed_rest, expected_chunk_bytes);
+}

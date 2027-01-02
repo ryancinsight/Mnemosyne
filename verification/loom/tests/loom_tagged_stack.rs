@@ -545,6 +545,12 @@ fn lockfree_non_empty_nodes_recheck_never_strands_a_push() {
             let prev = self.count.fetch_add(1, Ordering::SeqCst);
             if prev == 0 {
                 self.non_empty.fetch_or(1, Ordering::SeqCst);
+                if self.count.load(Ordering::SeqCst) == 0 {
+                    self.non_empty.fetch_and(!1, Ordering::SeqCst);
+                    if self.count.load(Ordering::SeqCst) > 0 {
+                        self.non_empty.fetch_or(1, Ordering::SeqCst);
+                    }
+                }
             }
         }
 

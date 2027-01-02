@@ -39,6 +39,19 @@ pub(crate) const fn page_range_mask(start: usize, end: usize) -> u32 {
     mask
 }
 
+/// Returns `true` when `[start, start + span)` is a valid medium slab run
+/// inside user pages `1..PAGES_PER_SEGMENT`.
+#[inline(always)]
+pub(crate) const fn valid_medium_run(start: usize, span: usize) -> bool {
+    start > 0
+        && span > 0
+        && span <= MAX_MEDIUM_RUN_PAGES
+        && match start.checked_add(span) {
+            Some(end) => end <= PAGES_PER_SEGMENT,
+            None => false,
+        }
+}
+
 /// Finds the first contiguous run of `span` free user pages in `segment`
 /// starting at or after `min_start`.
 ///
@@ -175,6 +188,8 @@ unsafe fn activate_medium_run<B: HasSegmentPool, P: AllocPolicy, const ZEROED: b
             }
         } else if P::ENABLE_POISONING {
             core::ptr::write_bytes(run_ptr, P::POISON_ALLOC_BYTE, run_bytes);
+        } else if P::ENABLE_FREE_LIST_ENCRYPTION {
+            Block::clear_free_canary(run_ptr.cast::<Block>());
         }
         // User is about to dirty the run.
         (*segment).page_zeroed_mask &= !run_mask;
@@ -356,7 +371,7 @@ impl<B: HasSegmentPool> ThreadAllocator<B> {
                     }
                     self.record_cross_thread_reclaimed(reclaimed);
                     let s = usize::from((*page).page_span);
-                    if (*page).alloc_count == 0 && (1..=MAX_MEDIUM_RUN_PAGES).contains(&s) {
+                    if (*page).alloc_count == 0 && valid_medium_run(page_index, s) {
                         let run_mask = page_range_mask(page_index, page_index + s);
                         (*remote_curr).page_occupied_mask &= !run_mask;
                         (*remote_curr).page_zeroed_mask &= !run_mask;
@@ -366,6 +381,7 @@ impl<B: HasSegmentPool> ThreadAllocator<B> {
                             let ptr =
                                 activate_medium_run::<B, P, ZEROED>(remote_curr, page_index, s);
                             if !ptr.is_null() {
+                                self.record_defrag_operation(true);
                                 return ptr;
                             }
                         }
@@ -471,10 +487,12 @@ pub(crate) unsafe fn free_medium_run<
 ) {
     // SAFETY: `page_ptr` is the live medium run head page.
     let (span, list_state) = unsafe { ((*page_ptr).page_span as usize, (*page_ptr).list_state) };
-    if list_state != MEDIUM_LIST_LIVE || span == 0 || span > MAX_MEDIUM_RUN_PAGES {
+    if list_state != MEDIUM_LIST_LIVE || !valid_medium_run(page_index, span) {
         mnemosyne_core::abort::abort_on_corruption("free: invalid medium slab metadata");
     }
+    // SAFETY: `segment` is a live initialized segment header.
     let owner = unsafe { Segment::owner(segment) };
+    // SAFETY: `segment` is a live initialized segment header.
     let encrypted = unsafe { Segment::free_list_encrypted(segment) };
     let caller_allocator = B::get_allocator_ptr_raw_for_policy::<P>();
     // SAFETY: reads ownership metadata via raw-pointer projections.
@@ -483,12 +501,14 @@ pub(crate) unsafe fn free_medium_run<
 
     if is_owner
         && !owner_allocator.is_null()
+        // SAFETY: `owner_allocator` is a non-null thread-owned slot for this thread.
         && !unsafe { crate::tls_slot::LocalAllocatorSlot::<B>::is_allocating(owner_allocator) }
     {
         // SAFETY: owner thread and re-entrancy gate is clear.
         unsafe {
             crate::tls_slot::LocalAllocatorSlot::<B>::set_allocating(owner_allocator, true);
         }
+        // SAFETY: `owner_allocator` is exclusively held while `is_allocating` is true.
         let alloc =
             unsafe { crate::tls_slot::LocalAllocatorSlot::<B>::allocator_mut(owner_allocator) };
         let run_mask = page_range_mask(page_index, page_index + span);

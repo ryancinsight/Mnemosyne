@@ -386,3 +386,38 @@ fn detach_waits_for_active_head_observer() {
         let _ = Box::from_raw(bottom);
     }
 }
+
+#[test]
+fn reset_for_fork_child_recomputes_skewed_count_and_bytes() {
+    let stack = TaggedSegmentStack::new();
+    let a = boxed(0x1000);
+    let b = boxed(0x2000);
+    // SAFETY: exclusively owned test segments.
+    unsafe {
+        (*a).huge_mapping_bytes = mnemosyne_core::HugeMappingBytes::new(0x40_0000);
+        (*b).huge_mapping_bytes = mnemosyne_core::HugeMappingBytes::new(0x80_0000);
+        stack.push_with_bytes_and(a, 0x40_0000, || {});
+        stack.push_with_bytes_and(b, 0x80_0000, || {});
+    }
+    // Simulate a parent forked mid-push/pop leaving skewed counters and a held lock.
+    stack.state.count.store(99, Ordering::SeqCst);
+    stack.state.bytes.store(0xFFFF_0000, Ordering::SeqCst);
+    stack.lock_for_fork();
+
+    // SAFETY: single-threaded test simulates the atfork child handler.
+    let (count, bytes) = unsafe { stack.reset_for_fork_child::<true>() };
+    assert_eq!(count, 2);
+    assert_eq!(bytes, 0xC0_0000);
+    assert_eq!(stack.len(), 2);
+    assert_eq!(stack.bytes(), 0xC0_0000);
+
+    assert_eq!(stack.pop_with_bytes_and(|| {}), b);
+    assert_eq!(stack.pop_with_bytes_and(|| {}), a);
+    assert_eq!(stack.len(), 0);
+    assert_eq!(stack.bytes(), 0);
+    // SAFETY: drained nodes are exclusively owned again.
+    unsafe {
+        let _ = Box::from_raw(a);
+        let _ = Box::from_raw(b);
+    }
+}

@@ -337,8 +337,8 @@ impl NodeSegmentPool {
     /// Caller must be executing in the single-threaded `pthread_atfork` child
     /// handler after [`Self::lock_for_fork`].
     #[inline]
-    pub(crate) unsafe fn reset_for_fork_child(&self) {
+    pub(crate) unsafe fn reset_for_fork_child(&self) -> usize {
         // SAFETY: forwarded from caller.
-        unsafe { self.stack.reset_for_fork_child() };
+        unsafe { self.stack.reset_for_fork_child::<false>().0 }
     }
 }

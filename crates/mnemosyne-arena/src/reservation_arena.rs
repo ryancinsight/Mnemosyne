@@ -112,10 +112,18 @@ fn claim_unreset_free_bit(free_bitmap: &AtomicU64, reset_bitmap: &AtomicU64) -> 
             return None;
         }
         let idx = candidates.trailing_zeros() as usize;
-        let next = current & !(1_u64 << idx);
+        let bit = 1_u64 << idx;
+        let next = current & !bit;
         match free_bitmap.compare_exchange_weak(current, next, Ordering::AcqRel, Ordering::Acquire)
         {
-            Ok(_) => return Some(idx),
+            Ok(_) => {
+                if (reset_bitmap.load(Ordering::Acquire) & bit) != 0 {
+                    free_bitmap.fetch_or(bit, Ordering::Release);
+                    current = free_bitmap.load(Ordering::Acquire);
+                    continue;
+                }
+                return Some(idx);
+            }
             Err(actual) => current = actual,
         }
     }
@@ -265,7 +273,10 @@ impl<B: HasSegmentPool> ReservationArena<B> {
             return false;
         };
         let bit = 1_u64 << idx;
-        let (is_reset, is_zeroed) = if reset_backing {
+        let (is_reset, is_zeroed) = if reset_backing
+            // SAFETY: caller exclusively owns `segment`.
+            && unsafe { (*segment).page_reset_mask } != !1_u32
+        {
             // SAFETY: caller exclusively owns `segment`.
             let (applied, zeroed) = unsafe { reset_slot_user_pages::<B>(segment) };
             (applied, applied && zeroed)
@@ -576,7 +587,10 @@ impl GlobalReservationArena {
         debug_assert!(idx < slots);
         let bit = 1_u64 << idx;
 
-        let (is_reset, is_zeroed) = if reset_backing {
+        let (is_reset, is_zeroed) = if reset_backing
+            // SAFETY: caller exclusively owns `segment`.
+            && unsafe { (*segment).page_reset_mask } != !1_u32
+        {
             // SAFETY: caller exclusively owns `segment`.
             let (applied, zeroed) = unsafe { reset_slot_user_pages::<B>(segment) };
             (applied, applied && zeroed)

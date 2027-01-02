@@ -158,6 +158,12 @@ pub unsafe fn try_deallocate_segment<B: HasSegmentPool>(segment: *mut Segment) -
 
 /// Attempts to release one segment mapping to the backend.
 ///
+/// Standalone mappings are unmapped immediately. Segments allocated from a
+/// contiguous reservation arena (`Segment::arena_chunk_slot > 0`) are returned
+/// to their chunk bitmap with backing reset and report
+/// [`SegmentRelease::Released`]; the underlying chunk is unmapped only when all
+/// slots are free during a purge/decay sweep.
+///
 /// # Monomorphization and ZST Static Routing
 ///
 /// The backend parameter `B` acts as a Zero-Sized Type (ZST) policy marker. Calls
@@ -166,8 +172,8 @@ pub unsafe fn try_deallocate_segment<B: HasSegmentPool>(segment: *mut Segment) -
 ///
 /// # Safety
 ///
-/// This function is unsafe because it deallocates raw memory and releases the OS mapping.
-/// The caller must guarantee:
+/// This function is unsafe because it deallocates raw memory or resets and
+/// releases a reservation-arena slot. The caller must guarantee:
 /// - The `segment` pointer must be a valid, initialized `Segment` exclusively owned by the caller.
 /// - The backend `B` must match the backend that allocated the segment.
 #[inline]
@@ -379,12 +385,13 @@ unsafe fn purge_segment_pool_impl<B: HasSegmentPool>(
             }
             // SAFETY: segment is exclusively owned by this sweep.
             if unsafe { Segment::arena_chunk_slot(segment) } > 0 {
-                // SAFETY: return slot to reservation arena instead of unmapping
-                // a sub-slice; chunk unmapping is accounted below.
+                // SAFETY: return slot to reservation arena without an eager
+                // reset syscall; empty chunks are unmapped immediately below
+                // and remaining free slots are reset by `purge_free_pages`.
                 unsafe {
                     B::pools()
                         .reservation_arena
-                        .release_slot::<B>(segment, warm_threshold > 0);
+                        .release_slot::<B>(segment, false);
                 }
                 purged_arena_slots += 1;
                 continue;
@@ -416,18 +423,16 @@ unsafe fn purge_segment_pool_impl<B: HasSegmentPool>(
     if reset_count > 0 {
         pool.record_reset(reset_count);
     }
+    // `purged_segments` counts pool evictions (standalone unmaps plus arena
+    // slots returned to their chunk bitmap), while returned bytes reflect only
+    // mappings actually unmapped below.
     pool.record_purge(purged_standalone + purged_arena_slots);
-    let arena_bytes = if warm_threshold == 0 {
-        // SAFETY: unmaps empty, unpinned reservation chunks, then resets free
-        // slots in any remaining partially-live chunks.
-        let unmapped = unsafe { B::pools().reservation_arena.purge_empty_chunks::<B>() };
-        let _ = unsafe { B::pools().reservation_arena.purge_free_pages::<B>() };
-        unmapped
-    } else {
-        // SAFETY: resets physical backing of unreset free arena slots.
-        let _ = unsafe { B::pools().reservation_arena.purge_free_pages::<B>() };
-        0
-    };
+    // SAFETY: `repush` already returned any warm-retained segments to the pool,
+    // so chunks holding warm segments remain non-empty while completely empty
+    // chunks are unmapped; `purge_free_pages` then resets free slots in any
+    // remaining partially-live chunks.
+    let arena_bytes = unsafe { B::pools().reservation_arena.purge_empty_chunks::<B>() };
+    let _ = unsafe { B::pools().reservation_arena.purge_free_pages::<B>() };
     // SAFETY: Releases all cached huge blocks back to the OS.
     let huge_bytes = unsafe { B::global_huge_pool().purge_counted::<B>() };
     purged_standalone
