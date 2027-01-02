@@ -2,7 +2,7 @@ use core::ffi::c_void;
 
 use mnemosyne_backend::MemoryBackendWrapper;
 use mnemosyne_core::StandardPolicy;
-use mnemosyne_local::{thread_alloc, thread_free, usable_size};
+use mnemosyne_local::{thread_alloc, thread_alloc_layout_zeroed, thread_free, usable_size};
 
 use crate::errno::{is_owned_ptr, set_errno};
 use crate::{EINVAL, ENOMEM, MALLOC_ALIGN};
@@ -114,17 +114,20 @@ pub unsafe extern "C" fn calloc(nmemb: usize, size: usize) -> *mut c_void {
         return core::ptr::null_mut();
     };
     let request = if total == 0 { 1 } else { total };
-    // SAFETY: MALLOC_ALIGN is a valid alignment; thread_alloc returns null on failure.
-    let ptr =
-        unsafe { thread_alloc::<StandardPolicy, MemoryBackendWrapper>(request, MALLOC_ALIGN) };
+    if core::alloc::Layout::from_size_align(request, MALLOC_ALIGN).is_err() {
+        set_errno(ENOMEM);
+        return core::ptr::null_mut();
+    }
+    // SAFETY: `request` and `MALLOC_ALIGN` form a valid `Layout` (checked
+    // above); `thread_alloc_layout_zeroed` skips redundant zeroing on fresh
+    // OS-zeroed mappings while zeroing small blocks and recycled huge segments.
+    let ptr = unsafe {
+        thread_alloc_layout_zeroed::<StandardPolicy, MemoryBackendWrapper>(request, MALLOC_ALIGN)
+    };
     if ptr.is_null() {
         set_errno(ENOMEM);
         return core::ptr::null_mut();
     }
-    // Zero only the requested span. The user observes `total` bytes;
-    // the size-class slack beyond it is irrelevant to the caller.
-    // SAFETY: ptr is valid for writes of `total` bytes (<= request when total > 0).
-    unsafe { core::ptr::write_bytes(ptr, 0, total) };
     ptr.cast::<c_void>()
 }
 
