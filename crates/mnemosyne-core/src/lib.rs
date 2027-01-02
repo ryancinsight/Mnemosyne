@@ -29,16 +29,18 @@ pub mod validation;
 
 pub use align::{Align, checked_align_up, checked_align_up_u64};
 pub use constants::*;
-pub use domain_budget::{AtomicDomainBudget, DomainBudgetPolicy, DomainPressure, MemoryDomainId};
+pub use domain_budget::{
+    AtomicDomainBudget, DomainBudgetCache, DomainBudgetPolicy, DomainPressure, MemoryDomainId,
+};
 pub use kernel_budget::{KernelResourceBudget, OccupancyLimits};
 pub use policy::{
     AllocPolicy, HardenedPolicy, PolicyMarker, SecurePolicy, StandardPolicy, mitigations,
 };
 pub use quantity::{
-    ActivationBytes, BlockBytes, DomainCapacityBytes, FreedExtent, HardLimitBytes, HeadroomBytes,
-    HugeMappingBytes, ReclaimedBytes, RequestedBytes, ReservationBytes, ReservedBytes,
-    SampleInterval, SampleWeight, ScratchBytes, SoftLimitBytes, SramCapacityBytes, TileBytes,
-    WeightBytes,
+    ActivationBytes, BlockBytes, DecommittedTailBytes, DomainCapacityBytes, FreedExtent,
+    HardLimitBytes, HeadroomBytes, HugeMappingBytes, ReclaimedBytes, RequestedBytes,
+    ReservationBytes, ReservedBytes, SampleInterval, SampleWeight, ScratchBytes, SoftLimitBytes,
+    SramCapacityBytes, TileBytes, WeightBytes,
 };
 pub use route::{Route, SizeClass, route, route_parts, small_class_index};
 pub use size_class::*;

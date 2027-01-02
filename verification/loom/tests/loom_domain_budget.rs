@@ -1,7 +1,14 @@
 //! Exercise the actual domain counter with instrumented atomic operations.
-use loom::{sync::Arc, thread};
+use loom::{
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
+    thread,
+};
 use mnemosyne_core::{
-    AtomicDomainBudget, DomainBudgetPolicy, MemoryDomainId, ReservationBytes, ReservedBytes,
+    AtomicDomainBudget, DomainBudgetCache, DomainBudgetPolicy, HardLimitBytes, MemoryDomainId,
+    ReservationBytes, ReservedBytes, SoftLimitBytes,
 };
 
 #[test]
@@ -42,5 +49,47 @@ fn release_racing_readmission_preserves_accounting() {
         if let Some(total) = accepted {
             assert_eq!(total, ReservedBytes::new(7));
         }
+    });
+}
+
+#[test]
+fn cached_workers_respect_hard_limit_and_return_all_credit() {
+    loom::model(|| {
+        let b = Arc::new(AtomicDomainBudget::new(
+            MemoryDomainId::HOST_UNIFIED,
+            DomainBudgetPolicy {
+                soft_limit_bytes: SoftLimitBytes::new(6),
+                hard_limit_bytes: HardLimitBytes::new(6),
+            },
+        ));
+        let live = Arc::new(AtomicU64::new(0));
+
+        let other_b = Arc::clone(&b);
+        let other_live = Arc::clone(&live);
+        let t = thread::spawn(move || {
+            let cache = DomainBudgetCache::with_quantum(&other_b, ReservationBytes::new(4));
+            if let Some(bytes) = cache.try_reserve(ReservationBytes::new(3)) {
+                let held = other_live.fetch_add(bytes.get(), Ordering::AcqRel) + bytes.get();
+                assert!(held <= 6);
+                assert!(other_b.reserved_bytes().get() <= 6);
+                other_live.fetch_sub(bytes.get(), Ordering::AcqRel);
+                cache.release(bytes);
+            }
+        });
+
+        {
+            let cache = DomainBudgetCache::with_quantum(&b, ReservationBytes::new(4));
+            if let Some(bytes) = cache.try_reserve(ReservationBytes::new(4)) {
+                let held = live.fetch_add(bytes.get(), Ordering::AcqRel) + bytes.get();
+                assert!(held <= 6);
+                assert!(b.reserved_bytes().get() <= 6);
+                live.fetch_sub(bytes.get(), Ordering::AcqRel);
+                cache.release(bytes);
+            }
+        }
+
+        t.join().expect("worker");
+        assert_eq!(live.load(Ordering::Acquire), 0);
+        assert_eq!(b.reserved_bytes().get(), 0);
     });
 }

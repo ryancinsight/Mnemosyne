@@ -12,10 +12,10 @@ pub use aequitas::systems::si::quantities::Information;
 pub use aequitas::systems::si::units::Byte;
 
 use super::{
-    ActivationBytes, BlockBytes, DomainCapacityBytes, FreedExtent, HardLimitBytes, HeadroomBytes,
-    HugeMappingBytes, ReclaimedBytes, RequestedBytes, ReservationBytes, ReservedBytes,
-    SampleInterval, SampleWeight, ScratchBytes, SoftLimitBytes, SramCapacityBytes, TileBytes,
-    WeightBytes,
+    ActivationBytes, BlockBytes, DecommittedTailBytes, DomainCapacityBytes, FreedExtent,
+    HardLimitBytes, HeadroomBytes, HugeMappingBytes, ReclaimedBytes, RequestedBytes,
+    ReservationBytes, ReservedBytes, SampleInterval, SampleWeight, ScratchBytes, SoftLimitBytes,
+    SramCapacityBytes, TileBytes, WeightBytes,
 };
 
 macro_rules! impl_info_try_from {
@@ -171,6 +171,7 @@ impl_integer_information_interop!(usize;
     WeightBytes,
     ScratchBytes,
     TileBytes,
+    DecommittedTailBytes,
     SramCapacityBytes,
     RequestedBytes,
     HugeMappingBytes,
@@ -225,6 +226,14 @@ mod tests {
             assert_eq!(
                 HugeMappingBytes::try_from(info),
                 Ok(HugeMappingBytes::new(bytes))
+            );
+            assert_eq!(
+                DecommittedTailBytes::try_from(info),
+                Ok(DecommittedTailBytes::new(bytes))
+            );
+            assert_eq!(
+                DecommittedTailBytes::new(bytes).try_to_information(),
+                Ok(info)
             );
             assert_eq!(
                 SampleInterval::try_from(info),
