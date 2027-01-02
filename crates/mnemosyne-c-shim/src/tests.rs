@@ -572,3 +572,77 @@ fn free_keeps_errno_across_a_free_hook_that_changes_it() {
         assert_eq!(after, SENTINEL, "free returned the hook's errno");
     }
 }
+
+#[test]
+fn calloc_zeroes_recycled_dirty_small_block() {
+    let _guard = SHIM_LOCK.lock().expect("shim test lock poisoned");
+    // SAFETY: valid malloc/calloc/free round-trip through the shim.
+    unsafe {
+        let dirty = malloc(64).cast::<u8>();
+        assert!(!dirty.is_null());
+        core::ptr::write_bytes(dirty, 0xAA, 64);
+        free(dirty.cast::<c_void>());
+
+        let zeroed = calloc(1, 64).cast::<u8>();
+        assert!(!zeroed.is_null());
+        let slice = core::slice::from_raw_parts(zeroed, 64);
+        assert!(
+            slice.iter().all(|&b| b == 0),
+            "recycled small block was not zeroed by calloc"
+        );
+        free(zeroed.cast::<c_void>());
+    }
+}
+
+#[test]
+fn calloc_zeroes_fresh_and_recycled_huge_mapping() {
+    const HUGE_BYTES: usize = 4 * 1024 * 1024;
+    let _guard = SHIM_LOCK.lock().expect("shim test lock poisoned");
+    // SAFETY: valid calloc/free round-trip of a 4 MiB huge allocation.
+    unsafe {
+        let first = calloc(1, HUGE_BYTES).cast::<u8>();
+        assert!(!first.is_null());
+        let first_slice = core::slice::from_raw_parts(first, HUGE_BYTES);
+        assert_eq!(first_slice[0], 0);
+        assert_eq!(first_slice[HUGE_BYTES / 2], 0);
+        assert_eq!(first_slice[HUGE_BYTES - 1], 0);
+        core::ptr::write_bytes(first, 0xAA, HUGE_BYTES);
+        free(first.cast::<c_void>());
+
+        let second = calloc(1, HUGE_BYTES).cast::<u8>();
+        assert!(!second.is_null());
+        let second_slice = core::slice::from_raw_parts(second, HUGE_BYTES);
+        assert_eq!(second_slice[0], 0);
+        assert_eq!(second_slice[HUGE_BYTES / 2], 0);
+        assert_eq!(second_slice[HUGE_BYTES - 1], 0);
+        free(second.cast::<c_void>());
+    }
+}
+
+#[test]
+fn calloc_zero_size_returns_freeable_pointer() {
+    let _guard = SHIM_LOCK.lock().expect("shim test lock poisoned");
+    // SAFETY: valid calloc(0, 0)/free round-trip.
+    unsafe {
+        let ptr = calloc(core::hint::black_box(0), core::hint::black_box(0));
+        assert!(!ptr.is_null(), "calloc(0, 0) must return a unique pointer");
+        free(ptr);
+    }
+}
+
+#[test]
+fn calloc_overflow_and_invalid_layout_set_enomem() {
+    let _guard = SHIM_LOCK.lock().expect("shim test lock poisoned");
+    // SAFETY: overflow and oversized layout requests must fail cleanly.
+    unsafe {
+        errno::set_errno(0);
+        let overflow = calloc(core::hint::black_box(usize::MAX), core::hint::black_box(2));
+        assert!(overflow.is_null());
+        assert_eq!(errno::get_errno(), ENOMEM);
+
+        errno::set_errno(0);
+        let invalid = calloc(core::hint::black_box(1), core::hint::black_box(usize::MAX));
+        assert!(invalid.is_null());
+        assert_eq!(errno::get_errno(), ENOMEM);
+    }
+}
