@@ -79,19 +79,16 @@ impl<B: HasSegmentPool> ThreadAllocator<B> {
     ///
     /// Same contract as `push_owned_segment`.
     #[inline(always)]
-    unsafe fn push_owned_segment_core(&mut self, segment: *mut Segment) {
-        #[cfg(all(windows, target_arch = "x86_64", not(miri), feature = "std_tls"))]
-        let allocator_ptr = {
-            let slot_ptr =
-                crate::tls_slot::active_owner_slot_for(self as *mut ThreadAllocator<B> as usize);
-            if slot_ptr.is_null() {
-                (self as *mut ThreadAllocator<B>).cast::<core::ffi::c_void>()
-            } else {
-                slot_ptr
-            }
+    unsafe fn push_owned_segment_core(
+        &mut self,
+        segment: *mut Segment,
+        owner_slot_ptr: *mut core::ffi::c_void,
+    ) {
+        let allocator_ptr = if owner_slot_ptr.is_null() {
+            (self as *mut ThreadAllocator<B>).cast::<core::ffi::c_void>()
+        } else {
+            owner_slot_ptr
         };
-        #[cfg(not(all(windows, target_arch = "x86_64", not(miri), feature = "std_tls")))]
-        let allocator_ptr = (self as *mut ThreadAllocator<B>).cast::<core::ffi::c_void>();
         // SAFETY: `segment` is the live caller-passed segment; `self` is the
         // owning allocator. The writes are not aliased by any concurrent accessor.
         unsafe { Segment::set_owner_allocator(segment, allocator_ptr) };
@@ -128,14 +125,23 @@ impl<B: HasSegmentPool> ThreadAllocator<B> {
     #[cfg(test)]
     #[inline]
     pub(crate) unsafe fn push_owned_segment<P: AllocPolicy>(&mut self, segment: *mut Segment) {
-        // SAFETY: forwarded.
-        unsafe { self.push_owned_segment_dynamic(segment, P::ENABLE_FREE_LIST_ENCRYPTION) }
+        // SAFETY: forwarded; test callers construct standalone `ThreadAllocator`s without a slot.
+        unsafe {
+            self.push_owned_segment_dynamic(
+                segment,
+                P::ENABLE_FREE_LIST_ENCRYPTION,
+                core::ptr::null_mut(),
+            )
+        }
     }
 
     /// Non-generic variant of `push_owned_segment`.
     ///
     /// Used by the `alloc_cold_raw` → `get_new_page_dynamic` cold path which
     /// passes runtime bools rather than policy type parameters.
+    /// `owner_slot_ptr`, when non-null, must carry full `LocalAllocatorSlot`
+    /// provenance for `self` (offset-0 invariant) so Windows same-thread
+    /// cross-policy frees/reallocs can access the sibling re-entrancy gate.
     ///
     /// # Safety
     ///
@@ -145,9 +151,10 @@ impl<B: HasSegmentPool> ThreadAllocator<B> {
         &mut self,
         segment: *mut Segment,
         enable_encryption: bool,
+        owner_slot_ptr: *mut core::ffi::c_void,
     ) {
         // SAFETY: forwarded — same contract.
-        unsafe { self.push_owned_segment_core(segment) };
+        unsafe { self.push_owned_segment_core(segment, owner_slot_ptr) };
 
         if enable_encryption {
             // SAFETY: same as `push_owned_segment<P>` — live segment, owned

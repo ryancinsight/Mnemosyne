@@ -1,8 +1,7 @@
 use crate::per_cpu;
-use crate::validation::init_bytes;
-use crate::validation::initialize_allocated_bytes;
+use crate::validation::{allocate_large_or_huge_initialized, initialize_allocated_bytes};
 use crate::{LocalAllocatorSelector, ThreadAllocator};
-use mnemosyne_arena::{HasSegmentPool, allocate_large_or_huge_with_freshness};
+use mnemosyne_arena::HasSegmentPool;
 use mnemosyne_core::policy::AllocPolicy;
 use mnemosyne_core::validation::{is_valid_alloc_request, is_valid_layout_alloc_request};
 
@@ -273,17 +272,15 @@ unsafe fn thread_alloc_checked<
         }
         // SAFETY: `slot_ptr` is the live, non-null TLS slot/allocator address,
         // so `new_unchecked` produces a valid `NonNull` the cold path reuses
-        // without re-reading the TLS slot. Handed over as a pointer, not a
-        // borrow: the cold path re-checks the gate before forming one.
+        // without re-reading the TLS slot. Handed over as `*mut c_void` (never
+        // narrowed through a reference): the cold path checks the gate first.
         unsafe {
             thread_alloc_cold::<P, B, ZEROED>(
                 class,
                 size,
                 adjusted_size,
                 align,
-                Some(core::ptr::NonNull::new_unchecked(
-                    slot_ptr as *mut ThreadAllocator<B>,
-                )),
+                Some(core::ptr::NonNull::new_unchecked(slot_ptr)),
             )
         }
     } else {
@@ -304,7 +301,7 @@ unsafe fn thread_alloc_cold<
     requested_size: usize,
     adjusted_size: usize,
     align: usize,
-    alloc_opt: Option<core::ptr::NonNull<ThreadAllocator<B>>>,
+    alloc_opt: Option<core::ptr::NonNull<core::ffi::c_void>>,
 ) -> *mut u8 {
     if B::ENABLE_CPU_CACHE {
         let cpu_ptr = per_cpu::try_alloc_cpu::<P>(class);
@@ -318,7 +315,7 @@ unsafe fn thread_alloc_cold<
     }
 
     let slot_ptr = match alloc_opt {
-        Some(p) => p.as_ptr().cast::<core::ffi::c_void>(),
+        Some(p) => p.as_ptr(),
         None => B::get_allocator_ptr_for_policy::<P>(),
     };
     if slot_ptr.is_null() {
@@ -337,7 +334,8 @@ unsafe fn thread_alloc_cold<
     // SAFETY: the gate proves no other borrow of this thread's allocator is
     // live, and the slot is thread-affine.
     let alloc = unsafe { &mut *(slot_ptr as *mut ThreadAllocator<B>) };
-    let ptr = unsafe { alloc.alloc_cold_skip_head_reclaim::<P>(class, alloc_opt.is_some()) };
+    let ptr =
+        unsafe { alloc.alloc_cold_skip_head_reclaim::<P>(class, alloc_opt.is_some(), slot_ptr) };
     unsafe { crate::tls_slot::LocalAllocatorSlot::<B>::set_allocating(slot_ptr, false) };
 
     // SAFETY: either finalizes a freshly allocated `class` block or routes
@@ -410,32 +408,4 @@ unsafe fn fallback_large_or_huge<P: AllocPolicy, B: HasSegmentPool, const ZEROED
             P::POISON_ALLOC_BYTE,
         )
     }
-}
-
-/// Allocates a large/huge block and initializes it per policy. Extracted so
-/// the non-P body compiles once per `B`; callers pass the policy flags as
-/// plain booleans which the compiler constant-folds.
-///
-/// # Safety
-///
-/// `size != 0` and `align` is a non-zero power of two.
-#[inline(always)]
-unsafe fn allocate_large_or_huge_initialized<B: HasSegmentPool>(
-    size: usize,
-    align: usize,
-    enable_poisoning: bool,
-    zero_init: bool,
-    poison_alloc_byte: u8,
-) -> *mut u8 {
-    let (ptr, is_fresh_os_mapping) = {
-        // SAFETY: `size != 0` and `align` is valid per the caller's contract.
-        unsafe { allocate_large_or_huge_with_freshness::<B>(size, align, enable_poisoning) }
-    };
-    if !ptr.is_null() {
-        let needs_zero = zero_init && !(is_fresh_os_mapping && B::FRESH_MAPPINGS_ZEROED);
-        // SAFETY: `ptr` is a freshly allocated block; `size` bytes of
-        // writes stay within the allocation.
-        unsafe { init_bytes(ptr, size, needs_zero, enable_poisoning, poison_alloc_byte) };
-    }
-    ptr
 }

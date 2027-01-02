@@ -9,85 +9,16 @@
 //!    free-list mode matches policy `P` is found; defer incompatibles.
 
 use crate::local_alloc::ThreadAllocator;
+use core::ffi::c_void;
 use core::ptr::NonNull;
 use mnemosyne_arena::{AcquiredSegment, HasSegmentPool};
 use mnemosyne_core::constants::PAGES_PER_SEGMENT;
 use mnemosyne_core::policy::AllocPolicy;
 use mnemosyne_core::size_class::class_to_size;
-use mnemosyne_core::types::{Page, Segment};
+use mnemosyne_core::types::Page;
 
 use super::super::page::{try_allocate_page_local_dynamic, try_reclaim_and_allocate_dynamic};
 use super::segment_acquisition::acquire_policy_compatible_segment;
-
-impl<B: HasSegmentPool> ThreadAllocator<B> {
-    /// Computes the free-list randomisation seed for a new page.
-    ///
-    /// Returns `rng ^ ptr_bits ^ class_hash` when `randomize` is `true`,
-    /// otherwise `0` without advancing the RNG. Accepts `randomize` as a plain
-    /// `bool` so callers can pass `P::RANDOMIZE_ALLOCATION` from a generic
-    /// context; the compiler constant-folds the branch in both cases.
-    #[inline(always)]
-    fn page_init_random(&mut self, randomize: bool, ptr_bits: u64, class: usize) -> u64 {
-        if randomize {
-            self.next_random() ^ ptr_bits ^ (class as u64).rotate_left(17)
-        } else {
-            0
-        }
-    }
-
-    /// Stamps metadata, builds the free list, and enqueues a page into the
-    /// active list for `class` — non-generic dynamic variant.
-    ///
-    /// Called from `alloc_cold_raw<B>` which passes runtime bool values for
-    /// `enable_encryption` and `randomize`.
-    ///
-    /// # Safety
-    ///
-    /// Same contract as `setup_and_activate_page`.
-    #[inline(always)]
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "the dynamic page setup keeps the segment metadata inputs explicit"
-    )]
-    unsafe fn setup_and_activate_page_dynamic(
-        &mut self,
-        page: *mut Page,
-        segment: *mut Segment,
-        page_index: usize,
-        class: usize,
-        block_size: usize,
-        enable_encryption: bool,
-        randomize: bool,
-    ) {
-        let random_value = self.page_init_random(randomize, page as u64, class);
-        // SAFETY: `page` is a live interior page of `segment` exclusively
-        // owned by this allocator; the field writes are unaliased.
-        unsafe {
-            (*page).block_size = match mnemosyne_core::BlockBytes::from_small_stride(block_size) {
-                Some(bytes) => bytes,
-                None => mnemosyne_core::abort::abort_on_corruption(
-                    "small-page block stride does not fit in BlockBytes",
-                ),
-            };
-            (*page).size_class = match mnemosyne_core::SizeClass::from_index(class) {
-                Some(size_class) => size_class,
-                None => mnemosyne_core::abort::abort_on_corruption(
-                    "size class index is outside the class table",
-                ),
-            };
-            let page_start = Page::page_start_in_segment(segment, page_index);
-            Page::initialize_free_list_in_segment_dynamic(
-                segment,
-                page_index,
-                page_start,
-                random_value,
-                enable_encryption,
-                randomize,
-            );
-            self.push_active_page(NonNull::new_unchecked(page), class);
-        }
-    }
-}
 
 impl<B: HasSegmentPool> ThreadAllocator<B> {
     /// Cold path for allocating a block when active pages are full.
@@ -108,6 +39,7 @@ impl<B: HasSegmentPool> ThreadAllocator<B> {
                 P::ENABLE_FREE_LIST_ENCRYPTION,
                 P::RANDOMIZE_ALLOCATION,
                 false,
+                core::ptr::null_mut(),
             )
         }
     }
@@ -117,12 +49,14 @@ impl<B: HasSegmentPool> ThreadAllocator<B> {
     ///
     /// # Safety
     ///
-    /// Same contract as [`Self::alloc_cold`].
+    /// Same contract as [`Self::alloc_cold`]. `owner_slot_ptr`, when non-null,
+    /// must carry full `LocalAllocatorSlot` provenance for `self`.
     #[inline(never)]
     pub(crate) unsafe fn alloc_cold_skip_head_reclaim<P: AllocPolicy>(
         &mut self,
         class: usize,
         skip_head_reclaim: bool,
+        owner_slot_ptr: *mut c_void,
     ) -> *mut u8 {
         // SAFETY: forwarded — same contract.
         unsafe {
@@ -131,6 +65,7 @@ impl<B: HasSegmentPool> ThreadAllocator<B> {
                 P::ENABLE_FREE_LIST_ENCRYPTION,
                 P::RANDOMIZE_ALLOCATION,
                 skip_head_reclaim,
+                owner_slot_ptr,
             )
         }
     }
@@ -145,12 +80,13 @@ impl<B: HasSegmentPool> ThreadAllocator<B> {
     ///
     /// Same contract as `alloc_cold`.
     #[inline(never)]
-    unsafe fn alloc_cold_raw(
+    pub(super) unsafe fn alloc_cold_raw(
         &mut self,
         class: usize,
         enable_encryption: bool,
         randomize: bool,
         mut skip_first_reclaim: bool,
+        owner_slot_ptr: *mut c_void,
     ) -> *mut u8 {
         // SAFETY: this is an `unsafe fn`; the caller upholds the allocator
         // invariants, and `record_defrag_operation` only modifies bookkeeping.
@@ -229,8 +165,9 @@ impl<B: HasSegmentPool> ThreadAllocator<B> {
         // SAFETY: `class` is the caller-validated size-class index, satisfying
         // `get_new_page`'s implicit bounds expectation; it returns either null
         // (handled below) or a page freshly installed into `active_pages`.
-        let new_page_ptr =
-            unsafe { self.get_new_page_dynamic(class, enable_encryption, randomize) };
+        let new_page_ptr = unsafe {
+            self.get_new_page_dynamic(class, enable_encryption, randomize, owner_slot_ptr)
+        };
         if new_page_ptr.is_null() {
             return core::ptr::null_mut();
         }
@@ -273,6 +210,7 @@ impl<B: HasSegmentPool> ThreadAllocator<B> {
         class: usize,
         enable_encryption: bool,
         randomize: bool,
+        owner_slot_ptr: *mut c_void,
     ) -> *mut Page {
         let block_size = class_to_size(class);
 
@@ -322,7 +260,7 @@ impl<B: HasSegmentPool> ThreadAllocator<B> {
                     // `NonNull::new_unchecked(page_ptr)`
                     // wraps a non-null interior pointer into that array.
                     unsafe {
-                        self.push_owned_segment_dynamic(seg_ptr, enable_encryption);
+                        self.push_owned_segment_dynamic(seg_ptr, enable_encryption, owner_slot_ptr);
 
                         self.set_current_segment(Some(NonNull::new_unchecked(seg_ptr)));
                         self.next_page_index = PAGES_PER_SEGMENT;
@@ -395,7 +333,7 @@ impl<B: HasSegmentPool> ThreadAllocator<B> {
                     // SAFETY: seg_ptr is valid, exclusive to this thread, and initialized.
                     // We set owner and insert it at the head of our owned segment list.
                     unsafe {
-                        self.push_owned_segment_dynamic(seg_ptr, enable_encryption);
+                        self.push_owned_segment_dynamic(seg_ptr, enable_encryption, owner_slot_ptr);
                         self.set_current_segment(Some(NonNull::new_unchecked(seg_ptr)));
                     }
                     self.next_page_index = 1; // page 0 is segment header

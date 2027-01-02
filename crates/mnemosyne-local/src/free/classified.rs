@@ -10,6 +10,34 @@ use mnemosyne_arena::HasSegmentPool;
 use mnemosyne_core::constants::ALLOC_PAGE_BYTES;
 use mnemosyne_core::policy::AllocPolicy;
 use mnemosyne_core::types::{Block, Page, Segment, locate_page, locate_segment};
+/// Releases a non-null live allocation using an already-resolved mapping
+/// `donor` (avoiding a second ADR 0012 registry lookup).
+///
+/// # Safety
+///
+/// `ptr` must be a non-null live allocation inside the mapping owned by
+/// `donor`, carrying whole-block provenance per [`crate::thread_free`], and
+/// `donor` must carry full mapping provenance covering `ptr`'s segment header
+/// (or back-pointer slot for large/huge allocations).
+#[inline(always)]
+pub unsafe fn thread_free_with_donor<
+    P: AllocPolicy + crate::selector_traits::PolicySlotSelection<B>,
+    B: HasSegmentPool + LocalAllocatorSelector<B>,
+>(
+    ptr: *mut u8,
+    donor: *mut u8,
+) {
+    let addr = ptr.addr();
+    let segment = donor
+        .with_addr(addr & !(mnemosyne_core::constants::SEGMENT_SIZE - 1))
+        .cast::<Segment>();
+    let page_index = (addr >> mnemosyne_core::constants::PAGE_SHIFT)
+        & (mnemosyne_core::constants::PAGES_PER_SEGMENT - 1);
+    // SAFETY: `donor` covers `ptr`'s registered mapping, yielding the live
+    // header and bounded page index.
+    unsafe { thread_free_located::<P, B, false>(ptr, segment, page_index) };
+}
+
 #[inline(always)]
 pub(super) unsafe fn thread_free_classified<
     P: AllocPolicy + crate::selector_traits::PolicySlotSelection<B>,
@@ -22,11 +50,25 @@ pub(super) unsafe fn thread_free_classified<
         return;
     }
 
-    let ptr_val = ptr as usize;
     // SAFETY: `ptr` was previously returned by this allocator, satisfying
     // `locate_segment`'s contract; it recovers the live segment header and the
     // bounded page index.
     let (segment, page_index) = unsafe { locate_segment(ptr) };
+    // SAFETY: forwarded from `thread_free_classified`.
+    unsafe { thread_free_located::<P, B, LAYOUT_PROVES_SMALL>(ptr, segment, page_index) };
+}
+
+#[inline(always)]
+unsafe fn thread_free_located<
+    P: AllocPolicy + crate::selector_traits::PolicySlotSelection<B>,
+    B: HasSegmentPool + LocalAllocatorSelector<B>,
+    const LAYOUT_PROVES_SMALL: bool,
+>(
+    ptr: *mut u8,
+    segment: *mut Segment,
+    page_index: usize,
+) {
+    let ptr_val = ptr as usize;
 
     // SAFETY: `segment` and `page_index` were validated by `locate_segment`.
     // `locate_page` avoids retaining a reference-derived metadata tag across

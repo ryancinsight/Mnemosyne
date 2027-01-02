@@ -7,12 +7,17 @@ pub use crate::options::ensure_options_initialized;
 // Not an entry point: `mark_options_initialized` is the seam the
 // `mnemosyne` crate uses to freeze options it configured itself. It lives
 // here so the crate root lists what a consumer actually calls.
-pub use crate::free::{do_local_free_internal, do_local_free_internal_policy};
-pub use crate::free_helpers::free_large_or_huge_raw;
+pub use crate::free::{
+    do_local_free_internal, do_local_free_internal_policy, thread_free_with_donor,
+};
+pub use crate::free_helpers::{commit_in_place_free, free_large_or_huge_raw};
 pub use crate::options::mark_options_initialized;
 pub use crate::realloc::small_realloc_fits_existing_class;
 pub use crate::thread_free_layout;
-pub use crate::validation::{initialize_allocated_bytes, poison_freed_bytes};
+pub use crate::usable_size::usable_size_with_donor;
+pub use crate::validation::{
+    allocate_large_or_huge_initialized, initialize_allocated_bytes, poison_freed_bytes,
+};
 
 /// Resets the options flag and every tuning value to its default, and the
 /// profiler with them. Exists only for tests.

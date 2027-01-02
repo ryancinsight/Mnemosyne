@@ -71,3 +71,35 @@ pub unsafe fn poison_freed_bytes<P: AllocPolicy>(ptr: *mut u8, size: usize) {
     // SAFETY: forwarded — same contract.
     unsafe { poison_bytes(ptr, size, P::ENABLE_POISONING, P::POISON_FREE_BYTE) }
 }
+
+/// Allocates a large/huge block and initializes it per policy, skipping
+/// redundant zeroing on fresh OS mappings when `B::FRESH_MAPPINGS_ZEROED` is
+/// `true` and never poisoning zero-initialized allocations (`#490`).
+///
+/// Extracted so the non-`P` body compiles once per `B`; callers pass the
+/// policy flags as plain booleans which the compiler constant-folds.
+///
+/// # Safety
+///
+/// `size != 0` and `align` is a non-zero power of two.
+#[inline(always)]
+pub unsafe fn allocate_large_or_huge_initialized<B: mnemosyne_arena::HasSegmentPool>(
+    size: usize,
+    align: usize,
+    enable_poisoning: bool,
+    zero_init: bool,
+    poison_alloc_byte: u8,
+) -> *mut u8 {
+    // SAFETY: `size != 0` and `align` is valid per the caller's contract.
+    let (ptr, is_fresh_os_mapping) = unsafe {
+        mnemosyne_arena::allocate_large_or_huge_with_freshness::<B>(size, align, enable_poisoning)
+    };
+    if !ptr.is_null() {
+        let needs_zero = zero_init && !(is_fresh_os_mapping && B::FRESH_MAPPINGS_ZEROED);
+        let needs_poison = !zero_init && enable_poisoning;
+        // SAFETY: `ptr` is a freshly allocated block; `size` bytes of writes
+        // stay within the allocation.
+        unsafe { init_bytes(ptr, size, needs_zero, needs_poison, poison_alloc_byte) };
+    }
+    ptr
+}
