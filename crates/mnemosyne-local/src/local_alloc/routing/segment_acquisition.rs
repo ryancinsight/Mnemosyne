@@ -213,4 +213,67 @@ mod tests {
         }
         drain_watch_pools();
     }
+
+    /// Verifies the defensive self-healing branch: an encrypted orphan misfiled
+    /// into the unencrypted partition is immediately re-filed into
+    /// `global_orphan_pool_for(true)` *before* `B::allocate` runs, keeping it
+    /// visible during `map_fresh_segment`.
+    #[test]
+    fn misfiled_encrypted_orphan_self_heals_before_map_fresh() {
+        let _guard = PARTITION_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        drain_watch_pools();
+
+        // SAFETY: `PARTITION_LOCK` serializes all pool accesses for this backend.
+        let misfiled = unsafe { allocate_segment::<PartitionWatchBackend>() }
+            .expect("test segment allocation must succeed");
+        // SAFETY: `misfiled` is newly mapped and exclusively owned.
+        unsafe {
+            (*misfiled).free_list_encrypted = true;
+            (*misfiled).pages[1].block_size = mnemosyne_core::BlockBytes::new(64);
+            (*misfiled).pages[1].alloc_count = 1;
+            (*misfiled).page_occupied_mask |= 1 << 1;
+            // Deliberately file an encrypted orphan into the unencrypted partition.
+            PartitionWatchBackend::global_orphan_pool_for(false).push_unbounded(misfiled);
+            purge_segment_pool::<PartitionWatchBackend>();
+        }
+        assert_eq!(
+            PartitionWatchBackend::global_orphan_pool_for(false).retained_count(),
+            1
+        );
+        assert_eq!(
+            PartitionWatchBackend::global_orphan_pool_for(true).retained_count(),
+            0
+        );
+
+        ALLOC_CALLS.store(0, Ordering::SeqCst);
+        OBSERVED_ENCRYPTED_ORPHANS_DURING_ALLOC.store(0, Ordering::SeqCst);
+
+        // SAFETY: pools contain valid initialized segments.
+        let acquired = unsafe { acquire_policy_compatible_segment::<PartitionWatchBackend>(false) };
+        let fresh = match acquired {
+            Some(AcquiredSegment::Free(seg)) => seg,
+            other => panic!("expected fresh Free segment after self-heal, got {other:?}"),
+        };
+
+        assert_eq!(ALLOC_CALLS.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            OBSERVED_ENCRYPTED_ORPHANS_DURING_ALLOC.load(Ordering::SeqCst),
+            1,
+            "misfiled encrypted orphan must be re-filed and visible in encrypted partition BEFORE B::allocate"
+        );
+        assert_eq!(
+            PartitionWatchBackend::global_orphan_pool_for(false).retained_count(),
+            0
+        );
+        assert_eq!(
+            PartitionWatchBackend::global_orphan_pool_for(true).retained_count(),
+            1
+        );
+
+        // SAFETY: `fresh` is exclusively owned under `PARTITION_LOCK`.
+        unsafe { deallocate_segment::<PartitionWatchBackend>(fresh) };
+        drain_watch_pools();
+    }
 }
