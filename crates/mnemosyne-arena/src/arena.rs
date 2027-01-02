@@ -9,6 +9,9 @@ use mnemosyne_core::quantity::{HugeMappingBytes, RequestedBytes};
 use mnemosyne_core::types::Segment;
 use mnemosyne_core::validation::is_valid_alloc_request;
 
+mod huge_allocation;
+pub use huge_allocation::{HugeAllocation, allocate_large_or_huge_on_node};
+
 /// Derives the backend request layout for a large/huge allocation: the total
 /// mapping size (`size` plus `SEGMENT_ALIGN` rounding room plus
 /// `max(align, ALLOC_PAGE_BYTES)` prefix room) and the effective alignment.
@@ -271,20 +274,161 @@ unsafe fn initialize_large_or_huge_segment<B: HasSegmentPool>(
     alignment: usize,
     size: usize,
     is_cache_hit: bool,
+    numa_node: themis::NumaNodeId,
 ) -> Option<(*mut u8, usize, usize, usize)> {
     if !is_cache_hit {
         let aligned_addr = checked_align_up(raw_ptr.addr(), SEGMENT_ALIGN)?;
         let aligned_ptr = raw_ptr.map_addr(|_| aligned_addr).cast::<Segment>();
         // SAFETY: fresh mapping — write invariant header fields once.
         unsafe {
-            let node = crate::current_numa_node();
-            Segment::initialize(aligned_ptr, raw_ptr, node);
+            Segment::initialize(aligned_ptr, raw_ptr, numa_node);
             (*aligned_ptr).huge_mapping_bytes = HugeMappingBytes::new(total_alloc_size);
         }
     }
     // Shared: compute layout, recommit if needed, set metadata, write back-pointer.
     // SAFETY: forwarded from this function's contract.
     unsafe { init_segment_layout::<B>(raw_ptr, total_alloc_size, alignment, size, is_cache_hit) }
+}
+
+/// Shared large/huge allocation path returning `(user_ptr, segment_ptr, numa_node, is_fresh)`.
+///
+/// When `requested_node` is `Some(node)`, reuse stays strictly on `node` and
+/// fresh OS mappings are bound via `bind_segment_to_numa_node` before huge-page
+/// advice and header initialization.
+pub(super) fn allocate_large_or_huge_inner<B: HasSegmentPool>(
+    size: usize,
+    align: usize,
+    requested_node: Option<themis::NumaNodeId>,
+    decommit_slack: bool,
+) -> Option<(
+    core::ptr::NonNull<u8>,
+    core::ptr::NonNull<Segment>,
+    themis::NumaNodeId,
+    bool,
+)> {
+    let (total_alloc_size, alignment) = derive_large_or_huge_layout(size, align)?;
+
+    let (cached, target_node) = match requested_node {
+        Some(node) => {
+            // SAFETY: `B: HasSegmentPool` exposes a valid global huge pool;
+            // `pop_fitting_on_node` returns either `None` or a segment it
+            // exclusively transfers to this caller from `node`.
+            let seg = unsafe {
+                B::global_huge_pool().pop_fitting_on_node(total_alloc_size, node, &|segment| {
+                    // SAFETY: the pool hands over a live segment it owns exclusively.
+                    (*segment).numa_node == node
+                        && ((*segment).huge_mapping_bytes.get() >= total_alloc_size
+                            || huge_segment_holds(segment, size, alignment))
+                })
+            };
+            (seg, node)
+        }
+        None => {
+            let current = crate::numa::current_numa_node();
+            // SAFETY: `B: HasSegmentPool` exposes a valid global huge pool;
+            // `pop_fitting` returns either `None` or a segment it exclusively
+            // transfers to this caller.
+            let seg = unsafe {
+                B::global_huge_pool().pop_fitting(total_alloc_size, current, &|segment| {
+                    // SAFETY: the pool hands over a live segment it owns exclusively.
+                    (*segment).huge_mapping_bytes.get() >= total_alloc_size
+                        || huge_segment_holds(segment, size, alignment)
+                })
+            };
+            (seg, current)
+        }
+    };
+    let is_cache_hit = cached.is_some();
+
+    let (raw_ptr, block_size, actual_node) = match cached {
+        Some(segment) => {
+            // SAFETY: `segment` was just popped from the huge pool, so it points
+            // to a valid, initialized, exclusively-owned `Segment` whose header
+            // fields (`raw_alloc_ptr`, `huge_mapping_bytes`, `numa_node`) are live.
+            unsafe {
+                let node = match requested_node {
+                    Some(req) => req,
+                    None => (*segment).numa_node,
+                };
+                (
+                    (*segment).raw_alloc_ptr,
+                    (*segment).huge_mapping_bytes.get(),
+                    node,
+                )
+            }
+        }
+        None => {
+            // SAFETY: `total_alloc_size <= MAX_ALLOC_SIZE` is non-zero (validated
+            // by `derive_large_or_huge_layout`); `B::allocate` is the backend's
+            // raw mapping primitive and the null result is handled below.
+            let ptr = unsafe { crate::mapping::map_unadvised::<B>(total_alloc_size) };
+            if ptr.is_null() {
+                return None;
+            }
+            if let Some(node) = requested_node {
+                // Bind before huge-page advice or first touch so pages fault on `node`.
+                // SAFETY: `ptr` is a freshly mapped, unshared region of
+                // `total_alloc_size` bytes.
+                unsafe { crate::numa::bind_segment_to_numa_node(ptr, total_alloc_size, node) };
+            }
+            // SAFETY: `ptr` is the fresh `total_alloc_size`-byte mapping
+            // `derive_large_or_huge_layout` sized for this payload.
+            unsafe { advise_payload_huge_pages::<B>(ptr, total_alloc_size, alignment, size) };
+            (ptr, total_alloc_size, target_node)
+        }
+    };
+
+    // SAFETY: `raw_ptr` is a live mapping of at least `block_size` bytes (either a
+    // pooled segment's recorded mapping or a fresh `B::allocate`), and
+    // `is_cache_hit` correctly distinguishes the two so the header is only
+    // re-initialized for fresh mappings.
+    let (user_ptr, aligned_addr, tail_slack_start, mapping_end) = match unsafe {
+        initialize_large_or_huge_segment::<B>(
+            raw_ptr,
+            block_size,
+            alignment,
+            size,
+            is_cache_hit,
+            actual_node,
+        )
+    } {
+        Some(val) => val,
+        None => {
+            // SAFETY: `raw_ptr`/`block_size` name the mapping just acquired above;
+            // releasing it on the initialization-failure path matches the
+            // allocating backend `B`.
+            let _released = unsafe { crate::mapping::unmap::<B>(raw_ptr, block_size) };
+            return None;
+        }
+    };
+
+    // Only decommit slack on newly allocated blocks from the OS to save syscalls
+    if !is_cache_hit && decommit_slack {
+        // SAFETY: `[raw_ptr, aligned_addr)` precedes the header and
+        // `[tail_slack_start, mapping_end)` succeeds the user payload, so
+        // neither holds allocator or user data; both stay inside the fresh
+        // mapping released by `B::deallocate(raw_ptr, block_size)` on
+        // the free path, and the head bounds are page-aligned (`raw_ptr` from
+        // `B::allocate`, `aligned_addr` a `SEGMENT_ALIGN` multiple).
+        let tail_decommitted = unsafe {
+            decommit_mapping_slack::<B>(raw_ptr, aligned_addr, tail_slack_start, mapping_end)
+        };
+        if tail_decommitted > 0 {
+            // SAFETY: `aligned_addr` is the exclusively owned segment header.
+            unsafe {
+                (*raw_ptr.map_addr(|_| aligned_addr).cast::<Segment>())
+                    .set_huge_decommitted_tail_bytes(tail_decommitted);
+            }
+        }
+    }
+
+    let aligned_ptr = raw_ptr.map_addr(|_| aligned_addr).cast::<Segment>();
+    Some((
+        core::ptr::NonNull::new(user_ptr)?,
+        core::ptr::NonNull::new(aligned_ptr)?,
+        actual_node,
+        !is_cache_hit,
+    ))
 }
 
 /// Allocates a block of memory of the given size and alignment.
@@ -324,88 +468,10 @@ pub unsafe fn allocate_large_or_huge_with_freshness<B: HasSegmentPool>(
     align: usize,
     decommit_slack: bool,
 ) -> (*mut u8, bool) {
-    let (total_alloc_size, alignment) = match derive_large_or_huge_layout(size, align) {
-        Some(val) => val,
-        None => return (core::ptr::null_mut(), false),
-    };
-
-    let numa_node = crate::numa::current_numa_node();
-    // SAFETY: `B: HasSegmentPool` exposes a valid global huge pool; `pop`
-    // returns either `None` or a segment it exclusively transfers to this caller.
-    let cached = unsafe {
-        B::global_huge_pool().pop_fitting(total_alloc_size, numa_node, &|segment| {
-            // SAFETY: the pool hands over a live segment it owns exclusively.
-            (*segment).huge_mapping_bytes.get() >= total_alloc_size
-                || huge_segment_holds(segment, size, alignment)
-        })
-    };
-    let is_cache_hit = cached.is_some();
-
-    let (raw_ptr, block_size) = match cached {
-        Some(segment) => {
-            // SAFETY: `segment` was just popped from the huge pool, so it points
-            // to a valid, initialized, exclusively-owned `Segment` whose header
-            // fields (`raw_alloc_ptr`, `huge_mapping_bytes`) are live.
-            unsafe {
-                (
-                    (*segment).raw_alloc_ptr,
-                    (*segment).huge_mapping_bytes.get(),
-                )
-            }
-        }
-        None => {
-            // SAFETY: `total_alloc_size <= MAX_ALLOC_SIZE` is non-zero (validated
-            // by `derive_large_or_huge_layout`); `B::allocate` is the backend's
-            // raw mapping primitive and the null result is handled below.
-            let ptr = unsafe { crate::mapping::map_unadvised::<B>(total_alloc_size) };
-            if ptr.is_null() {
-                return (core::ptr::null_mut(), false);
-            }
-            // SAFETY: `ptr` is the fresh `total_alloc_size`-byte mapping
-            // `derive_large_or_huge_layout` sized for this payload.
-            unsafe { advise_payload_huge_pages::<B>(ptr, total_alloc_size, alignment, size) };
-            (ptr, total_alloc_size)
-        }
-    };
-
-    // SAFETY: `raw_ptr` is a live mapping of at least `block_size` bytes (either a
-    // pooled segment's recorded mapping or a fresh `B::allocate`), and
-    // `is_cache_hit` correctly distinguishes the two so the header is only
-    // re-initialized for fresh mappings.
-    let (user_ptr, aligned_addr, tail_slack_start, mapping_end) = match unsafe {
-        initialize_large_or_huge_segment::<B>(raw_ptr, block_size, alignment, size, is_cache_hit)
-    } {
-        Some(val) => val,
-        None => {
-            // SAFETY: `raw_ptr`/`block_size` name the mapping just acquired above;
-            // releasing it on the initialization-failure path matches the
-            // allocating backend `B`.
-            let _released = unsafe { crate::mapping::unmap::<B>(raw_ptr, block_size) };
-            return (core::ptr::null_mut(), false);
-        }
-    };
-
-    // Only decommit slack on newly allocated blocks from the OS to save syscalls
-    if !is_cache_hit && decommit_slack {
-        // SAFETY: `[raw_ptr, aligned_addr)` precedes the header and
-        // `[tail_slack_start, mapping_end)` succeeds the user payload, so
-        // neither holds allocator or user data; both stay inside the fresh
-        // mapping released by `B::deallocate(raw_ptr, block_size)` on
-        // the free path, and the head bounds are page-aligned (`raw_ptr` from
-        // `B::allocate`, `aligned_addr` a `SEGMENT_ALIGN` multiple).
-        let tail_decommitted = unsafe {
-            decommit_mapping_slack::<B>(raw_ptr, aligned_addr, tail_slack_start, mapping_end)
-        };
-        if tail_decommitted > 0 {
-            // SAFETY: `aligned_addr` is the exclusively owned segment header.
-            unsafe {
-                (*raw_ptr.map_addr(|_| aligned_addr).cast::<Segment>())
-                    .set_huge_decommitted_tail_bytes(tail_decommitted);
-            }
-        }
+    match allocate_large_or_huge_inner::<B>(size, align, None, decommit_slack) {
+        Some((ptr, _segment, _node, fresh)) => (ptr.as_ptr(), fresh),
+        None => (core::ptr::null_mut(), false),
     }
-
-    (user_ptr, !is_cache_hit)
 }
 
 /// Resolves and validates the segment header for a large/huge deallocation.

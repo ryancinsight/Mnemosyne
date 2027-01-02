@@ -15,7 +15,8 @@ pub mod scratch;
 pub mod segment;
 
 pub use arena::{
-    allocate_large_or_huge, allocate_large_or_huge_with_freshness, deallocate_large_or_huge,
+    HugeAllocation, allocate_large_or_huge, allocate_large_or_huge_on_node,
+    allocate_large_or_huge_with_freshness, deallocate_large_or_huge,
 };
 pub use numa::{bind_segment_to_numa_node, current_numa_node};
 pub use scratch::{
