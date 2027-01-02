@@ -43,7 +43,7 @@ pub use quantity::{
     ReservationBytes, ReservedBytes, SampleInterval, SampleWeight, ScratchBytes, SoftLimitBytes,
     SramCapacityBytes, TileBytes, WeightBytes,
 };
-pub use route::{Route, SizeClass, route, route_parts, small_class_index};
+pub use route::{Route, SizeClass, medium_run_pages, route, route_parts, small_class_index};
 pub use size_class::*;
 pub use sync::*;
 pub use tile_budget::{AcceleratorTileBudget, SramOccupancyLimits};
@@ -72,8 +72,9 @@ pub use validation::{is_valid_alloc_request, is_valid_layout_alloc_request};
 ///   `size` bytes, releasable via `deallocate(ptr, size)`.
 /// - Capability constants (`SUPPORTS_PAGE_RESET`, `SUPPORTS_ZEROING_RESET`,
 ///   `DECOMMIT_ZEROES_ON_RECOMMIT`, `SUPPORTS_LARGE_OS_PAGES`,
-///   `SUPPORTS_MAKE_GUARD`, `SUPPORTS_DECOMMIT`, `ENABLE_CPU_CACHE`,
-///   `FRESH_MAPPINGS_ZEROED`) must not advertise unsupported guarantees.
+///   `SUPPORTS_RESERVATION_ARENA`, `SUPPORTS_MAKE_GUARD`, `SUPPORTS_DECOMMIT`,
+///   `ENABLE_CPU_CACHE`, `FRESH_MAPPINGS_ZEROED`) must not advertise unsupported
+///   guarantees.
 pub unsafe trait MemoryBackend: Send + Sync + 'static {
     /// Indicates whether the backend supports advisory page resetting.
     const SUPPORTS_PAGE_RESET: bool = false;
@@ -89,6 +90,11 @@ pub unsafe trait MemoryBackend: Send + Sync + 'static {
     /// Indicates whether explicit large/huge OS page mappings are supported via
     /// [`Self::allocate_huge_os_pages`].
     const SUPPORTS_LARGE_OS_PAGES: bool = false;
+
+    /// Indicates whether multi-segment reservation arenas may carve 2 MiB
+    /// segments from contiguous virtual-address reservations without per-segment
+    /// 2x alignment slack.
+    const SUPPORTS_RESERVATION_ARENA: bool = false;
 
     /// Indicates whether the backend supports page protection guard installation.
     const SUPPORTS_MAKE_GUARD: bool = false;

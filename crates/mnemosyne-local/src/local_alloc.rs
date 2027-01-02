@@ -5,7 +5,7 @@ use core::ptr::NonNull;
 use core::sync::atomic::{AtomicUsize, Ordering};
 use mnemosyne_arena::HasSegmentPool;
 use mnemosyne_backend::DefaultBackend;
-use mnemosyne_core::constants::NUM_SIZE_CLASSES;
+use mnemosyne_core::constants::{MAX_MEDIUM_RUN_PAGES, NUM_SIZE_CLASSES};
 use mnemosyne_core::types::{OccupiedPageBits, Page, Segment};
 
 pub use stats::{SizeClassOccupancy, ThreadAllocatorStats};
@@ -29,6 +29,8 @@ pub struct ThreadAllocator<B: HasSegmentPool = DefaultBackend> {
     pub active_pages: [Option<NonNull<Page>>; NUM_SIZE_CLASSES],
     /// Completely full pages per size class.
     pub full_pages: [Option<NonNull<Page>>; NUM_SIZE_CLASSES],
+    /// Cached free medium multi-page slab run heads indexed by `span_pages - 1`.
+    pub medium_free_runs: [Option<NonNull<Page>>; MAX_MEDIUM_RUN_PAGES],
     /// Stack of empty/defragmented pages available for recycling.
     pub empty_pages: Option<NonNull<Page>>,
     /// Current segment being sliced into pages.
@@ -81,6 +83,7 @@ impl<B: HasSegmentPool> ThreadAllocator<B> {
         Self {
             active_pages: [None; NUM_SIZE_CLASSES],
             full_pages: [None; NUM_SIZE_CLASSES],
+            medium_free_runs: [None; MAX_MEDIUM_RUN_PAGES],
             empty_pages: None,
             current_segment: None,
             next_page_index: 0,
@@ -324,6 +327,7 @@ impl Drop for TestLockGuard<'_> {
 #[cfg(test)]
 pub(crate) static TEST_LOCK: TestLock = TestLock::new();
 
+pub(crate) mod medium;
 pub(crate) mod page;
 pub use page::try_allocate_page_local;
 pub(crate) mod routing;

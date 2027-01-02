@@ -140,13 +140,33 @@ impl GlobalHugePool {
                     continue;
                 }
                 let bit = band_bit(start_bucket, band);
-                // SAFETY: single-lock walk unlinks the first matching segment
-                // in place and clears the exact band/node bit if drained.
+                // SAFETY: bounded pop-and-repush unlinks the first matching
+                // segment and updates band/node bits via `active_mask_lock`.
                 if let Some(segment) = unsafe {
-                    bucket.pop_first_matching_with(band, fits, || {
-                        pool_node.mark_band_empty(bit, &self.non_empty_nodes, node_bit);
-                    })
+                    bucket.pop_first_matching_with(
+                        band,
+                        fits,
+                        || {
+                            pool_node.mark_band_non_empty(
+                                start_bucket,
+                                band,
+                                bit,
+                                &self.non_empty_nodes,
+                                node_bit,
+                            );
+                        },
+                        || {
+                            pool_node.mark_band_empty(
+                                start_bucket,
+                                band,
+                                bit,
+                                &self.non_empty_nodes,
+                                node_bit,
+                            );
+                        },
+                    )
                 } {
+                    // SAFETY: `segment` was popped exclusively by `pop_first_matching_with`.
                     return Some(unsafe { Self::finish_pop(pool_node, segment) });
                 }
             }
@@ -173,7 +193,7 @@ impl GlobalHugePool {
             let bit = 1usize << abs_band;
             let bucket = &pool_node.buckets[bucket_idx];
             if let Some(segment) = bucket.pop_head_with(band, || {
-                pool_node.mark_band_empty(bit, &self.non_empty_nodes, node_bit);
+                pool_node.mark_band_empty(bucket_idx, band, bit, &self.non_empty_nodes, node_bit);
             }) {
                 // SAFETY: `segment` was popped exclusively above.
                 return Some(unsafe { Self::finish_pop(pool_node, segment) });

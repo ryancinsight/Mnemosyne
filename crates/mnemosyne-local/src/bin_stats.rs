@@ -34,9 +34,9 @@ mod batch;
 mod snapshot;
 
 pub use api::{
-    all_bin_snapshots, alloc_distribution, bin_snapshot, flush_tls_stats, hottest_class,
-    reset_bin_stats, reset_generation_count, summary_line, total_alloc_count,
-    total_internal_fragmentation, total_live_bytes, total_requested_bytes,
+    all_bin_snapshots, alloc_distribution, bin_snapshot, bin_stats_enabled, flush_tls_stats,
+    hottest_class, reset_bin_stats, reset_generation_count, set_bin_stats_enabled, summary_line,
+    total_alloc_count, total_internal_fragmentation, total_live_bytes, total_requested_bytes,
 };
 pub(crate) use batch::{record_alloc_with_size, record_dealloc};
 pub use snapshot::BinSnapshot;

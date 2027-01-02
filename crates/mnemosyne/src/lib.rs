@@ -16,7 +16,10 @@ pub mod scratch;
 mod stats;
 
 pub use allocator::{Mnemosyne, MnemosyneAllocator, warm_current_thread};
-pub use mnemosyne_arena::{HUGE_PAGE_1G_BYTES, HugeOsPageArena, aligned_vec};
+pub use mnemosyne_arena::{
+    DEFAULT_RESERVATION_SLOTS, HUGE_PAGE_1G_BYTES, HugeOsPageArena, MAX_RESERVATION_SLOTS,
+    ReservationArena, aligned_vec, fork_child_release_all_pools, reset_page_run_in_segment,
+};
 pub use mnemosyne_backend::MemoryBackendWrapper;
 #[cfg(feature = "cuda")]
 pub use mnemosyne_backend::{
@@ -36,8 +39,8 @@ pub use deprecated_cuda::{
 };
 pub use mnemosyne_core::{
     AllocPolicy, HardenedPolicy, PolicyMarker, SecurePolicy, StandardPolicy, ThpMode,
-    constants::NUM_SIZE_CLASSES,
-    mitigations,
+    constants::{MAX_MEDIUM_ALLOC_SIZE, MAX_MEDIUM_RUN_PAGES, NUM_SIZE_CLASSES},
+    medium_run_pages, mitigations,
     options::MnemosyneOptions,
     size_class::{
         SizeClassInfo, all_class_info, block_index_in_page, class_to_max_blocks, class_to_size,
@@ -64,15 +67,17 @@ pub const LEMIRE_DIV_SHIFT: u32 = mnemosyne_core::size_class::LEMIRE_DIV_SHIFT;
 #[cfg(feature = "branded")]
 pub use mnemosyne_heap::{
     BrandedBlock, BrandedBox, BrandedCell, BrandedVec, CachedDomainReservation, FenceEpoch,
-    FenceQuarantine, FenceState, Heap, InvariantLifetime, ReallocError, ReallocFailure,
-    SyncRegionToken, ThreadLocalToken, TransferLease, scope as branded_scope, scope_bulk,
-    sync_scope,
+    FenceQuarantine, FenceState, Heap, InvariantLifetime, ReallocError, ReallocFailure, ShardLease,
+    ShardPoolStats, SyncRegionToken, ThreadLocalToken, TransferLease, WorkerShardPool,
+    scope as branded_scope, scope_bulk, sync_scope,
 };
 pub use mnemosyne_local::{
     BinSnapshot, LocalAllocatorSelector, SizeClassOccupancy, all_bin_snapshots, alloc_distribution,
-    bin_snapshot, flush_tls_stats, hottest_class, reset_bin_stats, reset_generation_count,
-    summary_line, thread_alloc_request, thread_alloc_sized, thread_alloc_typed, total_alloc_count,
-    total_internal_fragmentation, total_live_bytes, total_requested_bytes, usable_size,
+    bin_snapshot, bin_stats_enabled, flush_tls_stats, hottest_class, reset_bin_stats,
+    reset_generation_count, set_bin_stats_enabled, summary_line, thread_alloc_request,
+    thread_alloc_sized, thread_alloc_typed, thread_alloc_zeroed_sized, thread_alloc_zeroed_typed,
+    thread_free_sized, thread_free_typed, total_alloc_count, total_internal_fragmentation,
+    total_live_bytes, total_requested_bytes, usable_size,
 };
 pub use mnemosyne_prof::{
     disable_leak_detector, disable_profiling, dump_leaks, dump_profile, enable_leak_detector,

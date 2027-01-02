@@ -348,3 +348,258 @@ fn exact_two_level_non_empty_bitmasks_never_lose_or_stick_bits() {
         assert_eq!(node.non_empty_nodes.load(Ordering::Acquire), 0);
     });
 }
+
+/// Models the shipped lock-free `TaggedSegmentStack` 2-epoch reclamation
+/// protocol:
+/// - `push` pre-adds `count` (`SeqCst`) before the tagged `head` CAS (`SeqCst`).
+/// - `pop` pins a 2-epoch reader slot around `head.load(SeqCst)` + link load +
+///   CAS, drops the pin, waits for active readers if any, then subtracts 1.
+/// - `take_all` holds `reclaim_lock`, swaps `head` to null (`SeqCst`), flips
+///   `epoch` (`SeqCst`), waits for old-epoch readers to drain, walks the
+///   detached chain, and subtracts exact `walked_len`.
+///
+/// Verifies that `count` never underflows and every node is reclaimed/popped
+/// exactly once.
+#[test]
+fn lockfree_two_epoch_push_pop_take_all_conserves_nodes() {
+    use loom::sync::Mutex;
+
+    struct ModelStack {
+        reclaim_lock: Mutex<()>,
+        epoch: AtomicUsize,
+        readers: [AtomicUsize; 2],
+        head: AtomicUsize,
+        count: AtomicUsize,
+        links: [AtomicUsize; NODES],
+    }
+
+    impl ModelStack {
+        fn new() -> Self {
+            Self {
+                reclaim_lock: Mutex::new(()),
+                epoch: AtomicUsize::new(0),
+                readers: [AtomicUsize::new(0), AtomicUsize::new(0)],
+                head: AtomicUsize::new(EMPTY),
+                count: AtomicUsize::new(0),
+                links: [AtomicUsize::new(EMPTY), AtomicUsize::new(EMPTY)],
+            }
+        }
+
+        fn pin(&self) -> usize {
+            loop {
+                let slot = self.epoch.load(Ordering::Acquire) & 1;
+                self.readers[slot].fetch_add(1, Ordering::SeqCst);
+                if (self.epoch.load(Ordering::SeqCst) & 1) == slot {
+                    return slot;
+                }
+                self.readers[slot].fetch_sub(1, Ordering::Release);
+                loom::thread::yield_now();
+            }
+        }
+
+        fn unpin(&self, slot: usize) {
+            self.readers[slot].fetch_sub(1, Ordering::Release);
+        }
+
+        fn quiesce_locked(&self) {
+            let first = self.epoch.load(Ordering::Relaxed) & 1;
+            let second = first ^ 1;
+            self.epoch.store(second, Ordering::SeqCst);
+            while self.readers[first].load(Ordering::SeqCst) != 0 {
+                loom::thread::yield_now();
+            }
+            if self.readers[second].load(Ordering::SeqCst) != 0 {
+                self.epoch.store(first, Ordering::SeqCst);
+                while self.readers[second].load(Ordering::SeqCst) != 0 {
+                    loom::thread::yield_now();
+                }
+            }
+        }
+
+        fn push(&self, node: usize) {
+            self.count.fetch_add(1, Ordering::SeqCst);
+            let mut current = self.head.load(Ordering::Relaxed);
+            loop {
+                self.links[node - 1].store(ptr_of(current), Ordering::Relaxed);
+                let next = tagged_successor(node, current);
+                match self.head.compare_exchange_weak(
+                    current,
+                    next,
+                    Ordering::SeqCst,
+                    Ordering::Relaxed,
+                ) {
+                    Ok(_) => return,
+                    Err(actual) => current = actual,
+                }
+            }
+        }
+
+        fn pop(&self) -> usize {
+            if self.count.load(Ordering::Acquire) == 0 {
+                return EMPTY;
+            }
+            let popped;
+            {
+                let slot = self.pin();
+                let mut current = self.head.load(Ordering::SeqCst);
+                loop {
+                    let node = ptr_of(current);
+                    if node == EMPTY {
+                        self.unpin(slot);
+                        return EMPTY;
+                    }
+                    let next_ptr = self.links[node - 1].load(Ordering::Relaxed);
+                    let next = tagged_successor(next_ptr, current);
+                    match self.head.compare_exchange_weak(
+                        current,
+                        next,
+                        Ordering::SeqCst,
+                        Ordering::SeqCst,
+                    ) {
+                        Ok(_) => {
+                            popped = node;
+                            break;
+                        }
+                        Err(actual) => current = actual,
+                    }
+                }
+                self.unpin(slot);
+            }
+            if self.readers[0].load(Ordering::SeqCst) != 0
+                || self.readers[1].load(Ordering::SeqCst) != 0
+            {
+                let _g = self.reclaim_lock.lock().unwrap();
+                self.quiesce_locked();
+            }
+            let prev = self.count.fetch_sub(1, Ordering::SeqCst);
+            assert!(prev >= 1, "count underflowed in pop");
+            self.links[popped - 1].store(EMPTY, Ordering::Relaxed);
+            popped
+        }
+
+        fn take_all(&self) -> usize {
+            let _g = self.reclaim_lock.lock().unwrap();
+            let mut node = ptr_of(self.head.swap(EMPTY, Ordering::SeqCst));
+            self.quiesce_locked();
+            let mut walked = 0usize;
+            while node != EMPTY {
+                node = self.links[node - 1].load(Ordering::Relaxed);
+                walked += 1;
+            }
+            if walked > 0 {
+                let prev = self.count.fetch_sub(walked, Ordering::SeqCst);
+                assert!(prev >= walked, "count underflowed in take_all");
+            }
+            walked
+        }
+    }
+
+    let mut builder = loom::model::Builder::new();
+    builder.preemption_bound = Some(2);
+    builder.check(|| {
+        let stack = Arc::new(ModelStack::new());
+        stack.push(1);
+
+        let t_push = {
+            let s = Arc::clone(&stack);
+            loom::thread::spawn(move || s.push(2))
+        };
+        let t_pop = {
+            let s = Arc::clone(&stack);
+            loom::thread::spawn(move || usize::from(s.pop() != EMPTY))
+        };
+        let t_take = {
+            let s = Arc::clone(&stack);
+            loom::thread::spawn(move || s.take_all())
+        };
+
+        t_push.join().expect("push panicked");
+        let popped = t_pop.join().expect("pop panicked");
+        let taken = t_take.join().expect("take_all panicked");
+        let rest = stack.take_all();
+
+        assert_eq!(popped + taken + rest, 2, "node lost or duplicated");
+        assert_eq!(stack.count.load(Ordering::SeqCst), 0);
+    });
+}
+
+/// Models `GlobalSegmentPool`'s lock-free `non_empty_nodes` bitmask re-check:
+/// `mark_node_empty` clears the bit with `SeqCst` and immediately re-checks
+/// `count.load(SeqCst) > 0`, re-setting the bit on a concurrent push.
+#[test]
+fn lockfree_non_empty_nodes_recheck_never_strands_a_push() {
+    struct ModelPool {
+        count: AtomicUsize,
+        non_empty: AtomicUsize,
+    }
+
+    impl ModelPool {
+        fn new() -> Self {
+            Self {
+                count: AtomicUsize::new(0),
+                non_empty: AtomicUsize::new(0),
+            }
+        }
+
+        fn push(&self) {
+            let prev = self.count.fetch_add(1, Ordering::SeqCst);
+            if prev == 0 {
+                self.non_empty.fetch_or(1, Ordering::SeqCst);
+                if self.count.load(Ordering::SeqCst) == 0 {
+                    self.non_empty.fetch_and(!1, Ordering::SeqCst);
+                    if self.count.load(Ordering::SeqCst) > 0 {
+                        self.non_empty.fetch_or(1, Ordering::SeqCst);
+                    }
+                }
+            }
+        }
+
+        fn pop(&self) -> bool {
+            let mut cur = self.count.load(Ordering::SeqCst);
+            loop {
+                if cur == 0 {
+                    return false;
+                }
+                match self
+                    .count
+                    .compare_exchange_weak(cur, cur - 1, Ordering::SeqCst, Ordering::SeqCst)
+                {
+                    Ok(_) => {
+                        if cur == 1 {
+                            self.non_empty.fetch_and(!1, Ordering::SeqCst);
+                            if self.count.load(Ordering::SeqCst) > 0 {
+                                self.non_empty.fetch_or(1, Ordering::SeqCst);
+                            }
+                        }
+                        return true;
+                    }
+                    Err(actual) => cur = actual,
+                }
+            }
+        }
+    }
+
+    loom::model(|| {
+        let pool = Arc::new(ModelPool::new());
+        pool.push();
+
+        let t_pop = {
+            let p = Arc::clone(&pool);
+            loom::thread::spawn(move || usize::from(p.pop()))
+        };
+        let t_push = {
+            let p = Arc::clone(&pool);
+            loom::thread::spawn(move || p.push())
+        };
+
+        let popped = t_pop.join().expect("pop panicked");
+        t_push.join().expect("push panicked");
+        let remaining = 2 - popped;
+        assert!(remaining >= 1);
+        assert_eq!(
+            pool.non_empty.load(Ordering::SeqCst),
+            1,
+            "non_empty bit was lost while pool still held {remaining} item(s)"
+        );
+    });
+}

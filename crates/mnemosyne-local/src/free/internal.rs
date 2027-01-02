@@ -213,7 +213,6 @@ unsafe fn do_local_free_internal_raw<B: HasSegmentPool>(
             // slot, clear `page_zeroed_mask` unconditionally.
             (*segment).page_zeroed_mask &= !(1_u32 << page_index);
         }
-        let _ = enable_poisoning;
         if count == 0 && !Segment::is_current(segment) {
             (*segment).page_occupied_mask &= !(1 << page_index);
         }

@@ -314,6 +314,11 @@ impl NodeSegmentPool {
     }
 
     #[inline]
+    pub(crate) fn retained_count_seqcst(&self) -> usize {
+        self.stack.len_seqcst()
+    }
+
+    #[inline]
     pub(crate) fn lock_for_fork(&self) {
         self.stack.lock_for_fork();
     }
@@ -325,5 +330,15 @@ impl NodeSegmentPool {
     pub(crate) unsafe fn unlock_for_fork(&self) {
         // SAFETY: forwarded from caller.
         unsafe { self.stack.unlock_for_fork() };
+    }
+
+    /// # Safety
+    ///
+    /// Caller must be executing in the single-threaded `pthread_atfork` child
+    /// handler after [`Self::lock_for_fork`].
+    #[inline]
+    pub(crate) unsafe fn reset_for_fork_child(&self) -> usize {
+        // SAFETY: forwarded from caller.
+        unsafe { self.stack.reset_for_fork_child::<false>().0 }
     }
 }

@@ -90,6 +90,7 @@ unsafe impl mnemosyne_core::MemoryBackend for DefaultBackend {
     const SUPPORTS_PAGE_RESET: bool = !cfg!(miri);
     const DECOMMIT_ZEROES_ON_RECOMMIT: bool = !cfg!(miri);
     const SUPPORTS_LARGE_OS_PAGES: bool = !cfg!(miri);
+    const SUPPORTS_RESERVATION_ARENA: bool = !cfg!(miri);
     const SUPPORTS_MAKE_GUARD: bool = !cfg!(miri);
     const SUPPORTS_DECOMMIT: bool = !cfg!(miri);
     const FRESH_MAPPINGS_ZEROED: bool = !cfg!(miri);

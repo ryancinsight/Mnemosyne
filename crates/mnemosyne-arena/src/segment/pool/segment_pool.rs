@@ -16,14 +16,11 @@ const _: () = assert!(NUMA_BUCKETS <= usize::BITS as usize);
 /// A NUMA-aware reclamation-safe global pool of free segments partitioned by socket node.
 pub struct GlobalSegmentPool {
     nodes: [NodeSegmentPool; NUMA_BUCKETS],
-    /// Exact bitmask of NUMA buckets currently holding at least one retained segment.
+    /// Bitmask of NUMA buckets holding at least one retained segment.
     ///
-    /// Bit `i` is mutated exclusively while holding `nodes[i]`'s stack
-    /// `mutation_lock`: set on the `0 -> >=1` push transition and cleared on
-    /// the `>=1 -> 0` pop or `take_all` transition. Steady-state pushes and
-    /// pops do not write this cache line, while cold misses and purges skip
-    /// both never-used and previously-drained buckets without touching their
-    /// cache lines.
+    /// Updated with `SeqCst` on `0 -> >=1` push transitions and `>=1 -> 0`
+    /// drain transitions. `mark_node_empty` re-checks `retained_count_seqcst()`
+    /// after clearing the bit so a concurrent push can never be lost.
     non_empty_nodes: CacheAlignedAtomicUsize,
 }
 
@@ -42,14 +39,22 @@ impl GlobalSegmentPool {
     fn mark_node_non_empty(&self, slot: usize) {
         self.non_empty_nodes
             .value
-            .fetch_or(1usize << slot, Ordering::Release);
+            .fetch_or(1usize << slot, Ordering::SeqCst);
+        if self.nodes[slot].retained_count_seqcst() == 0 {
+            self.mark_node_empty(slot);
+        }
     }
 
     #[inline(always)]
     fn mark_node_empty(&self, slot: usize) {
         self.non_empty_nodes
             .value
-            .fetch_and(!(1usize << slot), Ordering::Release);
+            .fetch_and(!(1usize << slot), Ordering::SeqCst);
+        if self.nodes[slot].retained_count_seqcst() > 0 {
+            self.non_empty_nodes
+                .value
+                .fetch_or(1usize << slot, Ordering::SeqCst);
+        }
     }
 
     /// Pushes a segment back to the correct NUMA node pool without applying a retention limit.
@@ -384,6 +389,23 @@ impl GlobalSegmentPool {
             // SAFETY: unlocked in exact reverse order of `lock_all_for_fork`.
             unsafe { node.unlock_for_fork() };
         }
+    }
+
+    /// # Safety
+    ///
+    /// Caller must be executing in the single-threaded `pthread_atfork` child
+    /// handler after [`Self::lock_all_for_fork`].
+    pub(crate) unsafe fn reset_all_for_fork_child(&self) {
+        let mut non_empty_mask = 0usize;
+        for (slot, node) in self.nodes.iter().enumerate().rev() {
+            // SAFETY: reset in exact reverse order of `lock_all_for_fork`.
+            if unsafe { node.reset_for_fork_child() } > 0 {
+                non_empty_mask |= 1usize << slot;
+            }
+        }
+        self.non_empty_nodes
+            .value
+            .store(non_empty_mask, Ordering::SeqCst);
     }
 }
 

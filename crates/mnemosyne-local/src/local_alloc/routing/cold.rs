@@ -370,8 +370,47 @@ impl<B: HasSegmentPool> ThreadAllocator<B> {
 
                         (*seg_ptr).page_linked_mask = 0;
 
+                        let medium_mask = (*seg_ptr).medium_page_mask;
                         for i in 1..PAGES_PER_SEGMENT {
                             let page_ptr = &raw mut (*seg_ptr).pages[i];
+                            let bit = 1_u32 << i;
+                            if (medium_mask & bit) != 0 {
+                                let state = (*page_ptr).list_state;
+                                let span = (*page_ptr).page_span as usize;
+                                if state == crate::local_alloc::medium::MEDIUM_LIST_LIVE
+                                    && crate::local_alloc::medium::valid_medium_run(i, span)
+                                {
+                                    let run_mask =
+                                        crate::local_alloc::medium::page_range_mask(i, i + span);
+                                    (*seg_ptr).page_zeroed_mask &= !run_mask;
+                                    let reclaimed =
+                                        Page::reclaim_thread_free_if_present_for_policy(seg_ptr, i);
+                                    if reclaimed > 0 {
+                                        self.record_cross_thread_reclaimed(reclaimed);
+                                    }
+                                    if (*page_ptr).alloc_count == 0 {
+                                        (*seg_ptr).page_occupied_mask &= !run_mask;
+                                        self.push_medium_free_run(
+                                            seg_ptr,
+                                            NonNull::new_unchecked(page_ptr),
+                                            i,
+                                            span,
+                                        );
+                                    }
+                                } else if state == crate::local_alloc::medium::MEDIUM_LIST_FREE
+                                    && crate::local_alloc::medium::valid_medium_run(i, span)
+                                {
+                                    self.push_medium_free_run(
+                                        seg_ptr,
+                                        NonNull::new_unchecked(page_ptr),
+                                        i,
+                                        span,
+                                    );
+                                }
+                                // Tail pages of medium runs stay reserved in `medium_page_mask`
+                                // and must never be handed out to small size classes.
+                                continue;
+                            }
                             let has_content = !((*page_ptr).block_size.is_zero());
 
                             // Reclaim cross-thread frees for pages that were
@@ -379,7 +418,7 @@ impl<B: HasSegmentPool> ThreadAllocator<B> {
                             if has_content {
                                 // Prior owner may have freed dirty blocks while
                                 // leaving bump pages untouched; clear zeroed bit.
-                                (*seg_ptr).page_zeroed_mask &= !(1_u32 << i);
+                                (*seg_ptr).page_zeroed_mask &= !bit;
                                 let encrypted = (*seg_ptr).free_list_encrypted;
                                 debug_assert_eq!(
                                     encrypted, enable_encryption,

@@ -100,6 +100,8 @@ pub struct Segment {
     /// `MEM_LARGE_PAGES`), opting this segment out of purging, resetting, and
     /// guard-page installation.
     pub(super) pinned_huge_os_page: bool,
+    /// 1-based global reservation-arena chunk slot (`0` = standalone mapping).
+    pub(super) arena_chunk_slot: u16,
     _owner_line_pad: SectorPad,
     // -- Sector 1: owner-mutated / pool-list metadata --
     /// Pointer to the next segment owned by the same ThreadAllocator.
@@ -143,6 +145,8 @@ pub struct Segment {
     pub page_reset_mask: u32,
     /// Mask tracking pages known to be zero-initialized.
     pub page_zeroed_mask: u32,
+    /// Mask tracking pages belonging to live or cached medium multi-page runs.
+    pub medium_page_mask: u32,
     /// True while this segment is the owner's active page-slicing segment.
     ///
     /// Deliberately non-atomic, and private so that stays true: this is the one
@@ -240,6 +244,7 @@ impl Default for Segment {
             numa_node: NumaNodeId::ZERO,
             free_list_encrypted: false,
             pinned_huge_os_page: false,
+            arena_chunk_slot: 0,
             _owner_line_pad: SectorPad,
             next_owned_segment: core::ptr::null_mut(),
             prev_owned_segment: core::ptr::null_mut(),
@@ -248,6 +253,7 @@ impl Default for Segment {
             page_linked_mask: 0,
             page_reset_mask: 0,
             page_zeroed_mask: 0,
+            medium_page_mask: 0,
             is_current: false,
             remote_free_pages: RemoteWakeLine::new(),
             _keys_line_pad: SectorPad,
@@ -285,6 +291,7 @@ impl Segment {
                 crate::loom_shim::AtomicPtr::new(core::ptr::null_mut());
             segment.free_list_encrypted = false;
             segment.pinned_huge_os_page = false;
+            segment.arena_chunk_slot = 0;
             segment.numa_node = numa_node;
             segment.huge_mapping_bytes = HugeMappingBytes::ZERO;
             segment.huge_decommitted_tail_bytes = DecommittedTailBytes::ZERO;
@@ -293,6 +300,7 @@ impl Segment {
             segment.page_linked_mask = 0;
             segment.page_reset_mask = 0;
             segment.page_zeroed_mask = 0;
+            segment.medium_page_mask = 0;
             *core::ptr::addr_of_mut!(segment.remote_free_pages) = RemoteWakeLine::new();
             // Page 0 holds segment metadata and is never allocated from;
             // only pages 1..PAGES_PER_SEGMENT need explicit free-list state.

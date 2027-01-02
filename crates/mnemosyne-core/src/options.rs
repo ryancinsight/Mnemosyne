@@ -67,6 +67,38 @@ static MINIMAL_PURGE_SIZE: AtomicUsize = AtomicUsize::new(0);
 static ALLOW_LARGE_OS_PAGES: AtomicBool = AtomicBool::new(false);
 static RESERVE_HUGE_OS_PAGES: AtomicUsize = AtomicUsize::new(0);
 static DECAY_WARM_SEGMENTS: AtomicUsize = AtomicUsize::new(0);
+static USE_RESERVATION_ARENA: AtomicBool = AtomicBool::new(default_use_reservation_arena());
+static BIN_STATS_ENABLED: AtomicBool = AtomicBool::new(true);
+
+const fn default_use_reservation_arena() -> bool {
+    !cfg!(any(miri, target_pointer_width = "32"))
+}
+
+/// Loads whether multi-segment reservation arenas are enabled for fresh segment allocation.
+#[must_use]
+#[inline]
+pub fn load_use_reservation_arena() -> bool {
+    USE_RESERVATION_ARENA.load(Ordering::Acquire)
+}
+
+/// Stores whether multi-segment reservation arenas are enabled for fresh segment allocation.
+#[inline]
+pub fn store_use_reservation_arena(enabled: bool) {
+    USE_RESERVATION_ARENA.store(enabled, Ordering::Release);
+}
+
+/// Loads whether per-size-class `bin_stats` recording is enabled on hot alloc/free paths.
+#[must_use]
+#[inline]
+pub fn load_bin_stats_enabled() -> bool {
+    BIN_STATS_ENABLED.load(Ordering::Relaxed)
+}
+
+/// Stores whether per-size-class `bin_stats` recording is enabled on hot alloc/free paths.
+#[inline]
+pub fn store_bin_stats_enabled(enabled: bool) {
+    BIN_STATS_ENABLED.store(enabled, Ordering::Relaxed);
+}
 
 /// Loads the configured [`ThpMode`].
 #[must_use]
@@ -216,6 +248,10 @@ pub fn store_purge_cadence(cadence: Duration) {
 /// Runtime configuration options for the Mnemosyne allocator.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[non_exhaustive]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent runtime toggle fields on public non_exhaustive options struct"
+)]
 pub struct MnemosyneOptions {
     /// Free segments the pool keeps for reuse before purging the rest back to
     /// the OS; clamped at set time to `MAX_RETAINED_SEGMENTS_LIMIT`.
@@ -241,6 +277,10 @@ pub struct MnemosyneOptions {
     /// Number of warm reset segments preserved by background decay sweeps
     /// (`0` preserves full-purge default behavior).
     pub decay_warm_segments: usize,
+    /// Whether multi-segment reservation arenas are used for fresh segments.
+    pub use_reservation_arena: bool,
+    /// Whether per-size-class `bin_stats` recording runs on hot alloc/free paths.
+    pub enable_bin_stats: bool,
 }
 
 impl MnemosyneOptions {
@@ -341,6 +381,22 @@ impl MnemosyneOptions {
         self
     }
 
+    /// Returns `self` with [`Self::use_reservation_arena`] set to `enabled`.
+    #[must_use]
+    #[inline]
+    pub const fn with_reservation_arena(mut self, enabled: bool) -> Self {
+        self.use_reservation_arena = enabled;
+        self
+    }
+
+    /// Returns `self` with [`Self::enable_bin_stats`] set to `enabled`.
+    #[must_use]
+    #[inline]
+    pub const fn with_bin_stats(mut self, enabled: bool) -> Self {
+        self.enable_bin_stats = enabled;
+        self
+    }
+
     /// Returns [`Self::purge_cadence`] as an `aequitas` [`Time<f64>`](crate::quantity::Time)
     /// quantity in SI seconds.
     ///
@@ -382,6 +438,8 @@ impl Default for MnemosyneOptions {
             allow_large_os_pages: false,
             reserve_huge_os_pages: 0,
             decay_warm_segments: 0,
+            use_reservation_arena: default_use_reservation_arena(),
+            enable_bin_stats: true,
         }
     }
 }
@@ -398,6 +456,8 @@ pub fn get_options() -> MnemosyneOptions {
         allow_large_os_pages: load_allow_large_os_pages(),
         reserve_huge_os_pages: load_reserve_huge_os_pages(),
         decay_warm_segments: load_decay_warm_segments(),
+        use_reservation_arena: load_use_reservation_arena(),
+        enable_bin_stats: load_bin_stats_enabled(),
     }
 }
 
@@ -421,6 +481,8 @@ pub fn set_options(options: MnemosyneOptions) {
     store_allow_large_os_pages(options.allow_large_os_pages);
     store_reserve_huge_os_pages(options.reserve_huge_os_pages);
     store_decay_warm_segments(options.decay_warm_segments);
+    store_use_reservation_arena(options.use_reservation_arena);
+    store_bin_stats_enabled(options.enable_bin_stats);
 }
 
 #[cfg(test)]

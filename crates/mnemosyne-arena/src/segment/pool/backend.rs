@@ -2,6 +2,7 @@
 //! [`HasSegmentPool`] association for each concrete memory backend.
 
 use super::{GlobalHugePool, GlobalSegmentPool};
+use crate::reservation_arena::GlobalReservationArena;
 use mnemosyne_core::quantity::{Byte, Information, IntegerUnitError};
 
 /// Point-in-time snapshot of [`GlobalHugePool`] counters.
@@ -75,20 +76,20 @@ pub mod private {
     pub trait Sealed {}
 }
 
-/// The trio of global pools owned by a single memory backend.
+/// The global pools and reservation arena owned by a single memory backend.
 ///
-/// One `const`-constructible bundle replaces the per-backend triplet of
-/// separate statics: each backend owns exactly one `static BackendPools`,
-/// and [`HasSegmentPool`] exposes its three components through default
-/// accessor methods.
+/// One `const`-constructible bundle replaces per-backend separate statics: each
+/// backend owns exactly one `static BackendPools`, and [`HasSegmentPool`]
+/// exposes its components through default accessor methods.
 pub struct BackendPools {
     segment: GlobalSegmentPool,
     orphan: GlobalSegmentPool,
     huge: GlobalHugePool,
+    pub(crate) reservation_arena: GlobalReservationArena,
 }
 
 impl BackendPools {
-    /// Creates a bundle of three empty pools.
+    /// Creates a bundle of empty pools and reservation arena.
     ///
     /// Const-constructible so each backend can declare its pools as a single
     /// `static`, preserving the distinct-per-backend isolation that separate
@@ -98,6 +99,7 @@ impl BackendPools {
             segment: GlobalSegmentPool::new(),
             orphan: GlobalSegmentPool::new(),
             huge: GlobalHugePool::new(),
+            reservation_arena: GlobalReservationArena::new(),
         }
     }
 
@@ -116,6 +118,19 @@ impl BackendPools {
             self.huge.unlock_all_for_fork();
             self.orphan.unlock_all_for_fork();
             self.segment.unlock_all_for_fork();
+        }
+    }
+
+    /// # Safety
+    ///
+    /// Caller must be executing in the single-threaded `pthread_atfork` child
+    /// handler after [`Self::lock_all_for_fork`].
+    pub(crate) unsafe fn reset_all_for_fork_child(&self) {
+        // SAFETY: exact reverse order of `lock_all_for_fork`.
+        unsafe {
+            self.huge.reset_all_for_fork_child();
+            self.orphan.reset_all_for_fork_child();
+            self.segment.reset_all_for_fork_child();
         }
     }
 }
@@ -210,8 +225,8 @@ const ALL_POOL_BUNDLES: &[&BackendPools] = &[
 /// Acquires every process-global pool lock in strict total order for a
 /// `pthread_atfork` prepare handler.
 ///
-/// Must be paired with [`fork_release_all_pools`] in both the parent and child
-/// handlers.
+/// Must be paired with [`fork_release_all_pools`] in the parent and
+/// [`fork_child_release_all_pools`] in the child.
 ///
 /// # Safety
 ///
@@ -229,11 +244,27 @@ pub unsafe fn fork_prepare_all_pools() {
 ///
 /// # Safety
 ///
-/// Caller must be executing the matching `pthread_atfork` parent or child
-/// handler after [`fork_prepare_all_pools`].
+/// Caller must be executing the matching `pthread_atfork` parent handler after
+/// [`fork_prepare_all_pools`].
 pub unsafe fn fork_release_all_pools() {
     for bundle in ALL_POOL_BUNDLES.iter().rev() {
         // SAFETY: exact reverse order of `fork_prepare_all_pools`.
         unsafe { bundle.unlock_all_for_fork() };
+    }
+}
+
+/// Resets per-stack epoch reader counts and releases every process-global pool
+/// lock in a forked child process.
+///
+/// Async-signal-safe (atomic stores only).
+///
+/// # Safety
+///
+/// Caller must be executing in the single-threaded `pthread_atfork` child
+/// handler after [`fork_prepare_all_pools`].
+pub unsafe fn fork_child_release_all_pools() {
+    for bundle in ALL_POOL_BUNDLES.iter().rev() {
+        // SAFETY: exact reverse order of `fork_prepare_all_pools`.
+        unsafe { bundle.reset_all_for_fork_child() };
     }
 }

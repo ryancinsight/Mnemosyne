@@ -106,9 +106,9 @@ impl NodeHugeBucket {
         (!popped.is_null()).then_some(popped)
     }
 
-    /// Walks and unlinks the first segment matching `fits` under one lock
-    /// acquisition, invoking `on_empty` under that lock if the band drains to
-    /// zero.
+    /// Pops the first segment matching `fits` via bounded pop-and-repush,
+    /// invoking `on_non_empty` if rejected segments are spliced back onto an
+    /// empty stack or `on_empty` if the band drains to zero.
     ///
     /// # Safety
     ///
@@ -118,11 +118,13 @@ impl NodeHugeBucket {
         &self,
         band: HugeBucketBand,
         fits: &impl Fn(*mut Segment) -> bool,
+        on_non_empty: impl FnOnce(),
         on_empty: impl FnOnce(),
     ) -> Option<*mut Segment> {
         // SAFETY: forwarded from caller contract.
-        let popped =
-            unsafe { self.stacks[band.index()].pop_first_matching_with::<true>(fits, on_empty) };
+        let popped = unsafe {
+            self.stacks[band.index()].pop_first_matching_with::<true>(fits, on_non_empty, on_empty)
+        };
         (!popped.is_null()).then_some(popped)
     }
 
@@ -131,9 +133,13 @@ impl NodeHugeBucket {
         self.stacks[band.index()].bytes()
     }
 
-    /// Detaches one band's retained chain along with its lock-consistent
-    /// `(head, count, bytes)` tuple, invoking `on_empty` under that band's lock
-    /// if the band was non-empty.
+    #[inline(always)]
+    pub(super) fn band_len_seqcst(&self, band: HugeBucketBand) -> usize {
+        self.stacks[band.index()].len_seqcst()
+    }
+
+    /// Detaches one band's retained chain along with its exact
+    /// `(head, count, bytes)` tuple, invoking `on_empty` if drained to zero.
     #[inline]
     pub(super) fn take_band_with(
         &self,
@@ -158,13 +164,12 @@ pub struct NodeHugePool {
     /// Advisory total bytes of huge blocks retained on this node, maintained
     /// with one `Relaxed` add/sub alongside every `total_count` update.
     pub(crate) total_bytes: CacheAlignedAtomicUsize,
-    /// Exact bitmask of `(bucket, band)` stacks currently holding at least one
-    /// cached block on this node (bit `bucket_idx * 2 + band.index()`).
+    /// Bitmask of `(bucket, band)` stacks holding at least one cached block on
+    /// this node (bit `bucket_idx * 2 + band.index()`).
     pub(crate) non_empty_bands: CacheAlignedAtomicUsize,
     /// Leaf lock serializing `0 <-> nonzero` transitions between
     /// `non_empty_bands` and [`super::huge_pool::GlobalHugePool`]'s
-    /// `non_empty_nodes` bitmask. Always acquired strictly inside a band
-    /// stack's `mutation_lock` and never touched on steady-state pushes/pops.
+    /// `non_empty_nodes` bitmask. Never touched on steady-state pushes/pops.
     pub(crate) active_mask_lock: CacheAlignedSegmentLock,
 }
 
@@ -190,33 +195,43 @@ impl NodeHugePool {
     #[inline]
     pub(super) fn mark_band_non_empty(
         &self,
+        bucket_idx: usize,
+        band: HugeBucketBand,
         bit: usize,
         global_nodes: &CacheAlignedAtomicUsize,
         node_bit: usize,
     ) {
         let _guard = self.active_mask_lock.lock();
+        if self.buckets[bucket_idx].band_len_seqcst(band) == 0 {
+            return;
+        }
         let prev = self.non_empty_bands.value.load(Ordering::Relaxed);
         self.non_empty_bands
             .value
-            .store(prev | bit, Ordering::Release);
+            .store(prev | bit, Ordering::SeqCst);
         if prev == 0 {
-            global_nodes.value.fetch_or(node_bit, Ordering::Release);
+            global_nodes.value.fetch_or(node_bit, Ordering::SeqCst);
         }
     }
 
     #[inline]
     pub(super) fn mark_band_empty(
         &self,
+        bucket_idx: usize,
+        band: HugeBucketBand,
         bit: usize,
         global_nodes: &CacheAlignedAtomicUsize,
         node_bit: usize,
     ) {
         let _guard = self.active_mask_lock.lock();
+        if self.buckets[bucket_idx].band_len_seqcst(band) > 0 {
+            return;
+        }
         let prev = self.non_empty_bands.value.load(Ordering::Relaxed);
         let next = prev & !bit;
-        self.non_empty_bands.value.store(next, Ordering::Release);
+        self.non_empty_bands.value.store(next, Ordering::SeqCst);
         if next == 0 {
-            global_nodes.value.fetch_and(!node_bit, Ordering::Release);
+            global_nodes.value.fetch_and(!node_bit, Ordering::SeqCst);
         }
     }
 
@@ -239,6 +254,31 @@ impl NodeHugePool {
             unsafe { bucket.unlock_all_for_fork() };
         }
     }
+
+    /// # Safety
+    ///
+    /// Caller must be executing in the single-threaded `pthread_atfork` child
+    /// handler after [`Self::lock_all_for_fork`].
+    pub(super) unsafe fn reset_all_for_fork_child(&self) -> bool {
+        let mut total_count = 0usize;
+        let mut total_bytes = 0usize;
+        let mut bands_mask = 0usize;
+        // SAFETY: exact reverse order of `lock_all_for_fork`.
+        unsafe { self.active_mask_lock.unlock_raw() };
+        for (bucket_idx, bucket) in self.buckets.iter().enumerate().rev() {
+            // SAFETY: exact reverse order.
+            let (count, bytes, local_mask) = unsafe { bucket.reset_all_for_fork_child() };
+            total_count = total_count.saturating_add(count);
+            total_bytes = total_bytes.saturating_add(bytes);
+            bands_mask |= local_mask << (bucket_idx * HUGE_BUCKET_BANDS);
+        }
+        self.total_count.value.store(total_count, Ordering::SeqCst);
+        self.total_bytes.value.store(total_bytes, Ordering::SeqCst);
+        self.non_empty_bands
+            .value
+            .store(bands_mask, Ordering::SeqCst);
+        bands_mask != 0
+    }
 }
 
 impl NodeHugeBucket {
@@ -256,5 +296,25 @@ impl NodeHugeBucket {
             // SAFETY: exact reverse order of `lock_all_for_fork`.
             unsafe { stack.unlock_for_fork() };
         }
+    }
+
+    /// # Safety
+    ///
+    /// Caller must be executing in the single-threaded `pthread_atfork` child
+    /// handler after [`Self::lock_all_for_fork`].
+    pub(super) unsafe fn reset_all_for_fork_child(&self) -> (usize, usize, usize) {
+        let mut total_count = 0usize;
+        let mut total_bytes = 0usize;
+        let mut local_mask = 0usize;
+        for (band_idx, stack) in self.stacks.iter().enumerate().rev() {
+            // SAFETY: exact reverse order of `lock_all_for_fork`.
+            let (count, bytes) = unsafe { stack.reset_for_fork_child::<true>() };
+            total_count = total_count.saturating_add(count);
+            total_bytes = total_bytes.saturating_add(bytes);
+            if count > 0 {
+                local_mask |= 1usize << band_idx;
+            }
+        }
+        (total_count, total_bytes, local_mask)
     }
 }

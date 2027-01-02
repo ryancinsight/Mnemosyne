@@ -104,6 +104,7 @@ impl<B: HasSegmentPool> ThreadAllocator<B> {
         self.owned_segment_count = 0;
         self.active_pages = [None; NUM_SIZE_CLASSES];
         self.full_pages = [None; NUM_SIZE_CLASSES];
+        self.medium_free_runs = [None; mnemosyne_core::constants::MAX_MEDIUM_RUN_PAGES];
         self.empty_pages = None;
     }
 
@@ -146,10 +147,13 @@ impl<B: HasSegmentPool> ThreadAllocator<B> {
                     // `OccupiedPageBits` skips bit 0, so every `i` lies in
                     // `1..PAGES_PER_SEGMENT`.
                     for i in OccupiedPageBits::new((*curr).page_occupied_mask) {
+                        let span = usize::from((*curr).pages[i].page_span)
+                            .max(1)
+                            .min(mnemosyne_core::constants::PAGES_PER_SEGMENT - i);
                         core::ptr::write_bytes(
                             Page::page_start_in_segment(curr, i),
                             byte,
-                            mnemosyne_core::constants::ALLOC_PAGE_BYTES,
+                            span * mnemosyne_core::constants::ALLOC_PAGE_BYTES,
                         );
                     }
                 }
@@ -162,6 +166,7 @@ impl<B: HasSegmentPool> ThreadAllocator<B> {
                 (*curr).page_occupied_mask = 0;
                 (*curr).page_linked_mask = 0;
                 (*curr).page_zeroed_mask = 0;
+                (*curr).medium_page_mask = 0;
 
                 deallocate_segment::<B>(curr);
                 reclaimed += 1;
@@ -174,6 +179,7 @@ impl<B: HasSegmentPool> ThreadAllocator<B> {
         self.owned_segment_count = 0;
         self.active_pages = [None; NUM_SIZE_CLASSES];
         self.full_pages = [None; NUM_SIZE_CLASSES];
+        self.medium_free_runs = [None; mnemosyne_core::constants::MAX_MEDIUM_RUN_PAGES];
         self.empty_pages = None;
         reclaimed
     }
@@ -307,6 +313,16 @@ impl<B: HasSegmentPool> ThreadAllocator<B> {
                             self.push_empty_page(pg_ptr);
                             (*segment).page_occupied_mask &= !(1_u32 << i);
                         }
+                    } else if (*pg).alloc_count == 0
+                        && (*pg).list_state == crate::local_alloc::medium::MEDIUM_LIST_LIVE
+                    {
+                        let span = (*pg).page_span as usize;
+                        if crate::local_alloc::medium::valid_medium_run(i, span) {
+                            let run_mask = crate::local_alloc::medium::page_range_mask(i, i + span);
+                            (*segment).page_occupied_mask &= !run_mask;
+                            (*segment).page_zeroed_mask &= !run_mask;
+                            self.push_medium_free_run(segment, NonNull::new_unchecked(pg), i, span);
+                        }
                     }
                 }
             }
@@ -358,6 +374,25 @@ impl<B: HasSegmentPool> ThreadAllocator<B> {
                         continue;
                     }
                     let list_state = (*pg).list_state;
+                    if list_state == crate::local_alloc::medium::MEDIUM_LIST_FREE {
+                        let span = (*pg).page_span as usize;
+                        if crate::local_alloc::medium::valid_medium_run(i, span)
+                            && mnemosyne_arena::reset_page_run_in_segment::<B>(curr, i, span, false)
+                        {
+                            let run_mask = crate::local_alloc::medium::page_range_mask(i, i + span);
+                            self.unlink_medium_free_run(pg, span);
+                            (*curr).medium_page_mask &= !run_mask;
+                            (*curr).page_occupied_mask &= !run_mask;
+                            for idx in i..(i + span) {
+                                let run_pg = Page::page_in_segment(curr, idx);
+                                (*run_pg).list_state = 0;
+                                (*run_pg).page_span = 0;
+                                self.push_empty_page(NonNull::new_unchecked(run_pg));
+                            }
+                            total_reset += span;
+                        }
+                        continue;
+                    }
                     if list_state == 1 || list_state == 2 {
                         let class = (*pg).size_class.index();
                         let Some(active) = self.active_pages.get(class) else {
@@ -409,20 +444,21 @@ impl<B: HasSegmentPool> ThreadAllocator<B> {
     }
 }
 
-/// Detaches every page of `segment` from `alloc`'s active/full/empty page lists.
+/// Detaches every page of `segment` from `alloc`'s active/full/empty/medium page lists.
 ///
 /// # Safety
 ///
 /// `segment` must be a live segment owned exclusively by `alloc`, and its
-/// `page_linked_mask` must accurately mark the pages currently linked into
-/// `alloc`'s page lists. The caller must hold exclusive access to `alloc`.
+/// `page_linked_mask` / `medium_page_mask` must accurately mark the pages
+/// currently linked into `alloc`'s page lists. The caller must hold exclusive
+/// access to `alloc`.
 unsafe fn unlink_segment_pages<B: HasSegmentPool>(
     alloc: &mut ThreadAllocator<B>,
     segment: *mut Segment,
 ) {
     // SAFETY: `segment` is a live segment owned by `alloc` (caller contract).
     // `OccupiedPageBits` skips bit 0 and yields only set-bit indices of
-    // pages currently linked into `alloc`'s active/full/empty lists.
+    // pages currently linked into `alloc`'s active/full/empty/medium lists.
     for i in OccupiedPageBits::new(unsafe { (*segment).page_linked_mask }) {
         // SAFETY: `i` is a set bit of `page_linked_mask`, indexing a valid
         // linked page of `segment`; the segment is exclusive to `alloc`.
@@ -436,6 +472,33 @@ unsafe fn unlink_segment_pages<B: HasSegmentPool>(
         } else if state == 3 {
             // SAFETY: list_state 3 means `pg` is in the empty-page list.
             unsafe { alloc.unlink_empty_page(pg) };
+        } else if state == crate::local_alloc::medium::MEDIUM_LIST_FREE {
+            // SAFETY: list_state 5 means `pg` is linked in `medium_free_runs`.
+            unsafe {
+                let span = (*pg).page_span as usize;
+                if crate::local_alloc::medium::valid_medium_run(i, span) {
+                    alloc.unlink_medium_free_run(pg, span);
+                    (*segment).medium_page_mask &=
+                        !crate::local_alloc::medium::page_range_mask(i, i + span);
+                    (*pg).page_span = 0;
+                }
+            }
+        }
+    }
+    // Clear any remaining live-but-now-empty medium run metadata.
+    for i in OccupiedPageBits::new(unsafe { (*segment).medium_page_mask }) {
+        // SAFETY: `segment` is exclusively owned and has zero live allocations.
+        unsafe {
+            let pg = &raw mut (*segment).pages[i];
+            if (*pg).list_state == crate::local_alloc::medium::MEDIUM_LIST_LIVE {
+                let span = (*pg).page_span as usize;
+                if crate::local_alloc::medium::valid_medium_run(i, span) {
+                    (*segment).medium_page_mask &=
+                        !crate::local_alloc::medium::page_range_mask(i, i + span);
+                }
+                (*pg).list_state = 0;
+                (*pg).page_span = 0;
+            }
         }
     }
 }

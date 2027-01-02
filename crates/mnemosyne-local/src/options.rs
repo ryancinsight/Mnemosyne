@@ -149,6 +149,14 @@ fn init_options_from_env() {
         mnemosyne_core::options::store_decay_warm_segments(parsed);
     }
 
+    if let Some(parsed) = parse_env_bool("MNEMOSYNE_RESERVATION_ARENA") {
+        mnemosyne_core::options::store_use_reservation_arena(parsed);
+    }
+
+    if let Some(parsed) = parse_env_bool("MNEMOSYNE_BIN_STATS") {
+        mnemosyne_core::options::store_bin_stats_enabled(parsed);
+    }
+
     #[cfg(all(unix, not(miri)))]
     mnemosyne_decay::register_fork_handlers();
 
@@ -204,6 +212,10 @@ pub(crate) fn reset_options_state() {
     mnemosyne_core::options::store_allow_large_os_pages(false);
     mnemosyne_core::options::store_reserve_huge_os_pages(0);
     mnemosyne_core::options::store_decay_warm_segments(0);
+    mnemosyne_core::options::store_use_reservation_arena(
+        mnemosyne_core::options::MnemosyneOptions::default().use_reservation_arena,
+    );
+    mnemosyne_core::options::store_bin_stats_enabled(true);
     mnemosyne_core::options::store_purge_cadence(core::time::Duration::ZERO);
     reset_profiler();
 }

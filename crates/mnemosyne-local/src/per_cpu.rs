@@ -12,7 +12,7 @@ mod storage;
 mod tests;
 mod types;
 
-pub use ops::{try_alloc_cpu, try_free_cpu};
+pub use ops::{try_alloc_cpu, try_alloc_cpu_in, try_free_cpu, try_free_cpu_in};
 pub use state::{
     PER_CPU_CACHE, PER_CPU_CACHE_ENABLED, current_cpu_id, disable_cpu_cache, enable_cpu_cache,
     get_current_cpu_id, refresh_current_cpu_id,

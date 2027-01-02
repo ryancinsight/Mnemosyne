@@ -100,8 +100,10 @@ fn test_large_alloc_metadata_corruption_aborts_process() {
     use std::string::String;
 
     if env::var("RUN_LARGE_ALLOC_METADATA_CORRUPTION_ABORT_TEST").is_ok() {
+        // SAFETY: intentionally corrupts a direct Route::Large metadata slot in a subprocess.
         unsafe {
-            let ptr = thread_alloc::<StandardPolicy, MemoryBackendWrapper>(65536, 8);
+            let size = mnemosyne_core::constants::MAX_MEDIUM_ALLOC_SIZE + ALLOC_PAGE_BYTES;
+            let ptr = thread_alloc::<StandardPolicy, MemoryBackendWrapper>(size, 8);
             assert!(!ptr.is_null());
 
             // Corrupt the metadata slot immediately preceding the payload.
@@ -144,8 +146,10 @@ fn test_large_alloc_segment_invariant_corruption_aborts_process() {
     use std::string::String;
 
     if env::var("RUN_LARGE_ALLOC_SEGMENT_INVARIANT_CORRUPTION_ABORT_TEST").is_ok() {
+        // SAFETY: intentionally corrupts a direct Route::Large segment header in a subprocess.
         unsafe {
-            let ptr = thread_alloc::<StandardPolicy, MemoryBackendWrapper>(65536, 8);
+            let size = mnemosyne_core::constants::MAX_MEDIUM_ALLOC_SIZE + ALLOC_PAGE_BYTES;
+            let ptr = thread_alloc::<StandardPolicy, MemoryBackendWrapper>(size, 8);
             assert!(!ptr.is_null());
 
             // Retrieve the valid segment pointer from the metadata slot.
@@ -169,6 +173,50 @@ fn test_large_alloc_segment_invariant_corruption_aborts_process() {
         )
         .output()
         .unwrap();
+
+    if output.status.success() {
+        std::println!(
+            "Subprocess stdout:\n{}",
+            String::from_utf8_lossy(&output.stdout)
+        );
+        std::println!(
+            "Subprocess stderr:\n{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        panic!("Subprocess succeeded but was expected to abort!");
+    }
+}
+
+#[test]
+// Re-executes the test binary to observe the abort; Miri cannot spawn a
+// subprocess, so the assertion is unobservable under it rather than failing.
+#[cfg_attr(miri, ignore = "spawns a subprocess")]
+fn test_medium_slab_metadata_corruption_aborts_process() {
+    use std::env;
+    use std::process::Command;
+    use std::string::String;
+
+    if env::var("RUN_MEDIUM_SLAB_METADATA_CORRUPTION_ABORT_TEST").is_ok() {
+        // SAFETY: intentionally corrupts medium slab metadata in a subprocess to verify abort.
+        unsafe {
+            let ptr =
+                thread_alloc::<StandardPolicy, MemoryBackendWrapper>(2 * ALLOC_PAGE_BYTES, 64);
+            assert!(!ptr.is_null());
+            let (seg, idx) = mnemosyne_core::types::locate_segment(ptr);
+            let page = mnemosyne_core::types::Page::page_in_segment(seg, idx);
+            (*page).page_span = 0;
+            thread_free::<StandardPolicy, MemoryBackendWrapper>(ptr);
+        }
+        return;
+    }
+
+    let current_exe = env::current_exe().expect("current test executable path");
+    let output = Command::new(current_exe)
+        .arg("tests::corruption::test_medium_slab_metadata_corruption_aborts_process")
+        .arg("--exact")
+        .env("RUN_MEDIUM_SLAB_METADATA_CORRUPTION_ABORT_TEST", "1")
+        .output()
+        .expect("spawn subprocess for medium corruption abort test");
 
     if output.status.success() {
         std::println!(

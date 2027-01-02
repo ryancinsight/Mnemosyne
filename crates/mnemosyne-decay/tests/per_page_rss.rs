@@ -145,6 +145,7 @@ fn multiplexed_maintenance_classes_preserve_unrelated_events_and_escalate() {
     let _guard = TEST_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
     let _restore = RestoreOptions(get_options());
     mnemosyne_local::test_hooks::reset_options_for_testing();
+    set_options(MnemosyneOptions::default().with_reservation_arena(false));
     decay_step();
 
     let wake = ShardWakeMask::new();

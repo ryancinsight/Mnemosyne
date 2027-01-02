@@ -102,3 +102,61 @@ pub unsafe fn thread_free_layout<
         unsafe { thread_free_classified::<P, B, false>(ptr) };
     }
 }
+
+/// Frees a block whose size and alignment are compile-time constants.
+///
+/// The `LAYOUT_PROVES_SMALL` branch folds away during monomorphization when
+/// `(SIZE, ALIGN)` resolves to a small size class.
+///
+/// # Safety
+///
+/// Same contract as [`thread_free_layout`]; `SIZE` and `ALIGN` must match the
+/// original allocation layout.
+#[inline(always)]
+pub unsafe fn thread_free_sized<
+    P: AllocPolicy + crate::selector_traits::PolicySlotSelection<B>,
+    B: HasSegmentPool + LocalAllocatorSelector<B>,
+    const SIZE: usize,
+    const ALIGN: usize,
+>(
+    ptr: *mut u8,
+) {
+    if const { SIZE != 0 && crate::alloc::const_route_small_class(SIZE, ALIGN).is_some() } {
+        // SAFETY: `SIZE`/`ALIGN` statically resolve to a small size class.
+        unsafe { thread_free_classified::<P, B, true>(ptr) };
+    } else {
+        // SAFETY: forwarded under `thread_free`'s unclassified contract.
+        unsafe { thread_free_classified::<P, B, false>(ptr) };
+    }
+}
+
+/// Frees storage for one value of type `T`, folding small-class classification
+/// at compile time from `size_of::<T>()` and `align_of::<T>()`.
+///
+/// # Safety
+///
+/// Same contract as [`thread_free_layout`]; `ptr` must be null or have been
+/// allocated for `T`'s layout under matching backend `B`.
+#[inline(always)]
+pub unsafe fn thread_free_typed<
+    P: AllocPolicy + crate::selector_traits::PolicySlotSelection<B>,
+    B: HasSegmentPool + LocalAllocatorSelector<B>,
+    T,
+>(
+    ptr: *mut T,
+) {
+    if const {
+        core::mem::size_of::<T>() != 0
+            && crate::alloc::const_route_small_class(
+                core::mem::size_of::<T>(),
+                core::mem::align_of::<T>(),
+            )
+            .is_some()
+    } {
+        // SAFETY: `T`'s layout statically resolves to a small size class.
+        unsafe { thread_free_classified::<P, B, true>(ptr.cast::<u8>()) };
+    } else {
+        // SAFETY: forwarded under `thread_free`'s unclassified contract.
+        unsafe { thread_free_classified::<P, B, false>(ptr.cast::<u8>()) };
+    }
+}

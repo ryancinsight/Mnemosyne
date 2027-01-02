@@ -1,40 +1,42 @@
-//! Reclamation-safe intrusive stack of [`Segment`]s with an advisory retained
-//! count — the single authoritative implementation of the tagged-pointer head
-//! shared by the huge-allocation cache
-//! ([`super::huge_pool`]) and the segment pool ([`super::list`]).
+//! Lock-free intrusive stack of [`Segment`]s with 2-epoch quiescent
+//! reclamation and exact pre-added counts/bytes — the single authoritative
+//! implementation shared by the huge-allocation cache ([`super::huge_pool`])
+//! and the segment pool ([`super::list`]).
 //!
-//! Both pools previously hand-drove the identical push / pop / `take_all` CAS
-//! loops over [`TaggedHead`]; centralizing them here means the head
-//! lifetime and ordering discipline live in exactly one place. A per-stack
-//! [`CacheAlignedSegmentLock`] covers every head observation and successor-link
-//! dereference. This is required because a mutation tag rejects a stale CAS but
-//! cannot stop a concurrent decay sweep from releasing the observed mapping
-//! before the pointer is dereferenced.
-//!
-//! The tagged head and advisory count share one cache-line-packed
-//! [`TaggedStackState`]. Stack mutation already holds the lifetime lock, so the
-//! packed state preserves the synchronization contract while removing one
-//! per-stack alignment block. The resulting layout is benchmark-gated because
-//! lock-free `len` readers can still observe the count while stack mutation
-//! updates the same line.
+//! Push operations never acquire a lock and never dereference existing stack
+//! nodes. Pop operations pin a 2-epoch reader slot around head observation and
+//! successor reads, then run the quiescent wait only if another reader is
+//! concurrently active. Reclamation sweeps (`take_all*`) hold `reclaim_lock`,
+//! swap `head` to null with `SeqCst`, wait for active readers in prior epochs
+//! to finish, and subtract the exact walked length/bytes.
 
-use super::cache_aligned::{CacheAlignedSegmentLock, TaggedHead, TaggedStackState};
+#[cfg(test)]
+use super::cache_aligned::ReaderPinGuard;
+use super::cache_aligned::{
+    CacheAlignedSegmentLock, ReclaimEpochState, TaggedHead, TaggedStackState,
+};
+use super::huge_pool::GlobalHugePool;
 use core::sync::atomic::Ordering;
 use mnemosyne_core::types::Segment;
 
-/// A reclamation-safe stack of `Segment`s linked through `next_free_segment`,
-/// with an advisory length counter.
+/// A lock-free reclamation-safe stack of `Segment`s linked through
+/// `next_free_segment`, with atomic length and byte counters.
 pub(crate) struct TaggedSegmentStack {
-    /// Serializes head observation through successor access or detachment, so
-    /// a detached mapping can be released after `take_all` returns.
-    mutation_lock: CacheAlignedSegmentLock,
-    /// Tagged head and advisory count packed into one cache line.
+    /// Serializes reclamation (`take_all*`, contended quiescent waits, and
+    /// `pthread_atfork` preparation). Never acquired by push paths or
+    /// uncontended pop paths.
+    reclaim_lock: CacheAlignedSegmentLock,
+    /// Two-epoch reader pin state keeping popped/detached mappings alive until
+    /// every concurrent head observer finishes reading `next_free_segment`.
+    reclaim: ReclaimEpochState,
+    /// Tagged head, count, and byte totals packed into one cache line.
     state: TaggedStackState,
 }
 
 const _: () = assert!(
     core::mem::size_of::<TaggedSegmentStack>()
         == core::mem::size_of::<CacheAlignedSegmentLock>()
+            + core::mem::size_of::<ReclaimEpochState>()
             + core::mem::size_of::<TaggedStackState>()
 );
 
@@ -42,54 +44,64 @@ impl TaggedSegmentStack {
     /// Creates a new empty stack.
     pub(crate) const fn new() -> Self {
         Self {
-            mutation_lock: CacheAlignedSegmentLock::new(),
+            reclaim_lock: CacheAlignedSegmentLock::new(),
+            reclaim: ReclaimEpochState::new(),
             state: TaggedStackState::new(),
         }
     }
 
-    /// Advisory number of segments currently on the stack (a `Relaxed` load;
-    /// callers tolerate a small skew under concurrency).
+    /// Advisory number of segments currently on the stack (`Relaxed` load).
     #[inline(always)]
     pub(crate) fn len(&self) -> usize {
         self.state.len()
     }
 
-    /// Splices a pre-linked chain onto the stack and adds `len` to the count,
-    /// returning whether the stack transitioned from empty (`0 -> >=1`).
-    ///
-    /// The single publishing path behind every push form: a lone segment is
-    /// just the `head == tail`, `len == 1` chain, so the tag and ordering
-    /// discipline is written once.
+    /// Sequentially consistent snapshot of the segment count, used to re-check
+    /// emptiness after clearing a pool non-empty bit.
+    #[inline(always)]
+    pub(crate) fn len_seqcst(&self) -> usize {
+        self.state.len_seqcst()
+    }
+
+    #[cfg(test)]
+    #[inline]
+    pub(crate) fn pin_reader(&self) -> ReaderPinGuard<'_> {
+        self.reclaim.pin_reader()
+    }
+
+    /// Lock-free CAS splice of a pre-linked chain onto `head`.
     ///
     /// # Safety
     ///
-    /// The caller must hold this stack's `mutation_lock`, and `head`/`tail`
-    /// must satisfy [`Self::push_chain`]'s contract.
+    /// `head` and `tail` must satisfy [`Self::push_chain`]'s contract, and the
+    /// caller must have already pre-added `len` (and `bytes`, when tracked).
     #[inline]
-    unsafe fn splice_locked(&self, head: *mut Segment, tail: *mut Segment, len: usize) -> bool {
-        debug_assert!(!head.is_null() && !tail.is_null() && len >= 1);
-        // `mutation_lock` serializes every stack mutation, so a plain load +
-        // Release store replaces the redundant CAS loop and `fetch_add` RMW.
-        let current = self.state.head.load(Ordering::Relaxed);
-        let current_ptr = TaggedHead::ptr(current);
-        // SAFETY: by contract the caller owns the whole chain exclusively and
-        // holds `mutation_lock`, so linking `tail` to the current head is
-        // unpublished until the Release store below.
-        unsafe {
-            (*tail)
-                .next_free_segment
-                .store(current_ptr, Ordering::Relaxed);
+    unsafe fn cas_splice(&self, head: *mut Segment, tail: *mut Segment) {
+        debug_assert!(!head.is_null() && !tail.is_null());
+        let mut current = self.state.head.load(Ordering::Relaxed);
+        loop {
+            let current_ptr = TaggedHead::ptr(current);
+            // SAFETY: caller exclusively owns `head..=tail` until the CAS
+            // below succeeds and publishes the chain.
+            unsafe {
+                (*tail)
+                    .next_free_segment
+                    .store(current_ptr, Ordering::Relaxed);
+            }
+            let next = TaggedHead::tagged_successor(head, current);
+            match self.state.head.compare_exchange_weak(
+                current,
+                next,
+                Ordering::SeqCst,
+                Ordering::Relaxed,
+            ) {
+                Ok(_) => return,
+                Err(actual) => current = actual,
+            }
         }
-        let next = TaggedHead::tagged_successor(head, current);
-        self.state.head.store(next, Ordering::Release);
-        let count = self.state.count.load(Ordering::Relaxed);
-        self.state.count.store(count + len, Ordering::Release);
-        count == 0
     }
 
     /// Pushes `segment` onto the stack and increments the count.
-    ///
-    /// Equivalent to `push_chain(segment, segment, 1)`.
     ///
     /// # Safety
     ///
@@ -101,8 +113,8 @@ impl TaggedSegmentStack {
         unsafe { self.push_chain_with(segment, segment, 1, || {}) }
     }
 
-    /// [`Self::push`] invoking `on_non_empty` under `mutation_lock` when the
-    /// stack transitions from empty to non-empty.
+    /// [`Self::push`] invoking `on_non_empty` when the push transitions the
+    /// pre-added count from `0` to `>= 1`.
     ///
     /// # Safety
     ///
@@ -113,22 +125,19 @@ impl TaggedSegmentStack {
         unsafe { self.push_chain_with(segment, segment, 1, on_non_empty) }
     }
 
-    /// Pushes `segment` unless the lifetime lock is busy, reporting whether it
-    /// was pushed. Equivalent to `try_push_chain(segment, segment, 1)`.
+    /// Lock-free push retained for test compatibility (always returns `true`).
     ///
     /// # Safety
     ///
-    /// As [`Self::push`]; ownership transfers to the stack only when this
-    /// returns `true`.
+    /// As [`Self::push`].
     #[cfg(test)]
     #[inline]
     pub(crate) unsafe fn try_push(&self, segment: *mut Segment) -> bool {
-        // SAFETY: forwarded — a lone segment is a one-node chain.
+        // SAFETY: forwarded — lock-free push never blocks on `reclaim_lock`.
         unsafe { self.try_push_chain_with(segment, segment, 1, || {}) }
     }
 
-    /// [`Self::try_push`] invoking `on_non_empty` under `mutation_lock` when
-    /// the stack transitions from empty to non-empty.
+    /// Lock-free [`Self::try_push`] invoking `on_non_empty` on `0 -> >= 1`.
     ///
     /// # Safety
     ///
@@ -139,19 +148,12 @@ impl TaggedSegmentStack {
         segment: *mut Segment,
         on_non_empty: impl FnOnce(),
     ) -> bool {
-        // SAFETY: forwarded — a lone segment is a one-node chain.
+        // SAFETY: forwarded — lock-free push never blocks on `reclaim_lock`.
         unsafe { self.try_push_chain_with(segment, segment, 1, on_non_empty) }
     }
 
     /// Pushes a pre-linked chain of `len` segments in a single tagged CAS and
-    /// adds `len` to the count.
-    ///
-    /// The chain becomes the top of the stack in its existing `head → tail`
-    /// link order: after the splice, `pop` returns `head` first, then the
-    /// chain's successors in order, then whatever was on the stack before
-    /// (including nodes pushed concurrently during the CAS loop, which end up
-    /// below `tail`). Cost is one CAS and one lock acquisition regardless of
-    /// `len`, versus `len` of each for element-wise re-pushing.
+    /// pre-adds `len` to the count.
     ///
     /// # Safety
     ///
@@ -165,8 +167,8 @@ impl TaggedSegmentStack {
         unsafe { self.push_chain_with(head, tail, len, || {}) };
     }
 
-    /// [`Self::push_chain`] invoking `on_non_empty` under `mutation_lock` when
-    /// the stack transitions from empty to non-empty.
+    /// [`Self::push_chain`] invoking `on_non_empty` when the pre-added count
+    /// transitions from `0` to `>= 1`.
     ///
     /// # Safety
     ///
@@ -179,19 +181,21 @@ impl TaggedSegmentStack {
         len: usize,
         on_non_empty: impl FnOnce(),
     ) {
-        let _guard = self.mutation_lock.lock();
-        // SAFETY: forwarded contract, with the lock held by the guard above.
-        if unsafe { self.splice_locked(head, tail, len) } {
+        // Pre-add before the head CAS so concurrent `pop`/`take_all` can never
+        // observe a published node whose count has not yet been recorded.
+        let prev_count = self.state.count.fetch_add(len, Ordering::SeqCst);
+        // SAFETY: forwarded contract, with `len` pre-added above.
+        unsafe { self.cas_splice(head, tail) };
+        if prev_count == 0 {
             on_non_empty();
         }
     }
 
-    /// Chain form of [`Self::try_push`].
+    /// Lock-free chain push (always succeeds without waiting on reclamation).
     ///
     /// # Safety
     ///
-    /// As [`Self::push_chain`]; ownership transfers to the stack only when this
-    /// returns `true`.
+    /// As [`Self::push_chain`].
     #[inline]
     pub(crate) unsafe fn try_push_chain(
         &self,
@@ -203,8 +207,7 @@ impl TaggedSegmentStack {
         unsafe { self.try_push_chain_with(head, tail, len, || {}) }
     }
 
-    /// [`Self::try_push_chain`] invoking `on_non_empty` under `mutation_lock`
-    /// when the stack transitions from empty to non-empty.
+    /// Lock-free [`Self::try_push_chain`] invoking `on_non_empty` on `0 -> >= 1`.
     ///
     /// # Safety
     ///
@@ -217,13 +220,8 @@ impl TaggedSegmentStack {
         len: usize,
         on_non_empty: impl FnOnce(),
     ) -> bool {
-        let Some(_guard) = self.mutation_lock.try_lock() else {
-            return false;
-        };
-        // SAFETY: forwarded contract, with the lock held by the guard above.
-        if unsafe { self.splice_locked(head, tail, len) } {
-            on_non_empty();
-        }
+        // SAFETY: lock-free CAS splice never acquires `reclaim_lock`.
+        unsafe { self.push_chain_with(head, tail, len, on_non_empty) };
         true
     }
 
@@ -233,9 +231,8 @@ impl TaggedSegmentStack {
         self.state.bytes()
     }
 
-    /// Pushes `segment` and adds `bytes` under the stack's lifetime lock,
-    /// invoking `on_non_empty` under the lock on an empty-to-non-empty
-    /// transition.
+    /// Pushes `segment` and pre-adds `bytes`, invoking `on_non_empty` on the
+    /// `0 -> >= 1` count transition.
     ///
     /// # Safety
     ///
@@ -252,8 +249,9 @@ impl TaggedSegmentStack {
         unsafe { self.push_chain_with_bytes_and(segment, segment, 1, bytes, on_non_empty) };
     }
 
-    /// Pushes a pre-linked chain of `len` segments and adds `bytes` under the
-    /// stack's lifetime lock so concurrent `take_all_with_bytes` cannot drift.
+    /// Pushes a pre-linked chain of `len` segments and pre-adds `bytes` before
+    /// the head CAS so concurrent `pop`/`take_all_with_bytes_and` cannot
+    /// underflow.
     ///
     /// # Safety
     ///
@@ -268,201 +266,277 @@ impl TaggedSegmentStack {
         bytes: usize,
         on_non_empty: impl FnOnce(),
     ) {
-        let _guard = self.mutation_lock.lock();
-        // SAFETY: forwarded contract, with the lock held by the guard above.
-        let became_non_empty = unsafe { self.splice_locked(head, tail, len) };
-        let current_bytes = self.state.bytes.load(Ordering::Relaxed);
-        self.state
-            .bytes
-            .store(current_bytes + bytes, Ordering::Relaxed);
-        if became_non_empty {
+        self.state.bytes.fetch_add(bytes, Ordering::SeqCst);
+        let prev_count = self.state.count.fetch_add(len, Ordering::SeqCst);
+        // SAFETY: forwarded contract, with `bytes` and `len` pre-added above.
+        unsafe { self.cas_splice(head, tail) };
+        if prev_count == 0 {
             on_non_empty();
         }
     }
 
     /// Pops the head segment, returning null when empty, decrementing the count
     /// and clearing the popped segment's `next_free_segment`.
-    ///
-    /// The mutation lock keeps the observed head mapping alive through the
-    /// successor dereference and removal. The tag remains a structural check
-    /// against stale head state but is not treated as a reclamation mechanism.
     #[inline]
     pub(crate) fn pop(&self) -> *mut Segment {
-        self.pop_inner_with::<false>(|| {})
+        self.pop_inner_with::<false>(true, || {})
     }
 
-    /// [`Self::pop`] invoking `on_empty` under `mutation_lock` when the pop
-    /// drains the stack to zero.
+    /// [`Self::pop`] invoking `on_empty` when the pop drains the count to zero.
     #[inline]
     pub(crate) fn pop_with(&self, on_empty: impl FnOnce()) -> *mut Segment {
-        self.pop_inner_with::<false>(on_empty)
+        self.pop_inner_with::<false>(true, on_empty)
     }
 
-    /// Pops the head segment and subtracts its `huge_mapping_bytes` while
-    /// holding `mutation_lock`, preventing underflow races with
-    /// `take_all_with_bytes`, and invokes `on_empty` under the lock when
-    /// drained to zero.
+    /// Pops the head segment and subtracts its `huge_mapping_bytes`, invoking
+    /// `on_empty` when the count drains to zero.
     #[inline]
     pub(crate) fn pop_with_bytes_and(&self, on_empty: impl FnOnce()) -> *mut Segment {
-        self.pop_inner_with::<true>(on_empty)
+        self.pop_inner_with::<true>(true, on_empty)
     }
 
     #[inline]
-    fn pop_inner_with<const TRACK_BYTES: bool>(&self, on_empty: impl FnOnce()) -> *mut Segment {
-        // Lock-free empty pre-check avoids spinning/acquiring `mutation_lock`
-        // across empty NUMA buckets on cold pool misses.
-        if self.state.count.load(Ordering::Acquire) == 0 {
-            return core::ptr::null_mut();
-        }
-        let _guard = self.mutation_lock.lock();
-        if self.state.count.load(Ordering::Relaxed) == 0 {
-            return core::ptr::null_mut();
-        }
-        let current = self.state.head.load(Ordering::Acquire);
-        let current_ptr = TaggedHead::ptr(current);
-        if current_ptr.is_null() {
-            return core::ptr::null_mut();
-        }
-        // SAFETY: `mutation_lock` serializes stack mutations and keeps
-        // `current_ptr` alive while reading its link and detaching it.
-        let next_ptr = unsafe { (*current_ptr).next_free_segment.load(Ordering::Relaxed) };
-        let next = TaggedHead::tagged_successor(next_ptr, current);
-        self.state.head.store(next, Ordering::Release);
-        let count = self.state.count.load(Ordering::Relaxed);
-        let new_count = count - 1;
-        self.state.count.store(new_count, Ordering::Release);
-        if TRACK_BYTES {
-            // SAFETY: `current_ptr` was detached under `mutation_lock`.
-            let bytes = unsafe { (*current_ptr).huge_mapping_bytes.get() };
-            let current_bytes = self.state.bytes.load(Ordering::Relaxed);
-            self.state
-                .bytes
-                .store(current_bytes - bytes, Ordering::Relaxed);
-        }
-        if new_count == 0 {
-            on_empty();
-        }
-        // SAFETY: `current_ptr` is now exclusively owned by this thread.
-        unsafe {
-            (*current_ptr)
-                .next_free_segment
-                .store(core::ptr::null_mut(), Ordering::Relaxed);
-        }
-        current_ptr
-    }
-
-    /// Walks and unlinks the first segment satisfying `fits` under a single
-    /// `mutation_lock` acquisition, avoiding per-reject pop/re-push cycles, and
-    /// invokes `on_empty` under the lock when drained to zero.
-    ///
-    /// # Safety
-    ///
-    /// `fits` receives a live segment pinned by `mutation_lock` and must not
-    /// mutate stack links or re-enter this stack. `on_empty` must not re-enter
-    /// this stack.
-    #[inline]
-    pub(crate) unsafe fn pop_first_matching_with<const TRACK_BYTES: bool>(
+    fn pop_inner_with<const TRACK_BYTES: bool>(
         &self,
-        fits: &impl Fn(*mut Segment) -> bool,
+        fire_on_empty: bool,
         on_empty: impl FnOnce(),
     ) -> *mut Segment {
         if self.state.count.load(Ordering::Acquire) == 0 {
             return core::ptr::null_mut();
         }
-        let _guard = self.mutation_lock.lock();
-        let current = self.state.head.load(Ordering::Acquire);
-        let mut prev: *mut Segment = core::ptr::null_mut();
-        let mut node = TaggedHead::ptr(current);
-        while !node.is_null() {
-            // SAFETY: `node` is linked in this stack while `mutation_lock` is held.
-            let next = unsafe { (*node).next_free_segment.load(Ordering::Relaxed) };
-            // SAFETY: forwarded from caller contract; `node` is live under the lock.
-            if fits(node) {
-                if prev.is_null() {
-                    let next_head = TaggedHead::tagged_successor(next, current);
-                    self.state.head.store(next_head, Ordering::Release);
-                } else {
-                    // SAFETY: `prev` is the live predecessor under `mutation_lock`.
-                    unsafe { (*prev).next_free_segment.store(next, Ordering::Relaxed) };
+        let popped;
+        {
+            let _pin = self.reclaim.pin_reader();
+            let mut current = self.state.head.load(Ordering::SeqCst);
+            loop {
+                let current_ptr = TaggedHead::ptr(current);
+                if current_ptr.is_null() {
+                    return core::ptr::null_mut();
                 }
-                let count = self.state.count.load(Ordering::Relaxed);
-                let new_count = count - 1;
-                self.state.count.store(new_count, Ordering::Release);
-                if TRACK_BYTES {
-                    // SAFETY: `node` is detached under `mutation_lock`.
-                    let bytes = unsafe { (*node).huge_mapping_bytes.get() };
-                    let current_bytes = self.state.bytes.load(Ordering::Relaxed);
-                    self.state
-                        .bytes
-                        .store(current_bytes - bytes, Ordering::Relaxed);
+                // SAFETY: `_pin` prevents concurrent `take_all*` or winning
+                // `pop`s from returning/unmapping `current_ptr` while we load
+                // its atomic successor link.
+                let next_ptr = unsafe { (*current_ptr).next_free_segment.load(Ordering::Relaxed) };
+                let next = TaggedHead::tagged_successor(next_ptr, current);
+                match self.state.head.compare_exchange_weak(
+                    current,
+                    next,
+                    Ordering::SeqCst,
+                    Ordering::Acquire,
+                ) {
+                    Ok(_) => {
+                        popped = current_ptr;
+                        break;
+                    }
+                    Err(actual) => current = actual,
                 }
-                if new_count == 0 {
-                    on_empty();
-                }
-                // SAFETY: `node` is now exclusively owned by this thread.
-                unsafe {
-                    (*node)
-                        .next_free_segment
-                        .store(core::ptr::null_mut(), Ordering::Relaxed);
-                }
-                return node;
             }
-            prev = node;
-            node = next;
         }
-        core::ptr::null_mut()
+        // `_pin` has been released before any quiescent wait.
+        if self.reclaim.has_active_readers() {
+            let _guard = self.reclaim_lock.lock();
+            self.reclaim.quiesce_locked();
+        }
+        let prev_count = self.state.count.fetch_sub(1, Ordering::SeqCst);
+        if TRACK_BYTES {
+            // SAFETY: `popped` is exclusively owned after quiescence.
+            let bytes = unsafe { (*popped).huge_mapping_bytes.get() };
+            self.state.bytes.fetch_sub(bytes, Ordering::SeqCst);
+        }
+        if fire_on_empty && prev_count == 1 {
+            on_empty();
+        }
+        // SAFETY: `popped` is exclusively owned after quiescence.
+        unsafe {
+            (*popped)
+                .next_free_segment
+                .store(core::ptr::null_mut(), Ordering::Relaxed);
+        }
+        popped
     }
 
-    /// Detaches the entire chain in one atomic swap, returning its head (or
-    /// null) and the prior count, leaving the stack empty.
+    /// Bounded lock-free pop-and-repush scan returning the first segment
+    /// satisfying `fits`.
+    ///
+    /// Rejected segments are preserved in a private chain and spliced back in
+    /// one CAS after the scan, keeping stack link order intact.
+    ///
+    /// # Safety
+    ///
+    /// `fits` receives an exclusively owned popped segment and must not
+    /// re-enter this stack. `on_non_empty` and `on_empty` must not re-enter
+    /// this stack.
+    #[inline]
+    pub(crate) unsafe fn pop_first_matching_with<const TRACK_BYTES: bool>(
+        &self,
+        fits: &impl Fn(*mut Segment) -> bool,
+        on_non_empty: impl FnOnce(),
+        on_empty: impl FnOnce(),
+    ) -> *mut Segment {
+        let max_probes = self
+            .state
+            .count
+            .load(Ordering::Acquire)
+            .min(GlobalHugePool::MAX_CACHED_HUGE_BLOCKS);
+        if max_probes == 0 {
+            return core::ptr::null_mut();
+        }
+        let mut found: *mut Segment = core::ptr::null_mut();
+        let mut rej_head: *mut Segment = core::ptr::null_mut();
+        let mut rej_tail: *mut Segment = core::ptr::null_mut();
+        let mut rej_len = 0usize;
+        let mut rej_bytes = 0usize;
+
+        for _ in 0..max_probes {
+            let node = self.pop_inner_with::<TRACK_BYTES>(false, || {});
+            if node.is_null() {
+                break;
+            }
+            // SAFETY: `node` is exclusively owned after `pop_inner_with`.
+            if fits(node) {
+                found = node;
+                break;
+            }
+            // SAFETY: `node` is exclusively owned; link onto private tail.
+            unsafe {
+                (*node)
+                    .next_free_segment
+                    .store(core::ptr::null_mut(), Ordering::Relaxed);
+                if rej_tail.is_null() {
+                    rej_head = node;
+                } else {
+                    (*rej_tail).next_free_segment.store(node, Ordering::Relaxed);
+                }
+                if TRACK_BYTES {
+                    rej_bytes += (*node).huge_mapping_bytes.get();
+                }
+            }
+            rej_tail = node;
+            rej_len += 1;
+        }
+
+        if rej_len > 0 {
+            if TRACK_BYTES {
+                // SAFETY: `rej_head..=rej_tail` is a private chain of `rej_len`
+                // segments summing to `rej_bytes`.
+                unsafe {
+                    self.push_chain_with_bytes_and(
+                        rej_head,
+                        rej_tail,
+                        rej_len,
+                        rej_bytes,
+                        on_non_empty,
+                    );
+                }
+            } else {
+                // SAFETY: `rej_head..=rej_tail` is a private chain of `rej_len`
+                // segments.
+                unsafe { self.push_chain_with(rej_head, rej_tail, rej_len, on_non_empty) };
+            }
+        } else if !found.is_null() && self.len_seqcst() == 0 {
+            on_empty();
+        }
+        found
+    }
+
+    /// Walks a detached chain, returning `(walked_len, walked_bytes)`.
+    #[inline]
+    fn walk_detached<const TRACK_BYTES: bool>(mut head: *mut Segment) -> (usize, usize) {
+        let mut len = 0usize;
+        let mut bytes = 0usize;
+        while !head.is_null() {
+            // SAFETY: `head` was detached and quiesced under `reclaim_lock`, so
+            // no other thread can reach or mutate any node in the chain.
+            unsafe {
+                if TRACK_BYTES {
+                    bytes += (*head).huge_mapping_bytes.get();
+                }
+                head = (*head).next_free_segment.load(Ordering::Relaxed);
+            }
+            len += 1;
+        }
+        (len, bytes)
+    }
+
+    /// Detaches the entire chain after quiescing active readers, returning its
+    /// head (or null) and exact detached length.
     #[inline]
     pub(crate) fn take_all(&self) -> (*mut Segment, usize) {
         self.take_all_with(|| {})
     }
 
-    /// [`Self::take_all`] invoking `on_empty` under `mutation_lock` when the
-    /// detached chain was non-empty.
+    /// [`Self::take_all`] invoking `on_empty` when the stack drains to zero.
     #[inline]
     pub(crate) fn take_all_with(&self, on_empty: impl FnOnce()) -> (*mut Segment, usize) {
-        let _guard = self.mutation_lock.lock();
-        let head = TaggedHead::ptr(self.state.head.swap_null(Ordering::Acquire));
-        let count = self.state.count.swap(0, Ordering::Relaxed);
-        if count > 0 {
-            on_empty();
+        let _guard = self.reclaim_lock.lock();
+        let head = TaggedHead::ptr(self.state.head.swap_null(Ordering::SeqCst));
+        self.reclaim.quiesce_locked();
+        let (walked_len, _) = Self::walk_detached::<false>(head);
+        if walked_len > 0 {
+            let prev = self.state.count.fetch_sub(walked_len, Ordering::SeqCst);
+            if prev == walked_len {
+                on_empty();
+            }
         }
-        (head, count)
+        (head, walked_len)
     }
 
-    /// Detaches the entire chain along with its prior count and byte total
-    /// under one lock acquisition, leaving head, count, and bytes at zero, and
-    /// invokes `on_empty` under the lock when `count > 0`.
+    /// Detaches the entire chain after quiescing active readers, returning its
+    /// exact `(head, count, bytes)` tuple and invoking `on_empty` when drained
+    /// to zero.
     #[inline]
     pub(crate) fn take_all_with_bytes_and(
         &self,
         on_empty: impl FnOnce(),
     ) -> (*mut Segment, usize, usize) {
-        let _guard = self.mutation_lock.lock();
-        let head = TaggedHead::ptr(self.state.head.swap_null(Ordering::Acquire));
-        let count = self.state.count.swap(0, Ordering::Relaxed);
-        let bytes = self.state.bytes.swap(0, Ordering::Relaxed);
-        if count > 0 {
-            on_empty();
+        let _guard = self.reclaim_lock.lock();
+        let head = TaggedHead::ptr(self.state.head.swap_null(Ordering::SeqCst));
+        self.reclaim.quiesce_locked();
+        let (walked_len, walked_bytes) = Self::walk_detached::<true>(head);
+        if walked_len > 0 {
+            let prev = self.state.count.fetch_sub(walked_len, Ordering::SeqCst);
+            self.state.bytes.fetch_sub(walked_bytes, Ordering::SeqCst);
+            if prev == walked_len {
+                on_empty();
+            }
         }
-        (head, count, bytes)
+        (head, walked_len, walked_bytes)
     }
 
     #[inline]
     pub(crate) fn lock_for_fork(&self) {
-        self.mutation_lock.lock_raw();
+        self.reclaim_lock.lock_raw();
     }
 
     /// # Safety
     ///
-    /// Caller must hold `mutation_lock` via [`Self::lock_for_fork`].
+    /// Caller must hold `reclaim_lock` via [`Self::lock_for_fork`].
     #[inline]
     pub(crate) unsafe fn unlock_for_fork(&self) {
         // SAFETY: forwarded from caller.
-        unsafe { self.mutation_lock.unlock_raw() };
+        unsafe { self.reclaim_lock.unlock_raw() };
+    }
+
+    /// Resets reader epoch counts, recomputes exact `count` (and `bytes` when
+    /// `TRACK_BYTES`) from the published `head` chain, and releases
+    /// `reclaim_lock` in a forked child.
+    ///
+    /// # Safety
+    ///
+    /// Caller must be executing in the single-threaded `pthread_atfork` child
+    /// handler after [`Self::lock_for_fork`].
+    #[inline]
+    pub(crate) unsafe fn reset_for_fork_child<const TRACK_BYTES: bool>(&self) -> (usize, usize) {
+        self.reclaim.reset_for_fork_child();
+        let head = TaggedHead::ptr(self.state.head.load(Ordering::Relaxed));
+        let (walked_len, walked_bytes) = Self::walk_detached::<TRACK_BYTES>(head);
+        self.state.count.store(walked_len, Ordering::SeqCst);
+        if TRACK_BYTES {
+            self.state.bytes.store(walked_bytes, Ordering::SeqCst);
+        }
+        // SAFETY: forwarded from caller.
+        unsafe { self.reclaim_lock.unlock_raw() };
+        (walked_len, walked_bytes)
     }
 }
 

@@ -94,6 +94,37 @@ impl Segment {
         unsafe { field.read() }
     }
 
+    /// Reads the 1-based global reservation-arena chunk slot (`0` = standalone mapping).
+    ///
+    /// # Safety
+    ///
+    /// `segment` must point to a live, initialized segment header with no
+    /// concurrent write to `arena_chunk_slot`.
+    #[inline(always)]
+    #[must_use]
+    pub unsafe fn arena_chunk_slot(segment: *const Segment) -> u16 {
+        // SAFETY: caller guarantees a live, initialized header; the projection
+        // reads only the `arena_chunk_slot` word.
+        let field = unsafe { &raw const (*segment).arena_chunk_slot };
+        // SAFETY: `field` addresses the initialized slot index.
+        unsafe { field.read() }
+    }
+
+    /// Stores the 1-based global reservation-arena chunk slot (`0` = standalone mapping).
+    ///
+    /// # Safety
+    ///
+    /// `segment` must point to a live, initialized segment header with
+    /// exclusive write access to `arena_chunk_slot`.
+    #[inline(always)]
+    pub unsafe fn set_arena_chunk_slot(segment: *mut Segment, slot: u16) {
+        // SAFETY: caller guarantees exclusive write access; projection touches
+        // only the `arena_chunk_slot` word.
+        let field = unsafe { &raw mut (*segment).arena_chunk_slot };
+        // SAFETY: `field` addresses the initialized slot index.
+        unsafe { field.write(slot) };
+    }
+
     /// Marks whether this segment is backed by a pinned huge OS page.
     ///
     /// # Safety

@@ -84,6 +84,18 @@ pub const MAX_SMALL_ALLOC_SIZE: usize = 16 * 1024;
 /// [`MAX_SMALL_ALLOC_SIZE`] as an exact `aequitas` [`Information`] count.
 pub const MAX_SMALL_ALLOC_INFORMATION: Information<usize> = exact_bytes_info(MAX_SMALL_ALLOC_SIZE);
 
+/// Maximum size served by the medium multi-page slab tier (512 KiB).
+pub const MAX_MEDIUM_ALLOC_SIZE: usize = 512 * 1024;
+
+/// [`MAX_MEDIUM_ALLOC_SIZE`] as an exact `aequitas` [`Information`] count.
+pub const MAX_MEDIUM_ALLOC_INFORMATION: Information<usize> =
+    exact_bytes_info(MAX_MEDIUM_ALLOC_SIZE);
+
+/// Maximum contiguous 64 KiB pages in a single medium-slab run (`8`).
+pub const MAX_MEDIUM_RUN_PAGES: usize = MAX_MEDIUM_ALLOC_SIZE / ALLOC_PAGE_BYTES;
+
+const _: () = assert!(MAX_MEDIUM_RUN_PAGES == 8 && MAX_MEDIUM_RUN_PAGES < PAGES_PER_SEGMENT);
+
 /// The smallest size-class block, in bytes.
 ///
 /// This is the allocation fast-path alignment ceiling: requests whose

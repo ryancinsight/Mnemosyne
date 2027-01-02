@@ -62,6 +62,17 @@ pub unsafe fn deallocate_segment_counted<B: HasSegmentPool>(segment: *mut Segmen
     }
 
     // SAFETY: The pool declined the segment, so ownership remains here.
+    if unsafe { Segment::arena_chunk_slot(segment) } > 0 {
+        // SAFETY: slot belongs to `B`'s global reservation arena and is unmapped
+        // only when `purge_empty_chunks` frees the full chunk.
+        unsafe {
+            B::pools()
+                .reservation_arena
+                .release_slot::<B>(segment, true)
+        };
+        return 0;
+    }
+
     let unmapped_bytes = unsafe { segment_mapping_size(segment) };
     match unsafe { release_segment_mapping::<B>(segment) } {
         SegmentRelease::Released => unmapped_bytes,
@@ -123,6 +134,15 @@ pub unsafe fn try_deallocate_segment<B: HasSegmentPool>(segment: *mut Segment) -
     if unsafe { B::global_segment_pool().try_push_retained_without_waiting(segment) } {
         return true;
     }
+    // SAFETY: slot belongs to `B`'s lock-free global reservation arena.
+    if unsafe { Segment::arena_chunk_slot(segment) } > 0 {
+        unsafe {
+            B::pools()
+                .reservation_arena
+                .release_slot::<B>(segment, true)
+        };
+        return true;
+    }
     // SAFETY: the pool declined, so `segment` is still exclusively owned here
     // and `B` is the backend that allocated it; releasing the mapping is the
     // same step `deallocate_segment` takes when the retention cap is reached.
@@ -138,6 +158,12 @@ pub unsafe fn try_deallocate_segment<B: HasSegmentPool>(segment: *mut Segment) -
 
 /// Attempts to release one segment mapping to the backend.
 ///
+/// Standalone mappings are unmapped immediately. Segments allocated from a
+/// contiguous reservation arena (`Segment::arena_chunk_slot > 0`) are returned
+/// to their chunk bitmap with backing reset and report
+/// [`SegmentRelease::Released`]; the underlying chunk is unmapped only when all
+/// slots are free during a purge/decay sweep.
+///
 /// # Monomorphization and ZST Static Routing
 ///
 /// The backend parameter `B` acts as a Zero-Sized Type (ZST) policy marker. Calls
@@ -146,8 +172,8 @@ pub unsafe fn try_deallocate_segment<B: HasSegmentPool>(segment: *mut Segment) -
 ///
 /// # Safety
 ///
-/// This function is unsafe because it deallocates raw memory and releases the OS mapping.
-/// The caller must guarantee:
+/// This function is unsafe because it deallocates raw memory or resets and
+/// releases a reservation-arena slot. The caller must guarantee:
 /// - The `segment` pointer must be a valid, initialized `Segment` exclusively owned by the caller.
 /// - The backend `B` must match the backend that allocated the segment.
 #[inline]
@@ -156,6 +182,17 @@ pub unsafe fn release_segment_mapping<B: HasSegmentPool>(segment: *mut Segment) 
         !segment.is_null(),
         "release_segment_mapping received null segment"
     );
+    // SAFETY: caller guarantees `segment` is live and initialized.
+    if unsafe { Segment::arena_chunk_slot(segment) } > 0 {
+        // SAFETY: slot belongs to `B`'s reservation arena and must be returned
+        // to its chunk bitmap rather than unmapped directly.
+        unsafe {
+            B::pools()
+                .reservation_arena
+                .release_slot::<B>(segment, true)
+        };
+        return SegmentRelease::Released;
+    }
     // SAFETY: segment is a valid allocated Segment. We extract raw_alloc_ptr
     // and deallocate the original OS mapping.
     let released = unsafe {
@@ -314,7 +351,8 @@ unsafe fn purge_segment_pool_impl<B: HasSegmentPool>(
     reset_warm: bool,
 ) -> usize {
     let pool = B::global_segment_pool();
-    let mut purged = 0usize;
+    let mut purged_standalone = 0usize;
+    let mut purged_arena_slots = 0usize;
     let mut kept = 0usize;
     let mut reset_count = 0usize;
     let mut active_nodes = pool.non_empty_nodes_mask();
@@ -345,8 +383,21 @@ unsafe fn purge_segment_pool_impl<B: HasSegmentPool>(
                 kept += 1;
                 continue;
             }
+            // SAFETY: segment is exclusively owned by this sweep.
+            if unsafe { Segment::arena_chunk_slot(segment) } > 0 {
+                // SAFETY: return slot to reservation arena without an eager
+                // reset syscall; empty chunks are unmapped immediately below
+                // and remaining free slots are reset by `purge_free_pages`.
+                unsafe {
+                    B::pools()
+                        .reservation_arena
+                        .release_slot::<B>(segment, false);
+                }
+                purged_arena_slots += 1;
+                continue;
+            }
             match unsafe { release_segment_mapping::<B>(segment) } {
-                SegmentRelease::Released => purged += 1,
+                SegmentRelease::Released => purged_standalone += 1,
                 SegmentRelease::RetainedAfterFailure => {
                     // SAFETY: the backend declined to release `segment`, so it
                     // and the remainder of the detached chain stay exclusively
@@ -372,12 +423,22 @@ unsafe fn purge_segment_pool_impl<B: HasSegmentPool>(
     if reset_count > 0 {
         pool.record_reset(reset_count);
     }
-    pool.record_purge(purged);
+    // `purged_segments` counts pool evictions (standalone unmaps plus arena
+    // slots returned to their chunk bitmap), while returned bytes reflect only
+    // mappings actually unmapped below.
+    pool.record_purge(purged_standalone + purged_arena_slots);
+    // SAFETY: `repush` already returned any warm-retained segments to the pool,
+    // so chunks holding warm segments remain non-empty while completely empty
+    // chunks are unmapped; `purge_free_pages` then resets free slots in any
+    // remaining partially-live chunks.
+    let arena_bytes = unsafe { B::pools().reservation_arena.purge_empty_chunks::<B>() };
+    let _ = unsafe { B::pools().reservation_arena.purge_free_pages::<B>() };
     // SAFETY: Releases all cached huge blocks back to the OS.
     let huge_bytes = unsafe { B::global_huge_pool().purge_counted::<B>() };
-    purged
+    purged_standalone
         .saturating_mul(SEGMENT_MAPPING_SIZE)
         .saturating_add(huge_bytes)
+        .saturating_add(arena_bytes)
 }
 
 /// Drops the physical backing of every retained free segment without
