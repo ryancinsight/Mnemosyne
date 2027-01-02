@@ -7,6 +7,7 @@ use crate::errno::os_page_size;
 use crate::tests::SHIM_LOCK;
 use core::alloc::Layout;
 
+#[cfg(target_os = "linux")]
 const OVER_CEILING_ALIGN: usize = 4 * 1024 * 1024;
 
 #[cfg(target_os = "linux")]
