@@ -13,7 +13,7 @@
 
 mod information;
 
-pub use information::{Byte, Information, IntegerUnitError};
+pub use information::{Byte, Information, IntegerUnitError, Time};
 
 use core::fmt;
 

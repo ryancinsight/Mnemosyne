@@ -49,7 +49,10 @@ mod validation;
 #[cfg(test)]
 mod tests;
 
-pub use alloc::{thread_alloc, thread_alloc_layout, thread_alloc_layout_zeroed};
+pub use alloc::{
+    thread_alloc, thread_alloc_layout, thread_alloc_layout_zeroed, thread_alloc_request,
+    thread_alloc_sized, thread_alloc_typed,
+};
 pub use bin_stats::{
     BinSnapshot, all_bin_snapshots, alloc_distribution, bin_snapshot, flush_tls_stats,
     hottest_class, reset_bin_stats, reset_generation_count, summary_line, total_alloc_count,

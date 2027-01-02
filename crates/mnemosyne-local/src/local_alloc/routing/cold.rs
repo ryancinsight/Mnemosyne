@@ -146,6 +146,19 @@ impl<B: HasSegmentPool> ThreadAllocator<B> {
                 )
             };
             if let Some(block) = block_opt {
+                // SAFETY: `page` is a live page linked in `full_pages[class]`;
+                // `parent_segment_of` retains complete segment provenance, and
+                // `page_index` is its segment-local index. Re-arming when
+                // `thread_free` is still non-empty avoids losing a remote free
+                // that raced between `pop_all` and `take_remote_free_page`.
+                unsafe {
+                    let seg = Page::parent_segment_of(page);
+                    let page_idx = (*page).page_index as usize;
+                    let _ = Segment::take_remote_free_page(seg, page_idx);
+                    if !(*page).thread_free.is_empty() {
+                        let _ = Segment::mark_remote_free_page(seg, page_idx);
+                    }
+                }
                 if unsafe { ((*page).alloc_count as usize) < (*page).max_blocks() } {
                     // Page is no longer full! Move it back to active list.
                     // SAFETY: `page_ptr` is a live `Page` owned by this
@@ -159,6 +172,55 @@ impl<B: HasSegmentPool> ThreadAllocator<B> {
                 return block.as_ptr() as *mut u8;
             }
             curr_opt = unsafe { (*page).next_page };
+        }
+
+        // 2b. Wake-bit fallback over owned segments so full pages past the
+        // 16-page scan cap still reclaim remote frees without carving new pages.
+        let mut seg = self.owned_segments_head;
+        while !seg.is_null() {
+            // SAFETY: `seg` walks this allocator's own owned-segments chain, so
+            // it is live and exclusively owned by this thread.
+            let mut wake_bits = unsafe { Segment::remote_free_pages_mask(seg) } & !1_u64;
+            while wake_bits != 0 {
+                let page_idx = wake_bits.trailing_zeros() as usize;
+                wake_bits &= wake_bits - 1;
+                if page_idx >= PAGES_PER_SEGMENT {
+                    break;
+                }
+                // SAFETY: `seg` is live and `page_idx` is in `1..PAGES_PER_SEGMENT`,
+                // so `page` inherits the segment's provenance.
+                let page = unsafe { Page::page_in_segment(seg, page_idx) };
+                // SAFETY: `page` is live and owned by this thread. Checking
+                // `list_state == 2` ensures it is linked in `full_pages[class]`
+                // before `move_full_page_to_active`.
+                if unsafe { (*page).list_state == 2 && (*page).size_class.index() == class } {
+                    // SAFETY: clearing the wake bit before `pop_all` guarantees
+                    // zero lost wakes: frees before `take_remote_free_page` are
+                    // observed by `pop_all`, and frees after `pop_all` observe
+                    // an empty queue and re-mark the bit.
+                    let _ = unsafe { Segment::take_remote_free_page(seg, page_idx) };
+                    if let Some(block) = unsafe {
+                        try_reclaim_and_allocate_dynamic(
+                            page,
+                            &mut self.cross_thread_reclaimed,
+                            enable_encryption,
+                            randomize,
+                        )
+                    } {
+                        if unsafe { ((*page).alloc_count as usize) < (*page).max_blocks() } {
+                            // SAFETY: `page` is non-null, owned by this allocator,
+                            // and confirmed linked in `full_pages[class]` above.
+                            unsafe {
+                                let _ = self
+                                    .move_full_page_to_active(NonNull::new_unchecked(page), class);
+                            }
+                        }
+                        return block.as_ptr() as *mut u8;
+                    }
+                }
+            }
+            // SAFETY: `seg` is a live node in this allocator's owned chain.
+            seg = unsafe { (*seg).next_owned_segment };
         }
 
         // 3. Allocate a brand new page
@@ -367,5 +429,123 @@ impl<B: HasSegmentPool> ThreadAllocator<B> {
 
         self.fresh_pages += 1;
         page_ptr
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ThreadAllocator;
+    use mnemosyne_backend::MemoryBackendWrapper as Backend;
+    use mnemosyne_core::constants::{
+        ALLOC_PAGE_BYTES, MAX_SMALL_ALLOC_SIZE, PAGE_SHIFT, PAGES_PER_SEGMENT,
+    };
+    use mnemosyne_core::policy::StandardPolicy;
+    use mnemosyne_core::size_class::{class_to_max_blocks, size_to_class};
+    use mnemosyne_core::types::{Page, Segment};
+
+    struct SendPtr(*mut u8);
+
+    // SAFETY: test-only transfer of a single live heap block to a dedicated
+    // thread that frees it back to the owner's remote-free queue.
+    unsafe impl Send for SendPtr {}
+
+    #[test]
+    fn alloc_cold_reclaims_deep_full_page_via_wake_bit_fallback() {
+        let _guard = crate::local_alloc::TEST_LOCK.acquire();
+        let class = size_to_class(MAX_SMALL_ALLOC_SIZE).expect("max small size has a class");
+        let max_blocks = class_to_max_blocks(class);
+        // 21 pages filled: 20 already on `full_pages` plus 1 exhausted active
+        // page that `alloc_cold` moves to the head before scanning.
+        let total_blocks = 21 * max_blocks;
+
+        let mut alloc = ThreadAllocator::<Backend>::new();
+        let mut blocks = std::vec::Vec::with_capacity(total_blocks);
+        for _ in 0..total_blocks {
+            // SAFETY: `alloc` is live and `class` is a valid small class.
+            let ptr = unsafe { alloc.alloc_class::<StandardPolicy>(class) };
+            assert!(!ptr.is_null(), "setup allocation failed");
+            blocks.push(ptr);
+        }
+
+        let target_block = blocks[0];
+        let target_addr = target_block.addr();
+        let expected_page_idx = (target_addr >> PAGE_SHIFT) & (PAGES_PER_SEGMENT - 1);
+
+        // Locate the target page and parent segment through `full_pages` so
+        // `target_seg` retains full segment provenance under Miri/ADR 0012.
+        let mut depth = 0usize;
+        let mut found = None;
+        let mut curr = alloc.full_pages[class];
+        while let Some(page_ptr) = curr {
+            depth += 1;
+            let page = page_ptr.as_ptr();
+            // SAFETY: `page` is a live node of `alloc.full_pages[class]`.
+            let seg = unsafe { Page::parent_segment_of(page) };
+            // SAFETY: `page` belongs to `seg` and has a valid non-zero index.
+            let page_idx = unsafe { (*page).index_in_segment() };
+            // SAFETY: `seg` is live and `page_idx` is in `1..PAGES_PER_SEGMENT`.
+            let page_start = unsafe { Page::page_start_in_segment(seg, page_idx) }.addr();
+            if target_addr >= page_start && target_addr < page_start + ALLOC_PAGE_BYTES {
+                assert_eq!(page_idx, expected_page_idx);
+                found = Some((depth, seg, page_idx));
+                break;
+            }
+            // SAFETY: `page` is a live node of `alloc.full_pages[class]`.
+            curr = unsafe { (*page).next_page };
+        }
+        let (target_depth, target_seg, target_page_idx) =
+            found.expect("target block's page must reside in full_pages[class]");
+        assert!(
+            target_depth >= 20,
+            "target page must lie beyond the 16-page scan cap, got depth {target_depth}"
+        );
+
+        // Perform a genuine cross-thread free so the remote thread sets the
+        // segment wake bit for `target_page_idx`.
+        let send_ptr = SendPtr(target_block);
+        let handle = std::thread::spawn(move || {
+            let ptr = send_ptr;
+            // SAFETY: `ptr.0` is live, exclusively owned, and freed once.
+            unsafe { crate::thread_free::<StandardPolicy, Backend>(ptr.0) };
+        });
+        handle.join().expect("remote free thread panicked");
+
+        assert_ne!(
+            unsafe { Segment::remote_free_pages_mask(target_seg) } & (1_u64 << target_page_idx),
+            0,
+            "remote free must arm the segment wake bit"
+        );
+
+        let fresh_pages_before = alloc.fresh_pages;
+        let fresh_segments_before = alloc.fresh_segments;
+
+        // SAFETY: `alloc` is live, `class` is valid, and all owned pages use
+        // `StandardPolicy`.
+        let reclaimed = unsafe { alloc.alloc_cold::<StandardPolicy>(class) };
+        assert_eq!(
+            reclaimed, target_block,
+            "alloc_cold must reclaim the remote-freed block from the deep full page"
+        );
+        assert_eq!(
+            alloc.fresh_pages, fresh_pages_before,
+            "wake-bit reclaim must not carve a fresh page"
+        );
+        assert_eq!(
+            alloc.fresh_segments, fresh_segments_before,
+            "wake-bit reclaim must not acquire a fresh segment"
+        );
+        assert_eq!(
+            unsafe { Segment::remote_free_pages_mask(target_seg) } & (1_u64 << target_page_idx),
+            0,
+            "reclaiming the deep page must clear its wake bit"
+        );
+
+        // Free all blocks back and reclaim owned segments cleanly.
+        for ptr in blocks {
+            // SAFETY: each pointer is live once (`target_block` was returned
+            // again as `reclaimed`) and freed once under the same policy/backend.
+            unsafe { crate::thread_free::<StandardPolicy, Backend>(ptr) };
+        }
+        alloc.reclaim_owned_segments();
     }
 }

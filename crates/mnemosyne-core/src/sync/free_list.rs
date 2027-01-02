@@ -146,7 +146,31 @@ impl AtomicFreeList {
         encrypted: bool,
     ) {
         // SAFETY: forwarded from this function's contract.
-        unsafe { self.push_dynamic_with::<SelectedHead>(block, segment, page_index, encrypted) };
+        let _ =
+            unsafe { self.push_located_returning_was_empty(block, segment, page_index, encrypted) };
+    }
+
+    /// [`Self::push_located`], returning `true` when the winning CAS
+    /// transitioned the queue from empty to non-empty.
+    ///
+    /// # Safety
+    ///
+    /// `block` must be a live, aligned, exclusively owned small block belonging
+    /// to this list's page (not already queued) with provenance covering the
+    /// free-list link (ADR 0012). `segment` and `page_index` must be what
+    /// [`locate_segment`](crate::types::locate_segment) returns for `block`
+    /// (preserving the mapping's provenance), with `page_index > 0` so
+    /// `segment` is a live initialized header for the duration of the call.
+    #[inline]
+    pub unsafe fn push_located_returning_was_empty(
+        &self,
+        block: NonNull<Block>,
+        segment: *mut Segment,
+        page_index: usize,
+        encrypted: bool,
+    ) -> bool {
+        // SAFETY: forwarded from this function's contract.
+        unsafe { self.push_dynamic_with::<SelectedHead>(block, segment, page_index, encrypted) }
     }
 
     /// Raw push used by the free-list unit tests to exercise the non-encrypted
@@ -165,7 +189,7 @@ impl AtomicFreeList {
         // SAFETY: the tests push live blocks of registered segments.
         let (segment, _) = unsafe { crate::types::locate_segment(block.as_ptr().cast()) };
         // SAFETY: `segment` was just located for `block`.
-        unsafe { self.push_raw_with::<SelectedHead>(block, segment) };
+        let _ = unsafe { self.push_raw_with::<SelectedHead>(block, segment) };
     }
 
     /// Atomically removes all blocks from the list and returns the head and the
@@ -219,12 +243,19 @@ impl AtomicFreeList {
     /// The shared CAS push loop: link `block_ptr` to the observed head, then
     /// publish with a `Release` CAS.
     ///
+    /// Returns `true` when the winning CAS transitioned the list from empty to
+    /// non-empty.
+    ///
     /// `set_next` writes `block_ptr`'s next-link for the observed head before
     /// publication; monomorphization keeps this zero-cost. A `Relaxed` failure
     /// ordering is sound because the failure value is only re-stored into a
     /// block this thread exclusively owns, never dereferenced.
     #[inline]
-    fn push_loop<C: HeadCodec>(&self, block_ptr: *mut Block, mut set_next: impl FnMut(*mut Block)) {
+    fn push_loop<C: HeadCodec>(
+        &self,
+        block_ptr: *mut Block,
+        mut set_next: impl FnMut(*mut Block),
+    ) -> bool {
         let mut current = C::load(&self.head, Ordering::Relaxed);
         loop {
             let current_ptr = C::addr(current);
@@ -240,17 +271,17 @@ impl AtomicFreeList {
                 Ordering::Release,
                 Ordering::Relaxed,
             ) {
-                Ok(_) => break,
+                Ok(_) => return current_ptr.is_null(),
                 Err(actual) => current = actual,
             }
         }
     }
 
-    /// Body of [`Self::push_located`] for head codec `C`.
+    /// Body of [`Self::push_located_returning_was_empty`] for head codec `C`.
     ///
     /// # Safety
     ///
-    /// As [`Self::push_located`].
+    /// As [`Self::push_located_returning_was_empty`].
     #[inline]
     unsafe fn push_dynamic_with<C: HeadCodec>(
         &self,
@@ -258,7 +289,7 @@ impl AtomicFreeList {
         segment: *mut Segment,
         page_index: usize,
         encrypted: bool,
-    ) {
+    ) -> bool {
         let block_ptr = block.as_ptr();
         // SAFETY: `segment` is `block`'s live header (the caller's contract).
         if !unsafe { Segment::free_list_mode_matches(segment.cast_const(), encrypted) } {
@@ -268,8 +299,7 @@ impl AtomicFreeList {
         }
         if !encrypted {
             // SAFETY: as above.
-            unsafe { self.push_raw_with::<C>(block, segment) };
-            return;
+            return unsafe { self.push_raw_with::<C>(block, segment) };
         }
 
         C::assert_packable(block_ptr);
@@ -287,17 +317,22 @@ impl AtomicFreeList {
             unsafe {
                 (*block_ptr).set_next_dynamic(NonNull::new(current_ptr), encrypted, cookie);
             }
-        });
+        })
     }
 
-    /// Unencrypted push body for head codec `C`.
+    /// Unencrypted push body for head codec `C`, returning `true` when the
+    /// winning CAS transitioned the list from empty to non-empty.
     ///
     /// # Safety
     ///
     /// `segment` must be `block`'s live header, carrying the mapping's
     /// provenance.
     #[inline]
-    unsafe fn push_raw_with<C: HeadCodec>(&self, block: NonNull<Block>, segment: *mut Segment) {
+    unsafe fn push_raw_with<C: HeadCodec>(
+        &self,
+        block: NonNull<Block>,
+        segment: *mut Segment,
+    ) -> bool {
         let block_ptr = block.as_ptr();
         // SAFETY: `segment` is `block`'s live header (the caller's contract).
         if unsafe { Segment::free_list_encrypted(segment.cast_const()) } {
@@ -316,7 +351,7 @@ impl AtomicFreeList {
             unsafe {
                 (*block_ptr).set_next_raw(NonNull::new(current_ptr));
             }
-        });
+        })
     }
 
     /// Detaches the whole chain and returns its head (or `None`) and count.
@@ -371,4 +406,150 @@ fn walked_chain_len(head: NonNull<Block>, encrypted: bool, cookie: usize) -> usi
         };
     }
     walked
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::constants::SEGMENT_SIZE;
+    use crate::policy::{HardenedPolicy, StandardPolicy};
+    use crate::quantity::BlockBytes;
+    use crate::route::SizeClass;
+    use crate::types::segment::registry;
+    use crate::types::{Page, locate_segment};
+    use ::std::alloc::{Layout, alloc, alloc_zeroed, dealloc};
+    use themis::NumaNodeId;
+
+    fn segment_layout() -> Layout {
+        Layout::from_size_align(SEGMENT_SIZE, SEGMENT_SIZE)
+            .expect("segment layout uses equal power-of-two size and alignment")
+    }
+
+    /// # Safety
+    ///
+    /// `layout` must be [`segment_layout`]; release only via
+    /// [`dealloc_registered_segment`].
+    unsafe fn alloc_registered_segment(layout: Layout) -> *mut Segment {
+        // SAFETY: `layout` is non-zero; nullness is asserted immediately below.
+        let mapping = unsafe { alloc_zeroed(layout) };
+        assert!(!mapping.is_null(), "segment allocation failed");
+        let leaf_layout = Layout::from_size_align(
+            registry::LEAF_BYTES,
+            core::mem::align_of::<core::sync::atomic::AtomicPtr<u8>>(),
+        )
+        .expect("leaf layout is a positive multiple of atomic pointer alignment");
+        // SAFETY: `mapping` is a fresh unregistered allocation of `layout.size()`
+        // bytes; leaves live as long as the registry root references them.
+        unsafe {
+            registry::register_mapping(
+                mapping,
+                layout.size(),
+                || alloc(leaf_layout),
+                |leaf| dealloc(leaf, leaf_layout),
+            )
+        }
+        .expect("test segment lies inside the registry address range");
+        mapping.cast()
+    }
+
+    /// # Safety
+    ///
+    /// `segment` must come from [`alloc_registered_segment`] with `layout`.
+    unsafe fn dealloc_registered_segment(segment: *mut Segment, layout: Layout) {
+        // SAFETY: `segment` matches `layout` with no concurrent accesses.
+        unsafe {
+            registry::unregister_mapping(segment.cast(), layout.size());
+            dealloc(segment.cast(), layout);
+        }
+    }
+
+    #[test]
+    fn push_located_returning_was_empty_reports_empty_transitions_in_standard_mode() {
+        const PAGE_INDEX: usize = 1;
+        let layout = segment_layout();
+        // SAFETY: allocated with `segment_layout` and freed below.
+        let segment_ptr = unsafe { alloc_registered_segment(layout) };
+        // SAFETY: `segment_ptr` is aligned to `SEGMENT_ALIGN` and exclusively owned.
+        unsafe {
+            Segment::initialize(segment_ptr, segment_ptr.cast(), NumaNodeId::ZERO);
+            let page = &raw mut (*segment_ptr).pages[PAGE_INDEX];
+            (*page).block_size = BlockBytes::new(16);
+            (*page).size_class = SizeClass::from_index(0).expect("size class");
+            let page_start = Page::page_start_in_segment(segment_ptr, PAGE_INDEX);
+            Page::initialize_free_list_in_segment::<StandardPolicy>(
+                segment_ptr,
+                PAGE_INDEX,
+                page_start,
+                0,
+            );
+
+            let block_a = Page::pop_block::<StandardPolicy>(page);
+            let block_b = Page::pop_block::<StandardPolicy>(page);
+            let block_c = Page::pop_block::<StandardPolicy>(page);
+            let (seg_a, idx_a) = locate_segment(block_a.as_ptr().cast());
+            let (seg_b, idx_b) = locate_segment(block_b.as_ptr().cast());
+            let (seg_c, idx_c) = locate_segment(block_c.as_ptr().cast());
+            let queue = &raw const (*page).thread_free;
+
+            assert!((*queue).push_located_returning_was_empty(block_a, seg_a, idx_a, false));
+            assert!(!(*queue).push_located_returning_was_empty(block_b, seg_b, idx_b, false));
+
+            let (_, count) = (*queue).pop_all_raw().expect("queue must contain 2 blocks");
+            assert_eq!(count, 2);
+
+            assert!((*queue).push_located_returning_was_empty(block_c, seg_c, idx_c, false));
+            let (_, drained_count) = (*queue).pop_all_raw().expect("queue must contain 1 block");
+            assert_eq!(drained_count, 1);
+
+            dealloc_registered_segment(segment_ptr, layout);
+        }
+    }
+
+    #[test]
+    fn push_located_returning_was_empty_reports_empty_transitions_in_encrypted_mode() {
+        const PAGE_INDEX: usize = 1;
+        let layout = segment_layout();
+        // SAFETY: allocated with `segment_layout` and freed below.
+        let segment_ptr = unsafe { alloc_registered_segment(layout) };
+        // SAFETY: `segment_ptr` is aligned to `SEGMENT_ALIGN` and exclusively owned.
+        unsafe {
+            Segment::initialize(segment_ptr, segment_ptr.cast(), NumaNodeId::ZERO);
+            (*segment_ptr).free_list_encrypted = true;
+            let page = &raw mut (*segment_ptr).pages[PAGE_INDEX];
+            (*page).block_size = BlockBytes::new(16);
+            (*page).size_class = SizeClass::from_index(0).expect("size class");
+            let page_start = Page::page_start_in_segment(segment_ptr, PAGE_INDEX);
+            Page::initialize_free_list_in_segment::<HardenedPolicy>(
+                segment_ptr,
+                PAGE_INDEX,
+                page_start,
+                0,
+            );
+
+            let block_a = Page::pop_block::<HardenedPolicy>(page);
+            let block_b = Page::pop_block::<HardenedPolicy>(page);
+            let block_c = Page::pop_block::<HardenedPolicy>(page);
+            let cookie = Segment::cookie_for::<HardenedPolicy>(segment_ptr, PAGE_INDEX);
+            let (seg_a, idx_a) = locate_segment(block_a.as_ptr().cast());
+            let (seg_b, idx_b) = locate_segment(block_b.as_ptr().cast());
+            let (seg_c, idx_c) = locate_segment(block_c.as_ptr().cast());
+            let queue = &raw const (*page).thread_free;
+
+            assert!((*queue).push_located_returning_was_empty(block_a, seg_a, idx_a, true));
+            assert!(!(*queue).push_located_returning_was_empty(block_b, seg_b, idx_b, true));
+
+            let (_, count) = (*queue)
+                .pop_all(true, cookie)
+                .expect("queue must contain 2 blocks");
+            assert_eq!(count, 2);
+
+            assert!((*queue).push_located_returning_was_empty(block_c, seg_c, idx_c, true));
+            let (_, drained_count) = (*queue)
+                .pop_all(true, cookie)
+                .expect("queue must contain 1 block");
+            assert_eq!(drained_count, 1);
+
+            dealloc_registered_segment(segment_ptr, layout);
+        }
+    }
 }

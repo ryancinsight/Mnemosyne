@@ -4,6 +4,7 @@
 use core::sync::atomic::Ordering;
 use mnemosyne_arena::HasSegmentPool;
 use mnemosyne_core::options::load_purge_cadence;
+use mnemosyne_core::{AllocPolicy, ReclaimedBytes, ShardWakeMask, WakeEvent};
 use std::thread;
 use std::time::Duration;
 
@@ -118,48 +119,192 @@ pub fn decay_step() {
     run_decay_step();
 }
 
+/// Executes a two-tier decay cycle across all active memory backends, keeping
+/// up to `warm_threshold` segments warm per backend with their physical backing
+/// dropped via `page_reset` (when supported) and unmapping the rest plus cached
+/// huge blocks.
+pub fn decay_step_with_warm(warm_threshold: usize) -> ReclaimedBytes {
+    ReclaimedBytes::new(run_decay_step_with_warm(warm_threshold))
+}
+
+/// Executes a two-tier decay cycle using `P::SEGMENT_POOL_WARM_THRESHOLD`.
+pub fn decay_step_for_policy<P: AllocPolicy>() -> ReclaimedBytes {
+    decay_step_with_warm(P::SEGMENT_POOL_WARM_THRESHOLD)
+}
+
+/// Executes a policy-aware decay step only when `wake` carries a reclamation
+/// event.
+///
+/// Uses [`ShardWakeMask::take_events`] so pending size-class wake bits stay
+/// intact. [`WakeEvent::DomainPressureHigh`] escalates to a full purge
+/// (`warm_threshold = 0`); [`WakeEvent::DecayDue`] and
+/// [`WakeEvent::OrphanAvailable`] run [`decay_step_for_policy`].
+pub fn decay_step_if_signaled<P: AllocPolicy>(wake: &ShardWakeMask) -> Option<ReclaimedBytes> {
+    if !wake.has_pending() {
+        return None;
+    }
+    let events = wake.take_events();
+    if events.has_event(WakeEvent::DomainPressureHigh) {
+        Some(decay_step_with_warm(0))
+    } else if events.has_event(WakeEvent::DecayDue) || events.has_event(WakeEvent::OrphanAvailable)
+    {
+        Some(decay_step_for_policy::<P>())
+    } else {
+        None
+    }
+}
+
 pub(super) fn run_decay_step() -> usize {
-    let released = decay_step_for_backend::<mnemosyne_backend::MemoryBackendWrapper>();
+    run_decay_sweep::<false>(0)
+}
+
+pub(super) fn run_decay_step_with_warm(warm_threshold: usize) -> usize {
+    run_decay_sweep::<true>(warm_threshold)
+}
+
+fn run_decay_sweep<const TWO_TIER: bool>(warm_threshold: usize) -> usize {
+    let released =
+        decay_step_for_backend::<mnemosyne_backend::MemoryBackendWrapper, TWO_TIER>(warm_threshold);
     #[cfg(feature = "cuda")]
     let released = released
         .saturating_add(decay_step_for_backend::<
             mnemosyne_backend::CudaUnifiedBackend,
-        >())
-        .saturating_add(decay_step_for_backend::<mnemosyne_backend::CudaDeviceBackend>())
-        .saturating_add(decay_step_for_backend::<mnemosyne_backend::CudaHbmBackend>())
-        .saturating_add(decay_step_for_backend::<mnemosyne_backend::CudaGddrBackend>())
+            TWO_TIER,
+        >(warm_threshold))
+        .saturating_add(decay_step_for_backend::<
+            mnemosyne_backend::CudaDeviceBackend,
+            TWO_TIER,
+        >(warm_threshold))
+        .saturating_add(decay_step_for_backend::<
+            mnemosyne_backend::CudaHbmBackend,
+            TWO_TIER,
+        >(warm_threshold))
+        .saturating_add(decay_step_for_backend::<
+            mnemosyne_backend::CudaGddrBackend,
+            TWO_TIER,
+        >(warm_threshold))
         .saturating_add(decay_step_for_backend::<
             mnemosyne_backend::CudaHostPinnedBackend,
-        >());
+            TWO_TIER,
+        >(warm_threshold));
     publish_decay_step();
     released
 }
 
-fn decay_step_for_backend<B: HasSegmentPool>() -> usize {
+fn decay_step_for_backend<B: HasSegmentPool, const TWO_TIER: bool>(warm_threshold: usize) -> usize {
     let released = crate::orphan::drain_orphan_pool::<B>();
-    // SAFETY: maintenance step only touches backend-owned retained segments
-    // for B. No caller-provided pointers are involved.
-    released.saturating_add(unsafe { mnemosyne_arena::purge_segment_pool_counted::<B>() })
+    let reclaimed = if TWO_TIER {
+        // SAFETY: maintenance step only touches backend-owned retained segments
+        // for B. No caller-provided pointers are involved.
+        unsafe { mnemosyne_arena::decay_two_tier_segment_pool::<B>(warm_threshold) }
+    } else {
+        // SAFETY: maintenance step only touches backend-owned retained segments
+        // for B. No caller-provided pointers are involved.
+        unsafe { mnemosyne_arena::purge_segment_pool_counted::<B>() }
+    };
+    released.saturating_add(reclaimed)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::run_decay_step;
+    use super::{decay_step_if_signaled, decay_step_with_warm, run_decay_step};
     use mnemosyne_arena::{HasSegmentPool, SEGMENT_MAPPING_SIZE, allocate_segment};
     use mnemosyne_backend::MemoryBackendWrapper;
+    use mnemosyne_core::{
+        MemoryBackend, ReclaimedBytes, ShardWakeMask, SizeClass, StandardPolicy, WakeEvent,
+    };
+    use std::sync::{Mutex, PoisonError};
+
+    static TEST_POOL_LOCK: Mutex<()> = Mutex::new(());
+
+    fn seed_segments(count: usize) {
+        let mut segments = std::vec::Vec::with_capacity(count);
+        for _ in 0..count {
+            // SAFETY: Each fresh segment is initialized and exclusively owned.
+            let segment =
+                unsafe { allocate_segment::<MemoryBackendWrapper>() }.expect("test segment");
+            segments.push(segment);
+        }
+        for segment in segments {
+            // SAFETY: Ownership of each distinct segment transfers to the pool.
+            unsafe {
+                MemoryBackendWrapper::global_segment_pool().push_unbounded(segment);
+            }
+        }
+    }
 
     #[test]
     fn counts_only_successful_releases_from_the_sweep() {
+        let _guard = TEST_POOL_LOCK
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         assert_eq!(run_decay_step(), 0);
         // Seed the pool directly so the sweep has work even when retention
         // defaults to zero under Miri.
-        // SAFETY: The fresh segment is initialized and exclusively owned.
-        // Pushing it transfers ownership to the same backend's pool.
-        unsafe {
-            let segment = allocate_segment::<MemoryBackendWrapper>().expect("test segment");
-            MemoryBackendWrapper::global_segment_pool().push_unbounded(segment);
-        }
+        seed_segments(1);
         assert_eq!(run_decay_step(), SEGMENT_MAPPING_SIZE);
         assert_eq!(run_decay_step(), 0);
+    }
+
+    #[test]
+    fn decay_step_with_warm_retains_threshold_and_unmaps_excess() {
+        let _guard = TEST_POOL_LOCK
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let _ = run_decay_step();
+        let pool = MemoryBackendWrapper::global_segment_pool();
+        let resets_before = pool.reset_segments_count();
+
+        seed_segments(4);
+        assert_eq!(
+            decay_step_with_warm(2),
+            ReclaimedBytes::new(2 * SEGMENT_MAPPING_SIZE)
+        );
+        assert_eq!(pool.retained_count(), 2);
+        if MemoryBackendWrapper::SUPPORTS_PAGE_RESET {
+            assert!(pool.reset_segments_count() >= resets_before + 2);
+        }
+
+        assert_eq!(run_decay_step(), 2 * SEGMENT_MAPPING_SIZE);
+        assert_eq!(pool.retained_count(), 0);
+    }
+
+    #[test]
+    fn decay_step_if_signaled_respects_events_and_preserves_class_bits() {
+        let _guard = TEST_POOL_LOCK
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let _ = run_decay_step();
+        let pool = MemoryBackendWrapper::global_segment_pool();
+        let wake = ShardWakeMask::new();
+        let c0 = SizeClass::from_index(0).expect("size class 0 exists");
+
+        assert_eq!(decay_step_if_signaled::<StandardPolicy>(&wake), None);
+
+        let _ = wake.signal_class(c0);
+        let _ = wake.signal_event(WakeEvent::DeviceFenceReady);
+        assert_eq!(decay_step_if_signaled::<StandardPolicy>(&wake), None);
+        assert!(wake.has_pending());
+
+        seed_segments(5);
+        let _ = wake.signal_event(WakeEvent::DecayDue);
+        assert_eq!(
+            decay_step_if_signaled::<StandardPolicy>(&wake),
+            Some(ReclaimedBytes::new(SEGMENT_MAPPING_SIZE))
+        );
+        assert_eq!(pool.retained_count(), 4);
+        assert!(wake.take_all().has_class(c0));
+
+        let _ = wake.signal_class(c0);
+        let _ = wake.signal_event(WakeEvent::DomainPressureHigh);
+        let _ = wake.signal_event(WakeEvent::DecayDue);
+        assert_eq!(
+            decay_step_if_signaled::<StandardPolicy>(&wake),
+            Some(ReclaimedBytes::new(4 * SEGMENT_MAPPING_SIZE))
+        );
+        assert_eq!(pool.retained_count(), 0);
+        assert!(wake.take_all().has_class(c0));
+
+        let _ = run_decay_step();
     }
 }

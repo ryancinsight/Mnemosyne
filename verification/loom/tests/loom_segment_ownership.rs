@@ -193,3 +193,125 @@ fn observed_values_are_always_ones_that_were_published() {
         );
     });
 }
+
+/// Faithful reduction of `Segment::mark_remote_free_page` /
+/// `take_remote_free_page` / `remote_free_pages_mask`.
+///
+/// `RemoteWakeLine` is `pub(super)` inside `Segment`, and as noted at the top
+/// of this file a loom model cannot construct a whole `Segment` because its
+/// `[Page; PAGES_PER_SEGMENT]` embeds one instrumented atomic per page. This
+/// model preserves the exact `loom_shim::AtomicU64` operations, bounds guard,
+/// and `Release`/`Acquire`/`Relaxed` orderings used by `segment::access`.
+struct RemoteFreePagesProtocol(mnemosyne_core::loom_shim::AtomicU64);
+
+impl RemoteFreePagesProtocol {
+    fn new() -> Self {
+        Self(mnemosyne_core::loom_shim::AtomicU64::new(0))
+    }
+
+    fn mark(&self, page_index: usize) -> bool {
+        if page_index >= mnemosyne_core::constants::PAGES_PER_SEGMENT {
+            return false;
+        }
+        let bit = 1_u64 << page_index;
+        self.0
+            .fetch_or(bit, mnemosyne_core::loom_shim::Ordering::Release)
+            & bit
+            == 0
+    }
+
+    fn take(&self, page_index: usize) -> bool {
+        if page_index >= mnemosyne_core::constants::PAGES_PER_SEGMENT {
+            return false;
+        }
+        let bit = 1_u64 << page_index;
+        self.0
+            .fetch_and(!bit, mnemosyne_core::loom_shim::Ordering::Acquire)
+            & bit
+            != 0
+    }
+
+    fn mask(&self) -> u64 {
+        self.0.load(mnemosyne_core::loom_shim::Ordering::Relaxed)
+    }
+}
+
+/// Concurrent `mark_remote_free_page` calls on distinct pages racing
+/// `take_remote_free_page` lose zero page bits and carry the `Release`/`Acquire`
+/// publication edge.
+#[test]
+fn concurrent_remote_free_page_marks_and_take_lose_zero_bits() {
+    loom::model(|| {
+        let wake = Arc::new(RemoteFreePagesProtocol::new());
+        let payload_a = Arc::new(loom::cell::UnsafeCell::new(0_usize));
+        let payload_b = Arc::new(loom::cell::UnsafeCell::new(0_usize));
+
+        let marker_a = {
+            let (wake, payload_a) = (Arc::clone(&wake), Arc::clone(&payload_a));
+            loom::thread::spawn(move || {
+                // SAFETY: `payload_a` is written solely here before `mark(1)`
+                // publishes it under `Release`.
+                payload_a.with_mut(|p| unsafe { *p = 0xAA });
+                wake.mark(1)
+            })
+        };
+        let marker_b = {
+            let (wake, payload_b) = (Arc::clone(&wake), Arc::clone(&payload_b));
+            loom::thread::spawn(move || {
+                // SAFETY: `payload_b` is written solely here before `mark(2)`
+                // publishes it under `Release`.
+                payload_b.with_mut(|p| unsafe { *p = 0xBB });
+                wake.mark(2)
+            })
+        };
+        let taker_a = {
+            let (wake, payload_a) = (Arc::clone(&wake), Arc::clone(&payload_a));
+            loom::thread::spawn(move || {
+                let took = wake.take(1);
+                if took {
+                    // SAFETY: `take(1)` acquired `marker_a`'s `Release` write.
+                    let seen = payload_a.with(|p| unsafe { *p });
+                    assert_eq!(seen, 0xAA, "take(1) observed bit without published payload");
+                }
+                took
+            })
+        };
+
+        assert!(marker_a.join().expect("marker_a panicked"));
+        assert!(marker_b.join().expect("marker_b panicked"));
+        let took_a_concurrent = taker_a.join().expect("taker_a panicked");
+        let took_a_after = wake.take(1);
+
+        assert_ne!(
+            took_a_concurrent, took_a_after,
+            "page 1 bit must be observed exactly once"
+        );
+        assert!(wake.take(2), "concurrent mark on page 2 must not be lost");
+        // SAFETY: all spawned threads have joined.
+        assert_eq!(payload_b.with(|p| unsafe { *p }), 0xBB);
+        assert_eq!(wake.mask(), 0, "all remote-free bits must be drained");
+    });
+}
+
+/// Two threads racing to mark the same page observe exactly one `0 -> 1` edge.
+#[test]
+fn concurrent_remote_free_page_marks_on_same_page_have_single_edge_winner() {
+    loom::model(|| {
+        let wake = Arc::new(RemoteFreePagesProtocol::new());
+
+        let first = {
+            let wake = Arc::clone(&wake);
+            loom::thread::spawn(move || wake.mark(3))
+        };
+        let second = {
+            let wake = Arc::clone(&wake);
+            loom::thread::spawn(move || wake.mark(3))
+        };
+
+        let first_won = first.join().expect("first marker panicked");
+        let second_won = second.join().expect("second marker panicked");
+        assert_ne!(first_won, second_won, "exactly one rising edge must win");
+        assert!(wake.take(3));
+        assert_eq!(wake.mask(), 0);
+    });
+}

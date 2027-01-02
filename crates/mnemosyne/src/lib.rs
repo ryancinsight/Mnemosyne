@@ -59,14 +59,16 @@ pub use mnemosyne_core::{
 pub const LEMIRE_DIV_SHIFT: u32 = mnemosyne_core::size_class::LEMIRE_DIV_SHIFT;
 #[cfg(feature = "branded")]
 pub use mnemosyne_heap::{
-    BrandedBlock, BrandedBox, BrandedCell, BrandedVec, Heap, InvariantLifetime, ReallocError,
-    ReallocFailure, SyncRegionToken, ThreadLocalToken, scope as branded_scope, sync_scope,
+    BrandedBlock, BrandedBox, BrandedCell, BrandedVec, CachedDomainReservation, FenceEpoch,
+    FenceQuarantine, FenceState, Heap, InvariantLifetime, ReallocError, ReallocFailure,
+    SyncRegionToken, ThreadLocalToken, TransferLease, scope as branded_scope, scope_bulk,
+    sync_scope,
 };
 pub use mnemosyne_local::{
     BinSnapshot, LocalAllocatorSelector, SizeClassOccupancy, all_bin_snapshots, alloc_distribution,
     bin_snapshot, flush_tls_stats, hottest_class, reset_bin_stats, reset_generation_count,
-    summary_line, total_alloc_count, total_internal_fragmentation, total_live_bytes,
-    total_requested_bytes, usable_size,
+    summary_line, thread_alloc_request, thread_alloc_sized, thread_alloc_typed, total_alloc_count,
+    total_internal_fragmentation, total_live_bytes, total_requested_bytes, usable_size,
 };
 pub use mnemosyne_prof::{
     disable_leak_detector, disable_profiling, dump_leaks, dump_profile, enable_leak_detector,
@@ -79,7 +81,7 @@ pub use scratch::{
     ScratchElement, ScratchPool,
 };
 pub use stats::{
-    BinStatsWindow, MemoryStats, decay, memory_stats, memory_stats_generic, memory_stats_json,
-    memory_stats_json_generic, policy_summary, purge, purge_generic, purge_lazy, purge_standard,
-    reset, reset_generic, top_n_classes,
+    BinStatsWindow, MemoryStats, decay, decay_for_policy, decay_if_signaled, memory_stats,
+    memory_stats_generic, memory_stats_json, memory_stats_json_generic, policy_summary, purge,
+    purge_generic, purge_lazy, purge_standard, reset, reset_generic, top_n_classes,
 };

@@ -182,7 +182,38 @@ pub unsafe fn purge_segment_pool<B: HasSegmentPool>() {
 /// Same contract as `purge_segment_pool`.
 pub unsafe fn purge_segment_pool_with_warm<B: HasSegmentPool>(warm_threshold: usize) {
     // SAFETY: Same pool and backend contract.
-    unsafe { purge_segment_pool_impl::<B>(warm_threshold) };
+    unsafe { purge_segment_pool_impl::<B>(warm_threshold, false) };
+}
+
+/// Purges retained mappings beyond `warm_threshold` and reports bytes
+/// successfully unmapped by this sweep.
+///
+/// # Safety
+///
+/// Same requirements as [`purge_segment_pool`].
+pub unsafe fn purge_segment_pool_with_warm_counted<B: HasSegmentPool>(
+    warm_threshold: usize,
+) -> usize {
+    // SAFETY: Same pool and backend contract.
+    unsafe { purge_segment_pool_impl::<B>(warm_threshold, false) }
+}
+
+/// Performs a two-tier decay sweep over the global pools for `B`.
+///
+/// Retains up to `warm_threshold` free segments in the pool while releasing
+/// their physical backing via [`mnemosyne_core::MemoryBackend::page_reset`]
+/// (when `B::SUPPORTS_PAGE_RESET` is `true`), keeping their virtual mappings
+/// warm without pinning resident memory. Segments beyond `warm_threshold` and
+/// all cached huge blocks are unmapped back to the OS.
+///
+/// Returns the total bytes unmapped from standard segments and huge blocks.
+///
+/// # Safety
+///
+/// Same requirements as [`purge_segment_pool`] and [`reset_segment_pool`].
+pub unsafe fn decay_two_tier_segment_pool<B: HasSegmentPool>(warm_threshold: usize) -> usize {
+    // SAFETY: Same pool and backend contract.
+    unsafe { purge_segment_pool_impl::<B>(warm_threshold, true) }
 }
 
 /// Purges retained mappings and reports bytes successfully unmapped by this sweep.
@@ -192,7 +223,7 @@ pub unsafe fn purge_segment_pool_with_warm<B: HasSegmentPool>(warm_threshold: us
 /// Same requirements as [`purge_segment_pool`].
 pub unsafe fn purge_segment_pool_counted<B: HasSegmentPool>() -> usize {
     // SAFETY: Same pool and backend contract.
-    unsafe { purge_segment_pool_impl::<B>(0) }
+    unsafe { purge_segment_pool_impl::<B>(0, false) }
 }
 
 struct SegmentChain {
@@ -226,10 +257,14 @@ impl SegmentChain {
     }
 }
 
-unsafe fn purge_segment_pool_impl<B: HasSegmentPool>(warm_threshold: usize) -> usize {
+unsafe fn purge_segment_pool_impl<B: HasSegmentPool>(
+    warm_threshold: usize,
+    reset_warm: bool,
+) -> usize {
     let pool = B::global_segment_pool();
     let mut purged = 0usize;
     let mut kept = 0usize;
+    let mut reset_count = 0usize;
     let mut active_nodes = pool.non_empty_nodes_mask();
     while active_nodes != 0 {
         let node_idx = active_nodes.trailing_zeros() as usize;
@@ -241,6 +276,18 @@ unsafe fn purge_segment_pool_impl<B: HasSegmentPool>(warm_threshold: usize) -> u
             // SAFETY: segment is exclusively owned by this sweep.
             head = unsafe { load_next_segment(segment) };
             if kept < warm_threshold {
+                if reset_warm && B::SUPPORTS_PAGE_RESET {
+                    // SAFETY: `segment` is exclusively owned by this sweep and
+                    // unused; resetting `[segment + ALLOC_PAGE_BYTES, segment + SEGMENT_SIZE)`
+                    // drops only user pages while keeping the page-0 header intact.
+                    unsafe {
+                        let reset_ptr = segment.cast::<u8>().add(ALLOC_PAGE_BYTES);
+                        let reset_size = SEGMENT_SIZE - ALLOC_PAGE_BYTES;
+                        if B::page_reset(reset_ptr, reset_size) {
+                            reset_count += 1;
+                        }
+                    }
+                }
                 // SAFETY: segment is exclusively owned; linked into `repush`
                 // and returned in one lock acquisition below.
                 unsafe { repush.push_front(segment) };
@@ -270,6 +317,9 @@ unsafe fn purge_segment_pool_impl<B: HasSegmentPool>(warm_threshold: usize) -> u
             // segments linked via `next_free_segment`.
             unsafe { pool.push_chain_to_node(node_idx, repush.head, repush.tail, repush.len) };
         }
+    }
+    if reset_count > 0 {
+        pool.record_reset(reset_count);
     }
     pool.record_purge(purged);
     // SAFETY: Releases all cached huge blocks back to the OS.

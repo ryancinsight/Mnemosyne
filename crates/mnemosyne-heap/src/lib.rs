@@ -40,20 +40,23 @@ pub mod tiered_backend;
 pub(crate) mod tiered_block;
 pub mod tiered_heap;
 mod tiered_numa;
+/// Fence-gated cross-thread transfer leases and bounded retirement quarantine.
+pub mod transfer;
 
 #[cfg(test)]
 mod tests;
 
 pub use brand::{
     BrandedBlock, BrandedCell, InvariantLifetime, SyncRegionToken, ThreadLocalToken, scope,
-    sync_scope,
+    scope_bulk, sync_scope,
 };
 pub use branded_box::BrandedBox;
 pub use branded_vec::BrandedVec;
 pub use heap::{Heap, ReallocError, ReallocFailure};
 pub use numa::{NumaBuffer, NumaError, allocate_interleaved, bind_to_node, first_touch};
-pub use staging::{NumaStagingPolicy, UnifiedDomainReservation};
+pub use staging::{CachedDomainReservation, NumaStagingPolicy, UnifiedDomainReservation};
 pub use tier::{MemoryTier, PlacementHint};
 pub use tiered_backend::TieredBackend;
 pub use tiered_block::{TieredBlock, TieredReallocError};
 pub use tiered_heap::{TieredHeap, scope_tiered};
+pub use transfer::{FenceEpoch, FenceQuarantine, FenceState, TransferLease};

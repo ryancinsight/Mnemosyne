@@ -72,3 +72,23 @@ pub fn purge_standard() {
 pub fn decay() {
     mnemosyne_decay::decay_step();
 }
+
+/// Triggers a policy-aware two-tier decay cycle across all active memory backends.
+///
+/// Retains up to `P::SEGMENT_POOL_WARM_THRESHOLD` segments in each pool with
+/// their physical backing dropped via `page_reset` (when supported), unmaps
+/// segments beyond the threshold and cached huge blocks, and returns the
+/// reclaimed byte count.
+pub fn decay_for_policy<P: mnemosyne_core::AllocPolicy>() -> mnemosyne_core::ReclaimedBytes {
+    mnemosyne_decay::decay_step_for_policy::<P>()
+}
+
+/// Triggers a policy-aware decay cycle only when `wake` carries a reclamation event.
+///
+/// Leaves pending size-class wake bits intact. Returns `None` when no decay or
+/// pressure event is pending.
+pub fn decay_if_signaled<P: mnemosyne_core::AllocPolicy>(
+    wake: &mnemosyne_core::ShardWakeMask,
+) -> Option<mnemosyne_core::ReclaimedBytes> {
+    mnemosyne_decay::decay_step_if_signaled::<P>(wake)
+}

@@ -86,4 +86,170 @@ impl BinSnapshot {
     pub fn live_bytes(&self) -> u64 {
         self.live_estimate.saturating_mul(self.block_size as u64)
     }
+
+    /// Cumulative bytes allocated as an exact `aequitas`
+    /// [`Information`](mnemosyne_core::quantity::Information) count.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`IntegerUnitError::Overflow`](mnemosyne_core::quantity::IntegerUnitError::Overflow)
+    /// when `alloc_bytes * 8` overflows `u64`.
+    #[inline]
+    pub fn alloc_bytes_info(
+        &self,
+    ) -> Result<
+        mnemosyne_core::quantity::Information<u64>,
+        mnemosyne_core::quantity::IntegerUnitError,
+    > {
+        mnemosyne_core::quantity::Information::<u64>::try_from_unit::<mnemosyne_core::quantity::Byte>(
+            self.alloc_bytes,
+        )
+    }
+
+    /// Cumulative user-requested bytes as an exact `aequitas`
+    /// [`Information`](mnemosyne_core::quantity::Information) count.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`IntegerUnitError::Overflow`](mnemosyne_core::quantity::IntegerUnitError::Overflow)
+    /// when `requested_bytes * 8` overflows `u64`.
+    #[inline]
+    pub fn requested_bytes_info(
+        &self,
+    ) -> Result<
+        mnemosyne_core::quantity::Information<u64>,
+        mnemosyne_core::quantity::IntegerUnitError,
+    > {
+        mnemosyne_core::quantity::Information::<u64>::try_from_unit::<mnemosyne_core::quantity::Byte>(
+            self.requested_bytes,
+        )
+    }
+
+    /// Live bytes estimate (`live_bytes()`) as an exact `aequitas`
+    /// [`Information`](mnemosyne_core::quantity::Information) count.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`IntegerUnitError::Overflow`](mnemosyne_core::quantity::IntegerUnitError::Overflow)
+    /// when `live_bytes() * 8` overflows `u64`.
+    #[inline]
+    pub fn live_bytes_info(
+        &self,
+    ) -> Result<
+        mnemosyne_core::quantity::Information<u64>,
+        mnemosyne_core::quantity::IntegerUnitError,
+    > {
+        mnemosyne_core::quantity::Information::<u64>::try_from_unit::<mnemosyne_core::quantity::Byte>(
+            self.live_bytes(),
+        )
+    }
+
+    /// Block stride of this size class as a typed [`BlockBytes`], or `None`
+    /// when `block_size` does not fit in `u32`.
+    ///
+    /// [`BlockBytes`]: mnemosyne_core::quantity::BlockBytes
+    #[inline]
+    #[must_use]
+    pub const fn block_bytes(&self) -> Option<mnemosyne_core::quantity::BlockBytes> {
+        mnemosyne_core::quantity::BlockBytes::from_small_stride(self.block_size)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::BinSnapshot;
+    use mnemosyne_core::quantity::{BlockBytes, Byte, Information, IntegerUnitError};
+
+    #[test]
+    fn typed_accessors_round_trip_exact_bytes() {
+        let snap = BinSnapshot {
+            alloc_count: 10,
+            dealloc_count: 4,
+            alloc_bytes: 640,
+            requested_bytes: 500,
+            block_size: 64,
+            live_estimate: 6,
+        };
+        assert_eq!(
+            snap.alloc_bytes_info()
+                .and_then(Information::<u64>::try_in_unit::<Byte>),
+            Ok(640)
+        );
+        assert_eq!(
+            snap.requested_bytes_info()
+                .and_then(Information::<u64>::try_in_unit::<Byte>),
+            Ok(500)
+        );
+        assert_eq!(
+            snap.live_bytes_info()
+                .and_then(Information::<u64>::try_in_unit::<Byte>),
+            Ok(384)
+        );
+        assert_eq!(snap.block_bytes(), Some(BlockBytes::new(64)));
+    }
+
+    #[test]
+    fn typed_accessors_reject_overflow_and_max_boundaries() {
+        let max_exact = u64::MAX / 8;
+        let boundary = BinSnapshot {
+            alloc_bytes: max_exact,
+            requested_bytes: max_exact,
+            live_estimate: max_exact,
+            block_size: 1,
+            ..BinSnapshot::default()
+        };
+        assert_eq!(
+            boundary
+                .alloc_bytes_info()
+                .and_then(Information::<u64>::try_in_unit::<Byte>),
+            Ok(max_exact)
+        );
+        assert_eq!(
+            boundary
+                .requested_bytes_info()
+                .and_then(Information::<u64>::try_in_unit::<Byte>),
+            Ok(max_exact)
+        );
+        assert_eq!(
+            boundary
+                .live_bytes_info()
+                .and_then(Information::<u64>::try_in_unit::<Byte>),
+            Ok(max_exact)
+        );
+
+        let overflowing = BinSnapshot {
+            alloc_bytes: max_exact + 1,
+            requested_bytes: u64::MAX,
+            live_estimate: u64::MAX,
+            block_size: 64,
+            ..BinSnapshot::default()
+        };
+        assert_eq!(
+            overflowing.alloc_bytes_info(),
+            Err(IntegerUnitError::Overflow)
+        );
+        assert_eq!(
+            overflowing.requested_bytes_info(),
+            Err(IntegerUnitError::Overflow)
+        );
+        assert_eq!(
+            overflowing.live_bytes_info(),
+            Err(IntegerUnitError::Overflow)
+        );
+
+        #[cfg(target_pointer_width = "64")]
+        {
+            let max_stride = BinSnapshot {
+                block_size: u32::MAX as usize,
+                ..BinSnapshot::default()
+            };
+            assert_eq!(max_stride.block_bytes(), Some(BlockBytes::new(u32::MAX)));
+
+            let too_wide = BinSnapshot {
+                block_size: (u32::MAX as usize) + 1,
+                ..BinSnapshot::default()
+            };
+            assert_eq!(too_wide.block_bytes(), None);
+        }
+    }
 }

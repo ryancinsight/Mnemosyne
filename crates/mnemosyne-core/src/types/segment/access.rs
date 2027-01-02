@@ -7,6 +7,8 @@
 //! raw-pointer field projection that touches only the one field of interest.
 
 use super::Segment;
+use crate::constants::PAGES_PER_SEGMENT;
+use crate::loom_shim::Ordering;
 use crate::types::SegmentOwner;
 
 impl Segment {
@@ -141,6 +143,84 @@ impl Segment {
             Self::set_owner(segment, SegmentOwner::NONE);
         }
     }
+
+    /// Marks `page_index` as holding a newly arrived remote free.
+    ///
+    /// Returns `true` on the `0 -> 1` edge for `page_index`, or `false` if the
+    /// bit was already set or `page_index >= PAGES_PER_SEGMENT`.
+    ///
+    /// Uses `Release` ordering so the preceding remote free-list publication
+    /// happens before an owning thread that observes the bit via
+    /// [`Segment::take_remote_free_page`].
+    ///
+    /// # Safety
+    ///
+    /// `segment` must point to a live, initialized segment header.
+    #[inline(always)]
+    pub unsafe fn mark_remote_free_page(segment: *const Segment, page_index: usize) -> bool {
+        if page_index >= PAGES_PER_SEGMENT {
+            return false;
+        }
+        let bit = 1_u64 << page_index;
+        // SAFETY: caller guarantees a live, initialized header; the projection
+        // touches only the cache-line-isolated atomic wake word.
+        let field = unsafe { &raw const (*segment).remote_free_pages.0 };
+        // SAFETY: `field` addresses the initialized `AtomicU64`.
+        unsafe { (*field).fetch_or(bit, Ordering::Release) & bit == 0 }
+    }
+
+    /// Reads a relaxed snapshot of pages flagged with pending remote frees.
+    ///
+    /// # Safety
+    ///
+    /// `segment` must point to a live, initialized segment header.
+    #[inline(always)]
+    #[must_use]
+    pub unsafe fn remote_free_pages_mask(segment: *const Segment) -> u64 {
+        // SAFETY: caller guarantees a live, initialized header; the projection
+        // touches only the cache-line-isolated atomic wake word.
+        let field = unsafe { &raw const (*segment).remote_free_pages.0 };
+        // SAFETY: `field` addresses the initialized `AtomicU64`.
+        unsafe { (*field).load(Ordering::Relaxed) }
+    }
+
+    /// Clears and returns whether `page_index` had a pending remote-free bit.
+    ///
+    /// Returns `false` if the bit was already clear or
+    /// `page_index >= PAGES_PER_SEGMENT`.
+    ///
+    /// Uses `Acquire` ordering to pair with
+    /// [`Segment::mark_remote_free_page`]'s `Release` write.
+    ///
+    /// # Safety
+    ///
+    /// `segment` must point to a live, initialized segment header.
+    #[inline(always)]
+    pub unsafe fn take_remote_free_page(segment: *const Segment, page_index: usize) -> bool {
+        if page_index >= PAGES_PER_SEGMENT {
+            return false;
+        }
+        let bit = 1_u64 << page_index;
+        // SAFETY: caller guarantees a live, initialized header; the projection
+        // touches only the cache-line-isolated atomic wake word.
+        let field = unsafe { &raw const (*segment).remote_free_pages.0 };
+        // SAFETY: `field` addresses the initialized `AtomicU64`.
+        unsafe { (*field).fetch_and(!bit, Ordering::Acquire) & bit != 0 }
+    }
+
+    /// Clears all pending remote-free page bits with `Release` ordering.
+    ///
+    /// # Safety
+    ///
+    /// `segment` must point to a live, initialized segment header.
+    #[inline(always)]
+    pub unsafe fn clear_remote_free_pages(segment: *const Segment) {
+        // SAFETY: caller guarantees a live, initialized header; the projection
+        // touches only the cache-line-isolated atomic wake word.
+        let field = unsafe { &raw const (*segment).remote_free_pages.0 };
+        // SAFETY: `field` addresses the initialized `AtomicU64`.
+        unsafe { (*field).store(0, Ordering::Release) };
+    }
 }
 
 // ── Zero-cost page-bit iterator ───────────────────────────────────────────────
@@ -188,5 +268,53 @@ impl Iterator for OccupiedPageBits {
         let i = self.mask.trailing_zeros() as usize;
         self.mask &= self.mask - 1;
         Some(i)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use alloc::boxed::Box;
+
+    #[test]
+    fn remote_free_pages_accessors_are_edge_triggered_selective_and_bounds_checked() {
+        let ptr = Box::into_raw(Box::new(Segment::default()));
+        let seg = ptr.cast_const();
+
+        // SAFETY: `ptr` owns a live, initialized `Segment` until `Box::from_raw`.
+        unsafe {
+            assert_eq!(Segment::remote_free_pages_mask(seg), 0);
+            assert!(!Segment::mark_remote_free_page(seg, PAGES_PER_SEGMENT));
+            assert!(!Segment::mark_remote_free_page(seg, 64));
+            assert!(!Segment::mark_remote_free_page(seg, usize::MAX));
+            assert_eq!(Segment::remote_free_pages_mask(seg), 0);
+
+            assert!(Segment::mark_remote_free_page(seg, 1));
+            assert!(!Segment::mark_remote_free_page(seg, 1));
+            assert!(Segment::mark_remote_free_page(seg, 5));
+            assert_eq!(
+                Segment::remote_free_pages_mask(seg),
+                (1_u64 << 1) | (1_u64 << 5)
+            );
+
+            assert!(!Segment::take_remote_free_page(seg, PAGES_PER_SEGMENT));
+            assert!(!Segment::take_remote_free_page(seg, 64));
+            assert!(!Segment::take_remote_free_page(seg, usize::MAX));
+            assert!(!Segment::take_remote_free_page(seg, 2));
+            assert!(Segment::take_remote_free_page(seg, 1));
+            assert!(!Segment::take_remote_free_page(seg, 1));
+            assert_eq!(Segment::remote_free_pages_mask(seg), 1_u64 << 5);
+
+            assert!(Segment::mark_remote_free_page(seg, 3));
+            assert_eq!(
+                Segment::remote_free_pages_mask(seg),
+                (1_u64 << 3) | (1_u64 << 5)
+            );
+            Segment::clear_remote_free_pages(seg);
+            assert_eq!(Segment::remote_free_pages_mask(seg), 0);
+            assert!(!Segment::take_remote_free_page(seg, 5));
+
+            drop(Box::from_raw(ptr));
+        }
     }
 }

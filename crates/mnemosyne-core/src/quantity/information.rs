@@ -8,7 +8,7 @@
 //! `aequitas` 0.14 exact integer `Information` (`Byte`) values.
 
 pub use aequitas::quantity::IntegerUnitError;
-pub use aequitas::systems::si::quantities::Information;
+pub use aequitas::systems::si::quantities::{Information, Time};
 pub use aequitas::systems::si::units::Byte;
 
 use super::{
