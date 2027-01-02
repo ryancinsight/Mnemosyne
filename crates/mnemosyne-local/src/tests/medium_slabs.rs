@@ -214,51 +214,45 @@ fn medium_slab_cross_thread_free_reclaims_cleanly() {
 
 #[test]
 fn orphaned_medium_slab_survives_adoption_without_tail_corruption() {
+    use mnemosyne_backend::DefaultBackend;
+    use mnemosyne_core::size_class::size_to_class;
+    use mnemosyne_core::types::{Block, Page, Segment, locate_page, locate_segment};
+
+    let _lock = crate::local_alloc::TEST_LOCK.acquire();
     let med_size = 3 * ALLOC_PAGE_BYTES;
-    let med_send = thread::spawn(move || {
-        // SAFETY: allocates a medium slab and leaves it live across thread exit.
-        unsafe {
-            let med = thread_alloc::<StandardPolicy, MemoryBackendWrapper>(med_size, 64);
-            assert!(!med.is_null());
-            med.write_bytes(0x7E, med_size);
-            SendPtr(med)
-        }
-    })
-    .join()
-    .expect("orphan producer panicked");
+    // Drain retained free segments so the adopter must adopt the orphaned
+    // medium-slab segment rather than pulling an empty cached segment.
+    // SAFETY: serialized by `TEST_LOCK`.
+    unsafe { mnemosyne_arena::purge_segment_pool::<DefaultBackend>() };
 
-    let med = med_send.0;
-    // Drain any retained free segments so a fresh adopter thread must adopt the
-    // orphaned segment rather than grabbing an empty cached segment.
-    // SAFETY: no concurrent pool mutators during this isolated test.
-    unsafe { mnemosyne_arena::purge_segment_pool::<MemoryBackendWrapper>() };
+    // SAFETY: standalone producer allocates a 3-page medium slab, fills it with
+    // `0x7E`, and drops to place the live segment into `DefaultBackend`'s orphan pool.
+    let med = {
+        let mut producer = crate::ThreadAllocator::<DefaultBackend>::new();
+        let med =
+            unsafe { producer.alloc_medium_run::<StandardPolicy, false>(3, core::ptr::null_mut()) };
+        assert!(!med.is_null());
+        unsafe { med.write_bytes(0x7E, med_size) };
+        producer.reclaim_owned_segments();
+        med
+    };
 
-    let adopted = thread::spawn(move || {
-        let mut smalls = std::vec::Vec::new();
-        for _ in 0..64 {
-            // SAFETY: valid small allocation.
-            let p = unsafe { thread_alloc::<StandardPolicy, MemoryBackendWrapper>(64, 8) };
-            assert!(!p.is_null());
-            // SAFETY: writes within allocated 64 bytes.
-            unsafe { p.write_bytes(0x11, 64) };
-            smalls.push(p);
-        }
-        let adopted_after = thread_allocator_stats::<StandardPolicy, MemoryBackendWrapper>()
-            .orphan_segments_adopted;
-        for p in smalls {
-            // SAFETY: freed once on its owning thread.
-            unsafe { thread_free::<StandardPolicy, MemoryBackendWrapper>(p) };
-        }
-        adopted_after
-    })
-    .join()
-    .expect("adopter thread panicked");
+    let mut adopter = crate::ThreadAllocator::<DefaultBackend>::new();
+    let class = size_to_class(64).expect("64-byte class");
+    let mut smalls = std::vec::Vec::new();
+    for _ in 0..64 {
+        // SAFETY: standalone adopter exclusively owned by this test.
+        let p = unsafe { adopter.alloc_cold::<StandardPolicy>(class) };
+        assert!(!p.is_null());
+        unsafe { p.write_bytes(0x11, 64) };
+        smalls.push(p);
+    }
     assert!(
-        adopted >= 1,
-        "expected fresh adopter thread to adopt the orphaned medium-slab segment"
+        adopter.stats().orphan_segments_adopted >= 1,
+        "expected fresh adopter allocator to adopt the orphaned medium-slab segment"
     );
 
-    // SAFETY: `med` stayed live across thread exit and all tail pages belong to it.
+    // SAFETY: `med` stayed live across producer teardown and all tail pages belong to it.
     unsafe {
         assert!(
             core::slice::from_raw_parts(med, med_size)
@@ -266,8 +260,28 @@ fn orphaned_medium_slab_survives_adoption_without_tail_corruption() {
                 .all(|&b| b == 0x7E),
             "medium slab contents corrupted across orphan adoption"
         );
-        thread_free::<StandardPolicy, MemoryBackendWrapper>(med);
+        for p in smalls {
+            let (seg, idx) = locate_segment(p);
+            let pg = locate_page(seg, idx);
+            let _ = (*pg).thread_free.push_located_returning_was_empty(
+                core::ptr::NonNull::new_unchecked(p.cast::<Block>()),
+                seg,
+                idx,
+                false,
+            );
+            let _ = Segment::mark_remote_free_page(seg, idx);
+        }
+        let (med_seg, med_idx) = locate_segment(med);
+        let med_pg = Page::page_in_segment(med_seg, med_idx);
+        let _ = (*med_pg).thread_free.push_located_returning_was_empty(
+            core::ptr::NonNull::new_unchecked(med.cast::<Block>()),
+            med_seg,
+            med_idx,
+            false,
+        );
+        let _ = Segment::mark_remote_free_page(med_seg, med_idx);
     }
+    adopter.reclaim_owned_segments();
 }
 
 #[test]

@@ -19,7 +19,7 @@ struct ArenaTestBackend;
 static TEST_POOLS: crate::segment::pool::BackendPools = crate::segment::pool::BackendPools::new();
 static GLOBAL_LOCK: Mutex<()> = Mutex::new(());
 
-#[cfg(unix)]
+#[cfg(all(unix, not(miri)))]
 fn unix_mmap_alloc(size: usize) -> *mut u8 {
     unsafe extern "C" {
         fn mmap(
@@ -56,7 +56,7 @@ fn unix_mmap_alloc(size: usize) -> *mut u8 {
     }
 }
 
-#[cfg(unix)]
+#[cfg(all(unix, not(miri)))]
 fn unix_mmap_free(ptr: *mut u8, size: usize) -> bool {
     unsafe extern "C" {
         fn munmap(addr: *mut core::ffi::c_void, length: usize) -> core::ffi::c_int;
@@ -68,7 +68,7 @@ fn unix_mmap_free(ptr: *mut u8, size: usize) -> bool {
 // SAFETY: allocates zeroed memory backed by `mmap` on Unix (or global alloc on
 // non-Unix/Miri) with valid `deallocate` symmetry.
 unsafe impl mnemosyne_core::MemoryBackend for ArenaTestBackend {
-    const SUPPORTS_PAGE_RESET: bool = !cfg!(miri);
+    const SUPPORTS_PAGE_RESET: bool = true;
     const SUPPORTS_RESERVATION_ARENA: bool = !cfg!(miri);
     const FRESH_MAPPINGS_ZEROED: bool = true;
 
