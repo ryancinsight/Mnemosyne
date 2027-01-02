@@ -278,7 +278,7 @@ impl ShardWakeMask {
     }
 
     /// Atomically clears only the [`WakeEvent`] bits present in `event_mask`
-    /// with `Acquire` ordering, leaving all size-class bits and unrelated event
+    /// with `AcqRel` ordering, leaving all size-class bits and unrelated event
     /// bits intact.
     #[must_use]
     #[inline]

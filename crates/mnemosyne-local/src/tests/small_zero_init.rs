@@ -430,3 +430,154 @@ fn periodic_sweep_resets_idle_empty_pages_and_preserves_survivor() {
     // SAFETY: drain mock pool cleanly for Miri.
     unsafe { purge_segment_pool::<SentinelZeroBackend>() };
 }
+
+#[test]
+fn standard_free_clears_zeroed_mask_before_shared_slot_secure_alloc() {
+    let _guard = crate::local_alloc::TEST_LOCK.acquire();
+    let _restore = RestoreOptions(get_options());
+    set_options(
+        MnemosyneOptions::default()
+            .with_allow_thp(ThpMode::Never)
+            .with_minimal_purge_size(ALLOC_PAGE_BYTES)
+            .with_max_retained_segments(0),
+    );
+    // SAFETY: test lock held.
+    unsafe { purge_segment_pool::<SentinelZeroBackend>() };
+
+    let class = size_to_class(64).expect("64B class exists");
+    let block_size = 64usize;
+    let mut alloc = ThreadAllocator::<SentinelZeroBackend>::new();
+    // SAFETY: `alloc` is live and `class` is valid; StandardPolicy and
+    // SecurePolicy share the `!ENABLE_FREE_LIST_ENCRYPTION` allocator slot.
+    unsafe {
+        let (p1, z1) = alloc.alloc_cold_skip_head_reclaim_with_zero_state::<StandardPolicy>(
+            class,
+            false,
+            core::ptr::null_mut(),
+        );
+        let (p2, _) = alloc.alloc_cold_skip_head_reclaim_with_zero_state::<StandardPolicy>(
+            class,
+            false,
+            core::ptr::null_mut(),
+        );
+        assert_eq!(z1, BlockZeroState::CleanAll);
+        p1.write_bytes(0xDE, block_size);
+
+        let (seg, page_idx) = mnemosyne_core::types::locate_segment(p1);
+        let page = Page::page_in_segment(seg, page_idx);
+        let _ = crate::free::do_local_free_internal_policy::<StandardPolicy, SentinelZeroBackend>(
+            &mut alloc,
+            p1.cast(),
+            page,
+            seg,
+            page_idx,
+        );
+        assert_eq!(
+            (*seg).page_zeroed_mask & (1_u32 << page_idx),
+            0,
+            "StandardPolicy free must clear page_zeroed_mask"
+        );
+
+        let (p3, z3) = alloc.alloc_cold_skip_head_reclaim_with_zero_state::<SecurePolicy>(
+            class,
+            false,
+            core::ptr::null_mut(),
+        );
+        assert_eq!(z3, BlockZeroState::Dirty);
+        apply_zero_state(p3, block_size, z3);
+        assert!(
+            core::slice::from_raw_parts(p3, block_size)
+                .iter()
+                .all(|&b| b == 0)
+        );
+
+        for p in [p2, p3] {
+            let (s, i) = mnemosyne_core::types::locate_segment(p);
+            let pg = Page::page_in_segment(s, i);
+            let _ = crate::free::do_local_free_internal_policy::<StandardPolicy, SentinelZeroBackend>(
+                &mut alloc,
+                p.cast(),
+                pg,
+                s,
+                i,
+            );
+        }
+    }
+    alloc.reclaim_owned_segments();
+    // SAFETY: drain mock pool cleanly for Miri.
+    unsafe { purge_segment_pool::<SentinelZeroBackend>() };
+}
+
+#[test]
+fn remote_free_reclaim_clears_zeroed_mask_on_partial_bump_page() {
+    let _guard = crate::local_alloc::TEST_LOCK.acquire();
+    let _restore = RestoreOptions(get_options());
+    set_options(
+        MnemosyneOptions::default()
+            .with_allow_thp(ThpMode::Never)
+            .with_minimal_purge_size(ALLOC_PAGE_BYTES)
+            .with_max_retained_segments(0),
+    );
+    // SAFETY: test lock held.
+    unsafe { purge_segment_pool::<SentinelZeroBackend>() };
+
+    let class = size_to_class(64).expect("64B class exists");
+    let block_size = 64usize;
+    let mut alloc = ThreadAllocator::<SentinelZeroBackend>::new();
+    // SAFETY: allocate two blocks on a fresh bump page, push them onto
+    // `thread_free` to simulate remote frees, and reclaim via `Page`.
+    unsafe {
+        let (p1, z1) = alloc.alloc_cold_skip_head_reclaim_with_zero_state::<StandardPolicy>(
+            class,
+            false,
+            core::ptr::null_mut(),
+        );
+        let (p2, _) = alloc.alloc_cold_skip_head_reclaim_with_zero_state::<StandardPolicy>(
+            class,
+            false,
+            core::ptr::null_mut(),
+        );
+        assert_eq!(z1, BlockZeroState::CleanAll);
+        p1.write_bytes(0xCC, block_size);
+        p2.write_bytes(0xCC, block_size);
+
+        let (seg, page_idx) = mnemosyne_core::types::locate_segment(p1);
+        let page = Page::page_in_segment(seg, page_idx);
+        (*page)
+            .thread_free
+            .push::<StandardPolicy>(core::ptr::NonNull::new_unchecked(p1.cast()));
+        (*page)
+            .thread_free
+            .push::<StandardPolicy>(core::ptr::NonNull::new_unchecked(p2.cast()));
+        let reclaimed = Page::reclaim_thread_free_in_segment(seg, page_idx, false, false);
+        assert_eq!(reclaimed, 2);
+        assert_eq!(
+            (*seg).page_zeroed_mask & (1_u32 << page_idx),
+            0,
+            "remote reclaim must clear page_zeroed_mask even when bump range is not exhausted"
+        );
+        assert_eq!((*page).alloc_count, 0);
+
+        // Moving to empty_pages without resetting must keep zero_state == Dirty.
+        alloc.unlink_page(page, class);
+        alloc.push_empty_page(core::ptr::NonNull::new_unchecked(page));
+        let (p3, z3) = alloc.alloc_cold_skip_head_reclaim_with_zero_state::<StandardPolicy>(
+            class,
+            false,
+            core::ptr::null_mut(),
+        );
+        assert_eq!(z3, BlockZeroState::Dirty);
+        let (s, i) = mnemosyne_core::types::locate_segment(p3);
+        let pg = Page::page_in_segment(s, i);
+        let _ = crate::free::do_local_free_internal_policy::<StandardPolicy, SentinelZeroBackend>(
+            &mut alloc,
+            p3.cast(),
+            pg,
+            s,
+            i,
+        );
+    }
+    alloc.reclaim_owned_segments();
+    // SAFETY: drain mock pool cleanly for Miri.
+    unsafe { purge_segment_pool::<SentinelZeroBackend>() };
+}

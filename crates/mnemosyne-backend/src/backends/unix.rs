@@ -251,7 +251,7 @@ unsafe impl mnemosyne_core::MemoryBackend for DefaultBackend {
                     return ptr;
                 }
             }
-            try_map(0)
+            core::ptr::null_mut()
         }
         #[cfg(not(all(target_os = "linux", not(miri))))]
         {

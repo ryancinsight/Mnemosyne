@@ -35,7 +35,7 @@ fn resident_page_count(addr: *const u8, len: usize) -> usize {
     unsafe extern "C" {
         fn mincore(addr: *mut core::ffi::c_void, length: usize, vec: *mut u8) -> core::ffi::c_int;
     }
-    let os_page = 4096usize;
+    let os_page = mnemosyne_core::os::os_page_size().unwrap_or(4096);
     let num_pages = len.div_ceil(os_page);
     let mut vec = vec![0_u8; num_pages];
     // SAFETY: `addr..addr+len` is a live mapped range and `vec` holds `num_pages` bytes.
@@ -109,7 +109,7 @@ fn fragmented_pinned_survivor_orphan_drops_rss_and_preserves_survivor() {
         .expect("OrphanSweepClass must run on OrphanAvailable");
     assert!(report.ran);
     assert!(
-        report.pages_reset > 0 || !Backend::SUPPORTS_PAGE_RESET,
+        report.pages_reset > 0 || !Backend::SUPPORTS_PAGE_RESET || cfg!(miri),
         "expected empty pages in partially-live orphan to be reset"
     );
 

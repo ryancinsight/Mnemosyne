@@ -16,7 +16,7 @@ mod unix {
         DECAY_WORKER_GENERATION, FORK_PREPARE_LOCK, SPAWNED,
     };
     use core::cell::UnsafeCell;
-    use core::sync::atomic::{AtomicBool, Ordering};
+    use core::sync::atomic::{AtomicU8, Ordering};
     use std::sync::{MutexGuard, PoisonError};
 
     type ForkGuards = (
@@ -32,7 +32,10 @@ mod unix {
     unsafe impl Sync for ForkGuardsCell {}
 
     static FORK_GUARDS: ForkGuardsCell = ForkGuardsCell(UnsafeCell::new((None, None)));
-    static ATFORK_REGISTERED: AtomicBool = AtomicBool::new(false);
+    const ATFORK_UNREGISTERED: u8 = 0;
+    const ATFORK_REGISTERING: u8 = 1;
+    const ATFORK_REGISTERED: u8 = 2;
+    static ATFORK_STATE: AtomicU8 = AtomicU8::new(ATFORK_UNREGISTERED);
 
     unsafe extern "C" {
         fn pthread_atfork(
@@ -127,16 +130,36 @@ mod unix {
     }
 
     pub(crate) fn register_once() {
-        if ATFORK_REGISTERED
-            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-            .is_ok()
-        {
-            // SAFETY: registers static `extern "C"` handlers obeying the
-            // strict lock order and async-signal-safe child reset contract.
-            let rc =
-                unsafe { pthread_atfork(Some(fork_prepare), Some(fork_parent), Some(fork_child)) };
-            if rc != 0 {
-                ATFORK_REGISTERED.store(false, Ordering::Release);
+        loop {
+            match ATFORK_STATE.load(Ordering::Acquire) {
+                ATFORK_REGISTERED => return,
+                ATFORK_REGISTERING => {
+                    core::hint::spin_loop();
+                }
+                _ => {
+                    if ATFORK_STATE
+                        .compare_exchange(
+                            ATFORK_UNREGISTERED,
+                            ATFORK_REGISTERING,
+                            Ordering::AcqRel,
+                            Ordering::Acquire,
+                        )
+                        .is_ok()
+                    {
+                        // SAFETY: registers static `extern "C"` handlers obeying the
+                        // strict lock order and async-signal-safe child reset contract.
+                        let rc = unsafe {
+                            pthread_atfork(Some(fork_prepare), Some(fork_parent), Some(fork_child))
+                        };
+                        let next_state = if rc == 0 {
+                            ATFORK_REGISTERED
+                        } else {
+                            ATFORK_UNREGISTERED
+                        };
+                        ATFORK_STATE.store(next_state, Ordering::Release);
+                        return;
+                    }
+                }
             }
         }
     }

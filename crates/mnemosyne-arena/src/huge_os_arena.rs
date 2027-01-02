@@ -130,6 +130,15 @@ impl<B: HasSegmentPool> HugeOsPageArena<B> {
     /// arena and marks it pinned (`pinned_huge_os_page = true`).
     ///
     /// Returns `None` once the reservation is exhausted.
+    ///
+    /// # Lifetime & Ownership Contract
+    ///
+    /// All carved segment pointers borrow backing memory owned by this arena:
+    /// they must not be accessed after `self` is dropped. Carved segments share
+    /// a single OS reservation and must never be passed to
+    /// [`deallocate_segment`](crate::deallocate_segment),
+    /// [`try_deallocate_segment`](crate::try_deallocate_segment), or a
+    /// thread-local pool that may release individual segment mappings.
     #[must_use]
     pub fn carve_segment(&self) -> Option<*mut Segment> {
         let mut current = self.next_offset.load(Ordering::Relaxed);

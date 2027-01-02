@@ -47,7 +47,9 @@ pub trait MaintenanceClass: private::Sealed + Copy + 'static {
 }
 
 /// Two-tier warm-preserving pool decay class (`DecayDue`, `OrphanAvailable`,
-/// `DomainPressureHigh`).
+/// `DomainPressureHigh`). Currently delegates to the full maintenance path
+/// (orphan sweep plus policy-aware two-tier pool decay), matching
+/// [`FullMaintenanceClass`].
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct PoolDecayClass;
 

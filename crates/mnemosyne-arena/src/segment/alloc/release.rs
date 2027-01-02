@@ -62,13 +62,33 @@ pub unsafe fn deallocate_segment_counted<B: HasSegmentPool>(segment: *mut Segmen
     }
 
     // SAFETY: The pool declined the segment, so ownership remains here.
+    let unmapped_bytes = unsafe { segment_mapping_size(segment) };
     match unsafe { release_segment_mapping::<B>(segment) } {
-        SegmentRelease::Released => SEGMENT_MAPPING_SIZE,
+        SegmentRelease::Released => unmapped_bytes,
         SegmentRelease::RetainedAfterFailure => {
             // SAFETY: Failed release leaves the segment live and exclusively
             // owned. Returning it to the pool transfers ownership.
             unsafe { B::global_segment_pool().push_unbounded(segment) };
             0
+        }
+    }
+}
+
+/// Returns the original OS mapping size for `segment` (`SEGMENT_SIZE` for
+/// standalone pinned huge-OS-page segments, `SEGMENT_MAPPING_SIZE` otherwise).
+///
+/// # Safety
+///
+/// `segment` must be a live, initialized segment header.
+#[inline]
+unsafe fn segment_mapping_size(segment: *mut Segment) -> usize {
+    // SAFETY: caller guarantees `segment` is live and initialized.
+    unsafe {
+        let raw_ptr = (*segment).raw_alloc_ptr;
+        if Segment::is_pinned_huge_os_page(segment) && raw_ptr == segment.cast::<u8>() {
+            SEGMENT_SIZE
+        } else {
+            SEGMENT_MAPPING_SIZE
         }
     }
 }
@@ -140,12 +160,7 @@ pub unsafe fn release_segment_mapping<B: HasSegmentPool>(segment: *mut Segment) 
     // and deallocate the original OS mapping.
     let released = unsafe {
         let raw_ptr = (*segment).raw_alloc_ptr;
-        let mapping_size =
-            if Segment::is_pinned_huge_os_page(segment) && raw_ptr == segment.cast::<u8>() {
-                SEGMENT_SIZE
-            } else {
-                SEGMENT_MAPPING_SIZE
-            };
+        let mapping_size = segment_mapping_size(segment);
         crate::mapping::unmap::<B>(raw_ptr, mapping_size)
     };
 

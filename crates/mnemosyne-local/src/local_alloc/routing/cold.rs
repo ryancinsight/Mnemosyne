@@ -217,6 +217,11 @@ impl<B: HasSegmentPool> ThreadAllocator<B> {
                 // `list_state == 2` ensures it is linked in `full_pages[class]`
                 // before `move_full_page_to_active`.
                 if unsafe { (*page).list_state == 2 && (*page).size_class.index() == class } {
+                    // Clear the wake bit BEFORE inspecting `thread_free` so a
+                    // concurrent remote push cannot race past `is_empty()` and
+                    // have its newly-set wake bit wiped afterward.
+                    // SAFETY: `seg` is live and `page_idx` is bounded above.
+                    let _ = unsafe { Segment::take_remote_free_page(seg, page_idx) };
                     if let Some(block) = unsafe {
                         try_reclaim_and_allocate_dynamic(
                             page,
@@ -235,9 +240,6 @@ impl<B: HasSegmentPool> ThreadAllocator<B> {
                         }
                         return (block.as_ptr().cast::<u8>(), BlockZeroState::Dirty);
                     }
-                    // Clear stale wake bit if `thread_free` was already empty.
-                    // SAFETY: `seg` is live and `page_idx` is bounded above.
-                    let _ = unsafe { Segment::take_remote_free_page(seg, page_idx) };
                 }
             }
             // SAFETY: `seg` is a live node in this allocator's owned chain.

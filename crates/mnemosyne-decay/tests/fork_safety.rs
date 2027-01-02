@@ -17,9 +17,13 @@ use std::thread;
 use std::time::Duration;
 
 unsafe extern "C" {
-    fn fork() -> i32;
-    fn waitpid(pid: i32, status: *mut i32, options: i32) -> i32;
-    fn _exit(status: i32) -> !;
+    fn fork() -> core::ffi::c_int;
+    fn waitpid(
+        pid: core::ffi::c_int,
+        status: *mut core::ffi::c_int,
+        options: core::ffi::c_int,
+    ) -> core::ffi::c_int;
+    fn _exit(status: core::ffi::c_int) -> !;
 }
 
 #[test]
@@ -30,10 +34,13 @@ fn multithreaded_fork_with_active_decay_restarts_cleanly_without_deadlock() {
     let _ = wait_for_decay_step(0, Duration::from_secs(2));
 
     let stop = Arc::new(AtomicBool::new(false));
+    let ready = Arc::new(std::sync::Barrier::new(5));
     let mut workers = Vec::new();
     for _ in 0..4 {
         let stop = Arc::clone(&stop);
+        let ready = Arc::clone(&ready);
         workers.push(thread::spawn(move || {
+            let mut signaled_ready = false;
             while !stop.load(Ordering::Relaxed) {
                 // SAFETY: valid allocation and matching single free.
                 unsafe {
@@ -43,10 +50,15 @@ fn multithreaded_fork_with_active_decay_restarts_cleanly_without_deadlock() {
                         thread_free::<StandardPolicy, Backend>(p);
                     }
                 }
+                if !signaled_ready {
+                    signaled_ready = true;
+                    ready.wait();
+                }
                 thread::yield_now();
             }
         }));
     }
+    ready.wait();
 
     for _ in 0..3 {
         // SAFETY: `mnemosyne-decay` registers quiescent `pthread_atfork`

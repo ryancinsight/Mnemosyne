@@ -111,18 +111,13 @@ impl Page {
             return 0;
         };
 
-        // Any reclaimed remote-freed block holds dirty bytes. Under randomized
-        // pages or once the bump range is exhausted, subsequent pops may come
-        // from the free list, so clear `page_zeroed_mask` for this page.
+        // Any reclaimed remote-freed block may hold dirty bytes, and a page
+        // later moved to `empty_pages` cannot rely on bump-count heuristics to
+        // prove cleanliness across shared TLS policies or non-resetting backends.
         // SAFETY: `segment` and `page` are exclusively reconciled by the owner
         // per contract; `page_index` is in `1..PAGES_PER_SEGMENT`.
-        if page_index > 0
-            && (randomized
-                || unsafe {
-                    (*page).secondary_free.is_some()
-                        || (*page).initialized_blocks as usize >= (*page).max_blocks()
-                })
-        {
+        let _ = randomized;
+        if page_index > 0 {
             unsafe {
                 (*segment).page_zeroed_mask &= !(1_u32 << page_index);
             }

@@ -102,6 +102,11 @@ pub fn decay_if_signaled<P: mnemosyne_core::AllocPolicy>(
 /// already-initialized allocator (including resetting idle empty pages) without
 /// lazily creating TLS state, then executes
 /// [`mnemosyne_decay::FullMaintenanceClass`].
+///
+/// The calling-thread sweep is skipped when `P::ENABLE_FREE_LIST_ENCRYPTION`
+/// is `true`, and the returned `MaintenanceReport::pages_reset` counts empty
+/// pages reset during the global orphan sweep (not pages reset by the
+/// calling thread's local sweep).
 #[must_use]
 pub fn run_idle_maintenance_if_signaled<P: mnemosyne_core::AllocPolicy>(
     wake: &mnemosyne_core::ShardWakeMask,

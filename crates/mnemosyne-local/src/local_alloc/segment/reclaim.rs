@@ -1,5 +1,5 @@
 use crate::local_alloc::ThreadAllocator;
-use crate::local_alloc::page::{push_page_front_raw, unlink_page_from_list_raw};
+use crate::local_alloc::page::unlink_page_from_list_raw;
 use core::ptr::NonNull;
 use mnemosyne_arena::{HasSegmentPool, deallocate_segment, try_deallocate_segment};
 use mnemosyne_core::constants::NUM_SIZE_CLASSES;
@@ -161,7 +161,6 @@ impl<B: HasSegmentPool> ThreadAllocator<B> {
                 (*curr).prev_owned_segment = core::ptr::null_mut();
                 (*curr).page_occupied_mask = 0;
                 (*curr).page_linked_mask = 0;
-                (*curr).page_reset_mask = 0;
                 (*curr).page_zeroed_mask = 0;
 
                 deallocate_segment::<B>(curr);
@@ -305,7 +304,8 @@ impl<B: HasSegmentPool> ThreadAllocator<B> {
                                     self.full_pages.get_unchecked_mut(class),
                                 );
                             }
-                            push_page_front_raw(pg_ptr, &mut self.empty_pages, 3);
+                            self.push_empty_page(pg_ptr);
+                            (*segment).page_occupied_mask &= !(1_u32 << i);
                         }
                     }
                 }

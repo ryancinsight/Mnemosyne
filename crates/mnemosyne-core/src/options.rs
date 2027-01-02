@@ -134,6 +134,10 @@ pub fn store_allow_large_os_pages(enabled: bool) {
 }
 
 /// Loads the configured count of 1 GiB huge OS pages to pre-reserve.
+///
+/// Reserved configuration currently exposed for callers constructing
+/// `HugeOsPageArena` explicitly; automatic arena pre-reservation is not yet
+/// wired into startup.
 #[must_use]
 #[inline]
 pub fn load_reserve_huge_os_pages() -> usize {
@@ -141,6 +145,10 @@ pub fn load_reserve_huge_os_pages() -> usize {
 }
 
 /// Stores the configured count of 1 GiB huge OS pages to pre-reserve.
+///
+/// Reserved configuration currently exposed for callers constructing
+/// `HugeOsPageArena` explicitly; automatic arena pre-reservation is not yet
+/// wired into startup.
 #[inline]
 pub fn store_reserve_huge_os_pages(pages_1gib: usize) {
     RESERVE_HUGE_OS_PAGES.store(pages_1gib, Ordering::Release);
@@ -408,7 +416,7 @@ pub fn set_options(options: MnemosyneOptions) {
     MAX_RETAINED_SEGMENTS.store(clamped_retained, Ordering::Release);
     store_purge_cadence(options.purge_cadence);
     ALLOW_THP.store(effective_thp.as_u8(), Ordering::Release);
-    ENABLE_HUGEPAGE_HINT.store(options.enable_hugepage_hint, Ordering::Release);
+    ENABLE_HUGEPAGE_HINT.store(!matches!(effective_thp, ThpMode::Never), Ordering::Release);
     store_minimal_purge_size(options.minimal_purge_size);
     store_allow_large_os_pages(options.allow_large_os_pages);
     store_reserve_huge_os_pages(options.reserve_huge_os_pages);
