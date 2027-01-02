@@ -261,7 +261,7 @@ mod tests {
             ReclaimedBytes::new(2 * SEGMENT_MAPPING_SIZE)
         );
         assert_eq!(pool.retained_count(), 2);
-        if MemoryBackendWrapper::SUPPORTS_PAGE_RESET {
+        if MemoryBackendWrapper::SUPPORTS_PAGE_RESET && !cfg!(miri) {
             assert!(pool.reset_segments_count() >= resets_before + 2);
         }
 
