@@ -24,4 +24,5 @@ mod wasm;
 pub use self::wasm::DefaultBackend;
 
 pub mod cuda;
+pub(super) mod ptr_registry;
 pub mod rocm;

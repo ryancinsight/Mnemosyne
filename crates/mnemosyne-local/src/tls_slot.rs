@@ -21,51 +21,6 @@ pub use crate::selector_traits::{LocalAllocatorSelector, PolicySlotSelection};
 use crate::ThreadAllocator;
 use mnemosyne_arena::HasSegmentPool;
 
-#[cfg(all(windows, target_arch = "x86_64", not(miri), feature = "std_tls"))]
-std::thread_local! {
-    static ACTIVE_OWNER_SLOT: core::cell::Cell<*mut core::ffi::c_void> =
-        const { core::cell::Cell::new(core::ptr::null_mut()) };
-}
-
-#[cfg(all(windows, target_arch = "x86_64", not(miri), feature = "std_tls"))]
-struct ActiveOwnerSlotGuard(*mut core::ffi::c_void);
-
-#[cfg(all(windows, target_arch = "x86_64", not(miri), feature = "std_tls"))]
-impl ActiveOwnerSlotGuard {
-    #[inline(always)]
-    fn enter(slot_ptr: *mut core::ffi::c_void) -> Self {
-        let prev = ACTIVE_OWNER_SLOT.with(|cell| {
-            let prev = cell.get();
-            cell.set(slot_ptr);
-            prev
-        });
-        Self(prev)
-    }
-}
-
-#[cfg(all(windows, target_arch = "x86_64", not(miri), feature = "std_tls"))]
-impl Drop for ActiveOwnerSlotGuard {
-    #[inline(always)]
-    fn drop(&mut self) {
-        ACTIVE_OWNER_SLOT.with(|cell| cell.set(self.0));
-    }
-}
-
-/// Returns the active full-provenance `LocalAllocatorSlot` pointer if its
-/// address matches `alloc_addr` (offset-0 invariant), or null otherwise.
-#[cfg(all(windows, target_arch = "x86_64", not(miri), feature = "std_tls"))]
-#[inline(always)]
-pub(crate) fn active_owner_slot_for(alloc_addr: usize) -> *mut core::ffi::c_void {
-    ACTIVE_OWNER_SLOT.with(|cell| {
-        let ptr = cell.get();
-        if ptr.addr() == alloc_addr {
-            ptr
-        } else {
-            core::ptr::null_mut()
-        }
-    })
-}
-
 /// Per-thread allocator cache plus reentrancy guard.
 ///
 /// Keeping the guard and cache in a single TLS object makes the allocation
@@ -255,8 +210,6 @@ impl<B: HasSegmentPool> LocalAllocatorSlot<B> {
         // cache, and the gate above rejected nested access on this thread
         // before any second mutable reference could be created.
         let alloc = unsafe { Self::allocator_mut(ptr) };
-        #[cfg(all(windows, target_arch = "x86_64", not(miri), feature = "std_tls"))]
-        let _owner_guard = ActiveOwnerSlotGuard::enter(ptr);
         Some(f(alloc))
     }
 

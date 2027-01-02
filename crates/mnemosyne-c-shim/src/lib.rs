@@ -65,4 +65,6 @@ const _: () = assert!(ENOMEM == 12);
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
+mod tests_checked;
+#[cfg(test)]
 mod tests_interpose;

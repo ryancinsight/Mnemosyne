@@ -1,15 +1,42 @@
 //! The classified free path: block, page, and segment bookkeeping.
 
 use super::cold::thread_free_cold;
-use super::internal::do_local_free_internal_policy;
 use crate::LocalAllocatorSelector;
-use crate::free_helpers::{commit_in_place_free, resolve_owner_slot};
+use crate::free_helpers::resolve_owner_slot;
 use crate::validation::poison_freed_bytes;
 use core::ptr::NonNull;
 use mnemosyne_arena::HasSegmentPool;
 use mnemosyne_core::constants::ALLOC_PAGE_BYTES;
 use mnemosyne_core::policy::AllocPolicy;
 use mnemosyne_core::types::{Block, Page, Segment, locate_page, locate_segment};
+/// Releases a non-null live allocation using an already-resolved mapping
+/// `donor` (avoiding a second ADR 0012 registry lookup).
+///
+/// # Safety
+///
+/// `ptr` must be a non-null live allocation inside the mapping owned by
+/// `donor`, carrying whole-block provenance per [`crate::thread_free`], and
+/// `donor` must carry full mapping provenance covering `ptr`'s segment header
+/// (or back-pointer slot for large/huge allocations).
+#[inline(always)]
+pub unsafe fn thread_free_with_donor<
+    P: AllocPolicy + crate::selector_traits::PolicySlotSelection<B>,
+    B: HasSegmentPool + LocalAllocatorSelector<B>,
+>(
+    ptr: *mut u8,
+    donor: *mut u8,
+) {
+    let addr = ptr.addr();
+    let segment = donor
+        .with_addr(addr & !(mnemosyne_core::constants::SEGMENT_SIZE - 1))
+        .cast::<Segment>();
+    let page_index = (addr >> mnemosyne_core::constants::PAGE_SHIFT)
+        & (mnemosyne_core::constants::PAGES_PER_SEGMENT - 1);
+    // SAFETY: `donor` covers `ptr`'s registered mapping, yielding the live
+    // header and bounded page index.
+    unsafe { thread_free_located::<P, B, false>(ptr, segment, page_index) };
+}
+
 #[inline(always)]
 pub(super) unsafe fn thread_free_classified<
     P: AllocPolicy + crate::selector_traits::PolicySlotSelection<B>,
@@ -22,11 +49,25 @@ pub(super) unsafe fn thread_free_classified<
         return;
     }
 
-    let ptr_val = ptr as usize;
     // SAFETY: `ptr` was previously returned by this allocator, satisfying
     // `locate_segment`'s contract; it recovers the live segment header and the
     // bounded page index.
     let (segment, page_index) = unsafe { locate_segment(ptr) };
+    // SAFETY: forwarded from `thread_free_classified`.
+    unsafe { thread_free_located::<P, B, LAYOUT_PROVES_SMALL>(ptr, segment, page_index) };
+}
+
+#[inline(always)]
+unsafe fn thread_free_located<
+    P: AllocPolicy + crate::selector_traits::PolicySlotSelection<B>,
+    B: HasSegmentPool + LocalAllocatorSelector<B>,
+    const LAYOUT_PROVES_SMALL: bool,
+>(
+    ptr: *mut u8,
+    segment: *mut Segment,
+    page_index: usize,
+) {
+    let ptr_val = ptr as usize;
 
     // SAFETY: `segment` and `page_index` were validated by `locate_segment`.
     // `locate_page` avoids retaining a reference-derived metadata tag across
@@ -161,7 +202,7 @@ pub(super) unsafe fn thread_free_classified<
                     // live count (`>= 1`); the shared commit stays inside this
                     // owned page.
                     unsafe {
-                        commit_in_place_free::<P>(
+                        crate::free_helpers::commit_in_place_free_for_segment::<P>(
                             block,
                             page_ptr,
                             cookie,
@@ -195,10 +236,10 @@ pub(super) unsafe fn thread_free_classified<
                     };
                     // SAFETY: `block`/`page`/`segment`/`page_index` are the validated
                     // free-path inputs (guards above) with `alloc` the owning
-                    // allocator — exactly `do_local_free_internal`'s contract.
+                    // allocator — dispatch on the owning segment's mode.
                     let _became_empty = unsafe {
-                        do_local_free_internal_policy::<P, B>(
-                            alloc, block, page_ptr, segment, page_index,
+                        crate::free::do_local_free_for_segment::<P, B>(
+                            alloc, block, page_ptr, segment, page_index, encrypted,
                         )
                     };
                     // SAFETY: `alloc` is the exclusively-borrowed owning allocator
@@ -232,10 +273,10 @@ pub(super) unsafe fn thread_free_classified<
                     crate::tls_slot::LocalAllocatorSlot::<B>::allocator_mut(owner_allocator)
                 };
                 // SAFETY: as above — validated free-path inputs and the owning
-                // `alloc`, satisfying `do_local_free_internal_policy`'s contract.
+                // `alloc`, dispatching on the owning segment's mode.
                 let _became_empty = unsafe {
-                    do_local_free_internal_policy::<P, B>(
-                        alloc, block, page_ptr, segment, page_index,
+                    crate::free::do_local_free_for_segment::<P, B>(
+                        alloc, block, page_ptr, segment, page_index, encrypted,
                     )
                 };
                 // SAFETY: matching clear for the same-thread re-entrancy gate raised
@@ -272,6 +313,16 @@ pub(super) unsafe fn thread_free_classified<
         // path; poisoning `block_size` bytes stays inside the block before it
         // is published to the per-CPU cache or atomic `thread_free` stack.
         unsafe { poison_freed_bytes::<P>(ptr, (*page_ptr).block_size.as_usize()) };
+    } else if encrypted {
+        // SAFETY: owning segment is encrypted (`HardenedPolicy`); poison the
+        // freed payload bytes before handing off to the cold/remote path even
+        // when freed through a non-poisoning caller policy.
+        unsafe {
+            poison_freed_bytes::<mnemosyne_core::policy::HardenedPolicy>(
+                ptr,
+                (*page_ptr).block_size.as_usize(),
+            )
+        };
     }
     if encrypted {
         // SAFETY: written after poisoning and before `thread_free_cold`

@@ -1,30 +1,33 @@
 //! Bounded lock-free pointer registries for live ROCm/HIP allocations.
 
-use core::sync::atomic::{AtomicPtr, Ordering};
+use crate::backends::ptr_registry::BoundedPtrRegistry;
 
-const MAX_TRACKED_ROCM_ALLOCATIONS: usize = 256;
-
-const _: () = assert!(MAX_TRACKED_ROCM_ALLOCATIONS.is_power_of_two());
-
-#[inline(always)]
-fn slot_index(ptr: *mut u8) -> usize {
-    let addr = ptr.addr();
-    ((addr >> 21) ^ (addr >> 12)) & (MAX_TRACKED_ROCM_ALLOCATIONS - 1)
-}
+const MAX_TRACKED_ROCM_ALLOCATIONS: usize = 1024;
 
 /// Bounded registry tracking live HIP pointers so deallocation routes back to
 /// the matching runtime entry point.
-pub struct RocmAllocationRegistry {
-    slots: [AtomicPtr<u8>; MAX_TRACKED_ROCM_ALLOCATIONS],
-}
+#[repr(transparent)]
+pub struct RocmAllocationRegistry(BoundedPtrRegistry<MAX_TRACKED_ROCM_ALLOCATIONS>);
 
 impl RocmAllocationRegistry {
     /// Creates an empty registry with all slots free.
     #[must_use]
     pub const fn new() -> Self {
-        Self {
-            slots: [const { AtomicPtr::new(core::ptr::null_mut()) }; MAX_TRACKED_ROCM_ALLOCATIONS],
-        }
+        Self(BoundedPtrRegistry::new())
+    }
+
+    /// Approximate number of live pointers currently tracked in this registry.
+    #[inline]
+    #[must_use]
+    pub fn live_allocations(&self) -> usize {
+        self.0.live_allocations()
+    }
+
+    /// Maximum number of concurrent live pointers this registry can track.
+    #[inline]
+    #[must_use]
+    pub const fn capacity(&self) -> usize {
+        self.0.capacity()
     }
 }
 
@@ -38,50 +41,30 @@ pub(super) static ROCM_DEVICE_ALLOCATIONS: RocmAllocationRegistry = RocmAllocati
 pub(super) static ROCM_HOST_PINNED_ALLOCATIONS: RocmAllocationRegistry =
     RocmAllocationRegistry::new();
 
+#[inline]
 pub(super) fn register_rocm_ptr_in(registry: &RocmAllocationRegistry, ptr: *mut u8) -> bool {
-    if ptr.is_null() {
-        return false;
-    }
-    let start_idx = slot_index(ptr);
-    for i in 0..MAX_TRACKED_ROCM_ALLOCATIONS {
-        let idx = (start_idx + i) & (MAX_TRACKED_ROCM_ALLOCATIONS - 1);
-        let slot = &registry.slots[idx];
-        if slot.load(Ordering::Relaxed).is_null()
-            && slot
-                .compare_exchange(
-                    core::ptr::null_mut(),
-                    ptr,
-                    Ordering::AcqRel,
-                    Ordering::Acquire,
-                )
-                .is_ok()
-        {
-            return true;
-        }
-    }
-    false
+    registry.0.register(ptr)
 }
 
+#[inline]
 pub(super) fn unregister_rocm_ptr_in(registry: &RocmAllocationRegistry, ptr: *mut u8) -> bool {
-    if ptr.is_null() {
-        return false;
+    registry.0.unregister(ptr)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rocm_registry_forwards_register_and_unregister() {
+        let registry = RocmAllocationRegistry::default();
+        let mut byte = 0_u8;
+        let ptr = core::ptr::from_mut(&mut byte);
+        assert_eq!(registry.capacity(), MAX_TRACKED_ROCM_ALLOCATIONS);
+        assert_eq!(registry.live_allocations(), 0);
+        assert!(register_rocm_ptr_in(&registry, ptr));
+        assert_eq!(registry.live_allocations(), 1);
+        assert!(unregister_rocm_ptr_in(&registry, ptr));
+        assert_eq!(registry.live_allocations(), 0);
     }
-    let start_idx = slot_index(ptr);
-    for i in 0..MAX_TRACKED_ROCM_ALLOCATIONS {
-        let idx = (start_idx + i) & (MAX_TRACKED_ROCM_ALLOCATIONS - 1);
-        let slot = &registry.slots[idx];
-        if slot.load(Ordering::Acquire) == ptr
-            && slot
-                .compare_exchange(
-                    ptr,
-                    core::ptr::null_mut(),
-                    Ordering::AcqRel,
-                    Ordering::Acquire,
-                )
-                .is_ok()
-        {
-            return true;
-        }
-    }
-    false
 }

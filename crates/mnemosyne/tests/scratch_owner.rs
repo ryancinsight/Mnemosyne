@@ -67,6 +67,33 @@ fn scratch_uses_bound_provider() {
     assert_eq!(values[16], 41);
     observe((0, 1), || drop(values));
     assert_eq!(RELEASE.load(SeqCst), BASE.load(SeqCst));
+    let mut fallible = observe((1, 0), || {
+        AlignedVec::<usize>::try_zeroed(5).expect("valid length")
+    });
+    assert_eq!(fallible.as_slice(), &[0; 5]);
+    fallible[4] = 37;
+    let before = fallible.as_ptr();
+    observe((0, 0), || {
+        assert!(matches!(
+            fallible.try_reserve_exact(usize::MAX),
+            Err(mnemosyne::scratch::AlignedAllocError::CapacityOverflow)
+        ));
+        assert!(matches!(
+            AlignedVec::<usize>::try_zeroed(usize::MAX),
+            Err(mnemosyne::scratch::aligned_vec::AlignedAllocError::CapacityOverflow)
+        ));
+    });
+    assert_eq!(fallible.as_ptr(), before);
+    let (growth, host) = measure(|| fallible.try_reserve_exact(23));
+    growth.expect("valid growth");
+    assert_eq!(host, AllocationDelta::default());
+    assert_eq!(fallible.as_slice(), &[0, 0, 0, 0, 37]);
+    assert!(fallible.capacity() >= 28);
+    observe((0, 1), || drop(fallible));
+    let empty = observe((0, 0), || {
+        AlignedVec::<usize>::try_with_capacity(0).expect("empty")
+    });
+    observe((0, 0), || drop(empty));
     let pool = const { ScratchPool::<usize>::new() };
     let address = observe((1, 0), || {
         pool.with_scratch(17, |s| {

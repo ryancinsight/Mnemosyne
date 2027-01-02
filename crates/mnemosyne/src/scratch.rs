@@ -10,7 +10,7 @@ unsafe impl<A: ConstAllocator> ConstAllocator for crate::counting::CountingAlloc
     const INITIAL: Self = Self::new(A::INITIAL);
 }
 type Owner = Bound<Mnemosyne>;
-pub use aligned_vec::{AlignedVec, Drain, IntoIter};
+pub use aligned_vec::{AlignedAllocError, AlignedVec, Drain, IntoIter};
 pub use bank::ScratchBank;
 pub use mnemosyne_arena::scratch::{
     AlignedBuf, DEFAULT_SCRATCH_ALIGN, ScratchElement, aligned_buf, default_align, element,
@@ -18,6 +18,7 @@ pub use mnemosyne_arena::scratch::{
 pub use pool::{MAX_POOL_SLOTS, ScratchPool};
 /// Scratch storage owned by the facade allocator.
 pub mod aligned_vec {
+    pub use mnemosyne_arena::scratch::aligned_vec::AlignedAllocError;
     /// AlignedVec with the selected allocation policy.
     pub type AlignedVec<T> = mnemosyne_arena::scratch::aligned_vec::Vector<T, super::Owner>;
     /// Drain with the selected allocation policy.

@@ -5,10 +5,12 @@
 //! outlined cold path in [`cold`] only when all active pages are exhausted.
 
 mod cold;
+mod page_setup;
 mod segment_acquisition;
 
 use super::page::{try_allocate_page_local, try_reclaim_and_allocate};
 use crate::local_alloc::ThreadAllocator;
+use core::ffi::c_void;
 use mnemosyne_arena::HasSegmentPool;
 use mnemosyne_core::policy::AllocPolicy;
 #[cfg(test)]
@@ -25,6 +27,49 @@ impl<B: HasSegmentPool> ThreadAllocator<B> {
     /// enforce that separation through their mode-keyed TLS slots.
     #[inline(always)]
     pub unsafe fn alloc_class<P: AllocPolicy>(&mut self, class: usize) -> *mut u8 {
+        // SAFETY: forwarded — standalone callers pass null `owner_slot_ptr`.
+        unsafe { self.alloc_class_with_owner_slot::<P>(class, core::ptr::null_mut()) }
+    }
+
+    /// Like [`Self::alloc_class_with_owner_slot`], selecting `HardenedPolicy`
+    /// or `StandardPolicy` when the segment's encryption mode differs from `P`.
+    ///
+    /// # Safety
+    ///
+    /// Same contract as [`Self::alloc_class_with_owner_slot`].
+    #[inline(always)]
+    pub(crate) unsafe fn alloc_class_for_mode<P: AllocPolicy>(
+        &mut self,
+        class: usize,
+        encrypted: bool,
+        owner_slot_ptr: *mut c_void,
+    ) -> *mut u8 {
+        use mnemosyne_core::policy::{HardenedPolicy, StandardPolicy};
+        if encrypted == P::ENABLE_FREE_LIST_ENCRYPTION {
+            // SAFETY: forwarded from caller.
+            unsafe { self.alloc_class_with_owner_slot::<P>(class, owner_slot_ptr) }
+        } else if encrypted {
+            // SAFETY: forwarded from caller.
+            unsafe { self.alloc_class_with_owner_slot::<HardenedPolicy>(class, owner_slot_ptr) }
+        } else {
+            // SAFETY: forwarded from caller.
+            unsafe { self.alloc_class_with_owner_slot::<StandardPolicy>(class, owner_slot_ptr) }
+        }
+    }
+
+    /// Like [`Self::alloc_class`], forwarding the full-provenance
+    /// `owner_slot_ptr` if a new segment is acquired on the cold path.
+    ///
+    /// # Safety
+    ///
+    /// Same contract as [`Self::alloc_class`]; `owner_slot_ptr`, when non-null,
+    /// must carry full `LocalAllocatorSlot` provenance for `self`.
+    #[inline(always)]
+    pub(crate) unsafe fn alloc_class_with_owner_slot<P: AllocPolicy>(
+        &mut self,
+        class: usize,
+        owner_slot_ptr: *mut c_void,
+    ) -> *mut u8 {
         if let Some(page_ptr) = unsafe { *self.active_pages.get_unchecked(class) } {
             // Raw pointer, not `&mut`: these paths reach the parent segment, and
             // a `Unique` tag minted here would have to be popped by that access.
@@ -48,8 +93,16 @@ impl<B: HasSegmentPool> ThreadAllocator<B> {
         // Outline the cold allocation path to keep alloc() small and fast.
         // SAFETY: `class` is the same caller-validated size-class index
         // (< `NUM_SIZE_CLASSES`, the contract of `alloc_class`) that indexed
-        // `active_pages` above, satisfying `alloc_cold`'s bounds precondition.
-        unsafe { self.alloc_cold::<P>(class) }
+        // `active_pages` above, satisfying `alloc_cold_raw`'s bounds precondition.
+        unsafe {
+            self.alloc_cold_raw(
+                class,
+                P::ENABLE_FREE_LIST_ENCRYPTION,
+                P::RANDOMIZE_ALLOCATION,
+                false,
+                owner_slot_ptr,
+            )
+        }
     }
 
     /// Allocates a block of memory of the given size.

@@ -1,6 +1,12 @@
 # Gap Audit
 
-## Region integration on af52258c [arch]
+## Region integration on 133671db [arch]
+
+The original 8e332baf lacks the fallible scratch constructors from #495.
+The integrated regression observes unchanged data and pointer on overflow,
+retained data on growth and no process allocator traffic. Both Miri alias
+models pass scratch_owner and core_region on this host. Linux ARM cache
+reuse remains a separate gate under #462.
 
 The migration keeps the Core feature selection from #475 and the main
 branch pool, page and tagged-stack implementations. The cache change

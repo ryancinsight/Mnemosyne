@@ -68,7 +68,9 @@ pub use tls_slot::LocalAllocatorSlot;
 pub use tls_slot::arm_thread_exit;
 #[cfg(nightly_tls_active)]
 pub use tls_slot::{ThreadExitReclaim, arm_thread_exit_clearing};
-pub use usable_size::{thread_allocator_stats, try_usable_size, usable_size};
+pub use usable_size::{
+    thread_allocator_stats, try_usable_size, try_usable_size_checked, usable_size,
+};
 
 // Root duplicates of the `internal` seam, kept as deprecated forwarders until
 // Mnemosyne 0.19.0. A `#[deprecated]` on a `pub use` warns no one, so each is

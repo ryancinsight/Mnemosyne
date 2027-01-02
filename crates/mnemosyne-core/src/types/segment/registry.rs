@@ -18,8 +18,9 @@
 //! installs it; readers load root slots with `Acquire` to observe the zeroing.
 //! Registration stores `ends[idx]` (`Relaxed`) before `donors[idx]` (`Release`),
 //! and unregistration clears `donors[idx]` (`Release`) before `ends[idx]`
-//! (`Relaxed`), so [`is_registered_addr`] loads `donors[idx]` (`Acquire`) then
-//! `ends[idx]` (`Relaxed`) to observe exact `[mapping, mapping + len)` bounds.
+//! (`Relaxed`), so [`mapping_donor_checked`] (and [`is_registered_addr`]) loads
+//! `donors[idx]` (`Acquire`) then `ends[idx]` (`Relaxed`) to observe exact
+//! `[mapping, mapping + len)` bounds.
 //! [`mapping_donor`] keeps its `Relaxed` load because allocation hand-off
 //! orders a free after its block's registration.
 
@@ -297,15 +298,19 @@ pub fn mapping_donor(addr: usize) -> *mut u8 {
     unsafe { (*leaf).donors[chunk & (LEAF_LEN - 1)].load(Ordering::Relaxed) }
 }
 
-/// Returns `true` when `addr` falls inside `[mapping, mapping + len)` of a
-/// live registered mapping in the chunk holding `addr`.
+/// The mapping pointer registered for the chunk containing `addr` when `addr`
+/// falls inside `[mapping, mapping + len)`, or null otherwise.
+///
+/// Loads `donors[idx]` with `Acquire` ordering (pairing with
+/// [`register_mapping`]'s `Release` store) and `ends[idx]` with `Relaxed`,
+/// rejecting trailing slack past `mapping + len` inside the last chunk.
 #[inline]
 #[must_use]
-pub fn is_registered_addr(addr: usize) -> bool {
+pub fn mapping_donor_checked(addr: usize) -> *mut u8 {
     let chunk = addr >> CHUNK_SHIFT;
     let leaf = leaf_for(chunk);
     if leaf.is_null() {
-        return false;
+        return core::ptr::null_mut();
     }
     let idx = chunk & (LEAF_LEN - 1);
     // SAFETY: a non-null root entry is an installed leaf, never freed; `idx` is
@@ -315,11 +320,23 @@ pub fn is_registered_addr(addr: usize) -> bool {
     let (donor, end) = unsafe {
         let donor = (*leaf).donors[idx].load(Ordering::Acquire);
         if donor.is_null() {
-            return false;
+            return core::ptr::null_mut();
         }
         (donor, (*leaf).ends[idx].load(Ordering::Relaxed))
     };
-    addr >= donor.addr() && addr < end
+    if addr >= donor.addr() && addr < end {
+        donor
+    } else {
+        core::ptr::null_mut()
+    }
+}
+
+/// Returns `true` when `addr` falls inside `[mapping, mapping + len)` of a
+/// live registered mapping in the chunk holding `addr`.
+#[inline]
+#[must_use]
+pub fn is_registered_addr(addr: usize) -> bool {
+    !mapping_donor_checked(addr).is_null()
 }
 
 #[cfg(test)]

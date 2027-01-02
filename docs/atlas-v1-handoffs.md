@@ -2,6 +2,8 @@
 
 ## Core 0.10.0-alpha.1 and Memory 0.18.0-alpha.6 [arch]
 
+- [x] [arch] #474 Check both allocation error import paths, failed growth atomicity and successful growth without process allocation.
+
 - [x] [arch] #474 Share fixed storage and backing policies across Core,
   Arena and Memory while retaining the hosted allocator binding.
 - [x] [arch] #474 Verify distinct allocator instances, original layouts

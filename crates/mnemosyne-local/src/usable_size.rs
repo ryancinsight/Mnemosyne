@@ -16,11 +16,47 @@ pub unsafe fn try_usable_size(ptr: *mut u8) -> Option<usize> {
     if ptr.is_null() {
         return None;
     }
-    let addr = ptr.addr();
-    let donor = mnemosyne_core::types::segment::registry::mapping_donor(addr);
+    let donor = mnemosyne_core::types::segment::registry::mapping_donor(ptr.addr());
     if donor.is_null() {
         return None;
     }
+    // SAFETY: `donor` was returned by the registry for `ptr`'s live allocation.
+    Some(unsafe { usable_size_with_donor(ptr, donor) })
+}
+
+/// Bounds-checked single-lookup variant of [`try_usable_size`]: uses
+/// [`mapping_donor_checked`](mnemosyne_core::types::segment::registry::mapping_donor_checked)
+/// (`Acquire` ordering plus `[mapping, mapping + len)` check) so trailing slack
+/// of non-segment-multiple mappings returns `None`.
+///
+/// # Safety
+///
+/// Same contract as [`try_usable_size`], except trailing-slack pointers inside
+/// a registered chunk are also safely rejected with `None`.
+#[inline(always)]
+pub unsafe fn try_usable_size_checked(ptr: *mut u8) -> Option<usize> {
+    if ptr.is_null() {
+        return None;
+    }
+    let donor = mnemosyne_core::types::segment::registry::mapping_donor_checked(ptr.addr());
+    if donor.is_null() {
+        return None;
+    }
+    // SAFETY: `donor` covers `ptr`'s exact registered `[mapping, mapping + len)`.
+    Some(unsafe { usable_size_with_donor(ptr, donor) })
+}
+
+/// Computes the usable byte count of `ptr` using an already-resolved mapping
+/// `donor` (avoiding a second ADR 0012 registry lookup).
+///
+/// # Safety
+///
+/// `ptr` must be a non-null live allocation inside the mapping owned by
+/// `donor`, and `donor` must carry full mapping provenance covering `ptr`'s
+/// segment header (or back-pointer slot for large/huge allocations).
+#[inline(always)]
+pub unsafe fn usable_size_with_donor(ptr: *mut u8, donor: *mut u8) -> usize {
+    let addr = ptr.addr();
     let segment = donor
         .with_addr(addr & !(mnemosyne_core::constants::SEGMENT_SIZE - 1))
         .cast::<mnemosyne_core::types::Segment>();
@@ -34,12 +70,12 @@ pub unsafe fn try_usable_size(ptr: *mut u8) -> Option<usize> {
         }
         .as_usize();
         if size > 0 {
-            return Some(size);
+            return size;
         }
     }
     // SAFETY: `page.block_size == 0` or `page_index == 0` identifies a live
     // large/huge allocation whose donor provenance covers its back-pointer.
-    Some(unsafe { huge_allocation_size_with_donor(donor, ptr) })
+    unsafe { huge_allocation_size_with_donor(donor, ptr) }
 }
 
 /// Returns the actual usable byte count of the allocation at `ptr`.

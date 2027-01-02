@@ -6,8 +6,8 @@ use core::ptr::NonNull;
 use mnemosyne_core::AllocPolicy;
 use mnemosyne_local::LocalAllocatorSelector;
 use mnemosyne_local::internal::{
-    Block, HasSegmentPool, Segment, do_local_free_internal_policy, free_large_or_huge_raw,
-    poison_freed_bytes,
+    Block, HasSegmentPool, Segment, commit_in_place_free, do_local_free_internal_policy,
+    free_large_or_huge_raw, poison_freed_bytes,
 };
 
 impl<P: AllocPolicy, B: HasSegmentPool + LocalAllocatorSelector<B>> RawHeap<P, B> {
@@ -158,25 +158,24 @@ impl<P: AllocPolicy, B: HasSegmentPool + LocalAllocatorSelector<B>> RawHeap<P, B
                     "Double free detected on RawHeap page free-list head",
                 );
             }
+            // SAFETY: `page` is the live page projection owned exclusively by
+            // this heap per the `# Safety` contract.
+            let randomized = (P::RANDOMIZE_ALLOCATION && encrypted)
+                || unsafe { (*page).secondary_free.is_some() };
             // SAFETY: `block` is a live non-null block of `page` (allocator
-            // invariant); check the canary before poisoning, rewrite the canary,
-            // publish the free-list head, and decrement occupancy through the
-            // raw segment projection (MN-438/MN-443).
+            // invariant); `commit_in_place_free` checks the canary before
+            // poisoning, rewrites the canary, links the block via
+            // `Page::choose_free_head` when `randomized`, and decrements
+            // `alloc_count`.
             unsafe {
-                if encrypted && Block::check_double_free(block, cookie) {
-                    mnemosyne_core::abort::abort_on_corruption(
-                        "Double free canary detected in RawHeap::free_owned",
-                    );
-                }
-                if P::ENABLE_POISONING {
-                    poison_freed_bytes::<P>(block.cast::<u8>(), (*page).block_size.as_usize());
-                }
-                if encrypted {
-                    Block::write_free_canary(block, cookie);
-                }
-                (*block).set_next_dynamic(page_free, encrypted, cookie);
-                (*page).free = Some(block_nn);
-                (*page).alloc_count = page_alloc_count - 1;
+                commit_in_place_free::<P>(
+                    block,
+                    page,
+                    cookie,
+                    encrypted,
+                    page_alloc_count,
+                    randomized,
+                );
             }
             return;
         }
@@ -295,5 +294,39 @@ mod tests {
         assert!(!again.is_null());
         // SAFETY: `again` is a live block allocated by `heap`.
         unsafe { heap.free_owned_unchecked(again) };
+    }
+
+    #[test]
+    fn hardened_in_place_free_populates_secondary_free() {
+        let heap = RawHeap::<HardenedPolicy, Backend>::new();
+        let layout = Layout::from_size_align(64, 16).expect("layout");
+        let mut ptrs = [core::ptr::null_mut::<u8>(); 32];
+        for slot in &mut ptrs {
+            let p = heap.alloc(layout);
+            assert!(!p.is_null());
+            *slot = p;
+        }
+        // Keep `ptrs[0]` pinned so the page stays active and every subsequent
+        // free takes the in-place `commit_in_place_free` arm.
+        // SAFETY: `ptrs[0]` is a live block returned by `heap`.
+        let (segment, page_index) = unsafe { mnemosyne_core::types::locate_segment(ptrs[0]) };
+        // SAFETY: matching live segment/page_index triple.
+        let page = unsafe { mnemosyne_core::types::locate_page(segment, page_index) };
+
+        let mut saw_secondary_free = false;
+        for &p in &ptrs[1..] {
+            // SAFETY: each `p` is a live block owned by `heap`.
+            unsafe { heap.free_owned_unchecked(p) };
+            // SAFETY: `page` is live while `ptrs[0]` remains allocated.
+            if unsafe { (*page).secondary_free }.is_some() {
+                saw_secondary_free = true;
+            }
+        }
+        assert!(
+            saw_secondary_free,
+            "HardenedPolicy in-place frees must populate page.secondary_free"
+        );
+        // SAFETY: `ptrs[0]` is the final live block owned by `heap`.
+        unsafe { heap.free_owned_unchecked(ptrs[0]) };
     }
 }

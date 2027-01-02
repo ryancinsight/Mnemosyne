@@ -605,3 +605,108 @@ fn cached_mapping_is_reused_up_to_its_actual_capacity() {
     }
     purge();
 }
+
+#[test]
+fn huge_allocation_on_node_rejects_invalid_requests() {
+    let _guard = TEST_LOCK.lock().expect("arena test lock was poisoned");
+    use mnemosyne_backend::MemoryBackendWrapper;
+    use mnemosyne_core::constants::MAX_ALLOC_SIZE;
+
+    assert!(
+        allocate_large_or_huge_on_node::<MemoryBackendWrapper>(0, 8, None, false).is_none(),
+        "zero-size request must fail"
+    );
+    assert!(
+        allocate_large_or_huge_on_node::<MemoryBackendWrapper>(4096, 3, None, false).is_none(),
+        "non-power-of-two alignment must fail"
+    );
+    assert!(
+        allocate_large_or_huge_on_node::<MemoryBackendWrapper>(4096, SEGMENT_SIZE * 2, None, false)
+            .is_none(),
+        "alignment exceeding SEGMENT_SIZE must fail"
+    );
+    assert!(
+        allocate_large_or_huge_on_node::<MemoryBackendWrapper>(MAX_ALLOC_SIZE, 8, None, false)
+            .is_none(),
+        "request exceeding MAX_ALLOC_SIZE after padding must fail"
+    );
+}
+
+#[test]
+fn huge_allocation_handle_exposes_metadata_zero_fill_and_single_release() {
+    let _guard = TEST_LOCK.lock().expect("arena test lock was poisoned");
+    use mnemosyne_backend::MemoryBackendWrapper;
+    let purge = || unsafe { crate::segment::purge_segment_pool::<MemoryBackendWrapper>() };
+    purge();
+
+    let size = 4 * 1024 * 1024;
+    let align = 4096;
+    let mut alloc = allocate_large_or_huge_on_node::<MemoryBackendWrapper>(size, align, None, true)
+        .expect("valid huge allocation should succeed");
+    assert_eq!(alloc.len(), size);
+    assert!(!alloc.is_empty());
+    assert_eq!(alloc.align(), align);
+    assert_eq!(alloc.as_non_null().as_ptr(), alloc.as_ptr());
+    assert_eq!(alloc.as_ptr().addr() % align, 0);
+    // SAFETY: `alloc.as_ptr()` was returned by `allocate_large_or_huge_inner`.
+    let back = unsafe { mnemosyne_core::types::huge_back_pointer(alloc.as_ptr()) };
+    assert_eq!(alloc.segment_ptr(), back);
+
+    alloc.as_uninit_slice_mut()[0].write(0x5A);
+    // SAFETY: byte 0 was just initialized above.
+    assert_eq!(unsafe { alloc.as_uninit_slice()[0].assume_init() }, 0x5A);
+
+    let buf = alloc.zero_fill();
+    assert_eq!(buf.len(), size);
+    assert_eq!(buf[0], 0);
+    assert_eq!(buf[size - 1], 0);
+
+    assert!(alloc.release());
+    purge();
+}
+
+#[test]
+fn huge_allocation_on_node_isolates_cached_segments_by_node() {
+    let _guard = TEST_LOCK.lock().expect("arena test lock was poisoned");
+    use mnemosyne_backend::MemoryBackendWrapper;
+    let purge = || unsafe { crate::segment::purge_segment_pool::<MemoryBackendWrapper>() };
+    purge();
+
+    let size = 4 * 1024 * 1024;
+    let node1 = NumaNodeId::new(1);
+    let node2 = NumaNodeId::new(2);
+
+    let alloc1 =
+        allocate_large_or_huge_on_node::<MemoryBackendWrapper>(size, 64, Some(node1), false)
+            .expect("node1 allocation should succeed");
+    assert!(alloc1.is_fresh());
+    assert_eq!(alloc1.numa_node(), node1);
+    // SAFETY: `segment_ptr()` is live while `alloc1` is held.
+    assert_eq!(unsafe { (*alloc1.segment_ptr()).numa_node }, node1);
+    let ptr1 = alloc1.as_ptr();
+    drop(alloc1);
+
+    let alloc2 =
+        allocate_large_or_huge_on_node::<MemoryBackendWrapper>(size, 64, Some(node2), false)
+            .expect("node2 allocation should succeed");
+    assert!(
+        alloc2.is_fresh(),
+        "explicit node2 request must not steal node1's cached segment"
+    );
+    assert_eq!(alloc2.numa_node(), node2);
+    assert_ne!(alloc2.as_ptr(), ptr1);
+
+    let alloc1_reuse =
+        allocate_large_or_huge_on_node::<MemoryBackendWrapper>(size, 64, Some(node1), false)
+            .expect("node1 reuse allocation should succeed");
+    assert!(
+        !alloc1_reuse.is_fresh(),
+        "node1 request should reuse node1's cached segment"
+    );
+    assert_eq!(alloc1_reuse.as_ptr(), ptr1);
+    assert_eq!(alloc1_reuse.numa_node(), node1);
+
+    drop(alloc2);
+    drop(alloc1_reuse);
+    purge();
+}

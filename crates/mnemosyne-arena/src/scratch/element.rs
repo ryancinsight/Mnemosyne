@@ -16,7 +16,8 @@ mod sealed {
 /// Element types that the scratch pool can manage.
 ///
 /// Implemented for `f32`, `f64`, `u8`, common integer types, and (with the
-/// `eunomia` feature) `eunomia::Complex<f32>` and `eunomia::Complex<f64>`.
+/// `eunomia` feature) `eunomia::F16`, `eunomia::Bf16`,
+/// `eunomia::Complex<f32>`, and `eunomia::Complex<f64>`.
 /// With the `bytemuck` feature, a blanket impl covers any
 /// `bytemuck::Zeroable + Copy + Send + Sync + 'static` type — including
 /// arbitrary repr(C) POD structs that derive `Zeroable`.
@@ -71,6 +72,20 @@ impl ScratchElement for eunomia::Complex<f32> {
 impl sealed::ScratchElementSealed for eunomia::Complex<f64> {}
 #[cfg(all(feature = "eunomia", not(feature = "bytemuck")))]
 impl ScratchElement for eunomia::Complex<f64> {
+    const ALIGN_BYTES: usize = DEFAULT_SCRATCH_ALIGN;
+}
+
+#[cfg(all(feature = "eunomia", not(feature = "bytemuck")))]
+impl sealed::ScratchElementSealed for eunomia::F16 {}
+#[cfg(all(feature = "eunomia", not(feature = "bytemuck")))]
+impl ScratchElement for eunomia::F16 {
+    const ALIGN_BYTES: usize = DEFAULT_SCRATCH_ALIGN;
+}
+
+#[cfg(all(feature = "eunomia", not(feature = "bytemuck")))]
+impl sealed::ScratchElementSealed for eunomia::Bf16 {}
+#[cfg(all(feature = "eunomia", not(feature = "bytemuck")))]
+impl ScratchElement for eunomia::Bf16 {
     const ALIGN_BYTES: usize = DEFAULT_SCRATCH_ALIGN;
 }
 

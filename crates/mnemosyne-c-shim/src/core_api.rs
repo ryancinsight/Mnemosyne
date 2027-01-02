@@ -2,9 +2,10 @@ use core::ffi::c_void;
 
 use mnemosyne_backend::MemoryBackendWrapper;
 use mnemosyne_core::StandardPolicy;
-use mnemosyne_local::{thread_alloc, thread_free, usable_size};
+use mnemosyne_local::internal::{thread_free_with_donor, usable_size_with_donor};
+use mnemosyne_local::{thread_alloc, thread_alloc_layout_zeroed, try_usable_size_checked};
 
-use crate::errno::{is_owned_ptr, set_errno};
+use crate::errno::{checked_owned_donor, set_errno};
 use crate::{EINVAL, ENOMEM, MALLOC_ALIGN};
 
 /// Allocates `size` bytes aligned to at least `MALLOC_ALIGN`.
@@ -58,7 +59,8 @@ pub unsafe extern "C" fn malloc(size: usize) -> *mut c_void {
 // path, so suppressing only the C symbol costs no coverage.
 #[cfg_attr(not(any(test, fuzzing)), unsafe(no_mangle))]
 pub unsafe extern "C" fn free(ptr: *mut c_void) {
-    if !is_owned_ptr(ptr) {
+    let donor = checked_owned_donor(ptr);
+    if donor.is_null() {
         return;
     }
     // POSIX.1-2024: `free` leaves `errno` unchanged. The backend keeps it
@@ -66,9 +68,12 @@ pub unsafe extern "C" fn free(ptr: *mut c_void) {
     // program code, and can wait on the profiler's sample lock, whose futex
     // wait sets `errno` when contended; neither promises to keep it.
     let _errno = crate::errno::ErrnoGuard::save();
-    // SAFETY: `is_owned_ptr` confirmed `ptr` falls inside a live registered
-    // Mnemosyne mapping; the caller guarantees it has not yet been freed.
-    unsafe { thread_free::<StandardPolicy, MemoryBackendWrapper>(ptr.cast::<u8>()) };
+    // SAFETY: `checked_owned_donor` confirmed `ptr` falls inside a live
+    // registered Mnemosyne mapping and returned its full-provenance donor; the
+    // caller guarantees `ptr` has not yet been freed.
+    unsafe {
+        thread_free_with_donor::<StandardPolicy, MemoryBackendWrapper>(ptr.cast::<u8>(), donor);
+    }
 }
 
 /// C23 `free_sized`: delegates to [`free`].
@@ -114,17 +119,20 @@ pub unsafe extern "C" fn calloc(nmemb: usize, size: usize) -> *mut c_void {
         return core::ptr::null_mut();
     };
     let request = if total == 0 { 1 } else { total };
-    // SAFETY: MALLOC_ALIGN is a valid alignment; thread_alloc returns null on failure.
-    let ptr =
-        unsafe { thread_alloc::<StandardPolicy, MemoryBackendWrapper>(request, MALLOC_ALIGN) };
+    if core::alloc::Layout::from_size_align(request, MALLOC_ALIGN).is_err() {
+        set_errno(ENOMEM);
+        return core::ptr::null_mut();
+    }
+    // SAFETY: `request` and `MALLOC_ALIGN` form a valid `Layout` (checked
+    // above); `thread_alloc_layout_zeroed` skips redundant zeroing on fresh
+    // OS-zeroed mappings while zeroing small blocks and recycled huge segments.
+    let ptr = unsafe {
+        thread_alloc_layout_zeroed::<StandardPolicy, MemoryBackendWrapper>(request, MALLOC_ALIGN)
+    };
     if ptr.is_null() {
         set_errno(ENOMEM);
         return core::ptr::null_mut();
     }
-    // Zero only the requested span. The user observes `total` bytes;
-    // the size-class slack beyond it is irrelevant to the caller.
-    // SAFETY: ptr is valid for writes of `total` bytes (<= request when total > 0).
-    unsafe { core::ptr::write_bytes(ptr, 0, total) };
     ptr.cast::<c_void>()
 }
 
@@ -155,18 +163,24 @@ pub unsafe extern "C" fn realloc(ptr: *mut c_void, new_size: usize) -> *mut c_vo
         // SAFETY: `malloc` accepts all sizes including 0.
         return unsafe { malloc(new_size) };
     }
-    if !is_owned_ptr(ptr) {
+    let donor = checked_owned_donor(ptr);
+    if donor.is_null() {
         set_errno(EINVAL);
         return core::ptr::null_mut();
     }
     if new_size == 0 {
-        // SAFETY: `ptr` is non-null and registered — free contract satisfied.
-        unsafe { free(ptr) };
+        let _errno = crate::errno::ErrnoGuard::save();
+        // SAFETY: `checked_owned_donor` confirmed `ptr` falls inside a live
+        // registered mapping and returned its full-provenance donor.
+        unsafe {
+            thread_free_with_donor::<StandardPolicy, MemoryBackendWrapper>(ptr.cast::<u8>(), donor);
+        }
         return core::ptr::null_mut();
     }
 
-    // SAFETY: `is_owned_ptr` confirmed `ptr` falls inside a live registered mapping.
-    let current_usable = unsafe { usable_size(ptr.cast::<u8>()) };
+    // SAFETY: `checked_owned_donor` confirmed `ptr` falls inside a live
+    // registered mapping and returned its full-provenance donor.
+    let current_usable = unsafe { usable_size_with_donor(ptr.cast::<u8>(), donor) };
     if new_size <= current_usable {
         // The existing block already satisfies the request.
         return ptr;
@@ -182,14 +196,16 @@ pub unsafe extern "C" fn realloc(ptr: *mut c_void, new_size: usize) -> *mut c_vo
         // the whole old usable region (a C caller may have written all of it).
         let copy_len = current_usable;
         // SAFETY: both pointers are valid for `copy_len` bytes and do not
-        // overlap (malloc returned a fresh block).
+        // overlap (malloc returned a fresh block); `donor` remains live until
+        // the old block is released below.
         unsafe {
             core::ptr::copy_nonoverlapping(
                 ptr.cast_const().cast::<u8>(),
                 new_ptr.cast::<u8>(),
                 copy_len,
             );
-            free(ptr);
+            let _errno = crate::errno::ErrnoGuard::save();
+            thread_free_with_donor::<StandardPolicy, MemoryBackendWrapper>(ptr.cast::<u8>(), donor);
         }
     }
     new_ptr
@@ -230,9 +246,8 @@ pub unsafe extern "C" fn reallocarray(ptr: *mut c_void, nmemb: usize, size: usiz
 // path, so suppressing only the C symbol costs no coverage.
 #[cfg_attr(not(any(test, fuzzing)), unsafe(no_mangle))]
 pub unsafe extern "C" fn malloc_usable_size(ptr: *mut c_void) -> usize {
-    if !is_owned_ptr(ptr) {
-        return 0;
-    }
-    // SAFETY: `is_owned_ptr` confirmed `ptr` falls inside a live registered mapping.
-    unsafe { usable_size(ptr.cast::<u8>()) }
+    // SAFETY: `try_usable_size_checked` uses `mapping_donor_checked` (`Acquire`
+    // plus bounds check) and returns `None` for null, unregistered, or
+    // trailing-slack pointers.
+    unsafe { try_usable_size_checked(ptr.cast::<u8>()).unwrap_or(0) }
 }

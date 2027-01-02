@@ -131,3 +131,55 @@ fn huge_blocks_freed_through_narrowed_pointers_resolve_their_segment() {
     // SAFETY: the test lock is held, so no other test mutates the pool.
     unsafe { mnemosyne_arena::purge_segment_pool::<MemoryBackendWrapper>() };
 }
+
+#[test]
+fn cold_alloc_threads_full_slot_provenance_into_owner_allocator() {
+    use mnemosyne_core::policy::HardenedPolicy;
+
+    let _guard = crate::local_alloc::TEST_LOCK.acquire();
+    let slot = crate::LocalAllocatorSlot::<MemoryBackendWrapper>::new();
+    let slot_ptr = slot.allocator_ptr();
+    let class = crate::alloc::small_path_class(64, 16).expect("64/16 is a small class");
+
+    // SAFETY: `slot` is live on this thread and unaliased; we raise the
+    // re-entrancy gate before mutating its allocator and lower it afterwards.
+    let ptr = unsafe {
+        crate::LocalAllocatorSlot::<MemoryBackendWrapper>::set_allocating(slot_ptr, true);
+        let alloc = crate::LocalAllocatorSlot::<MemoryBackendWrapper>::allocator_mut(slot_ptr);
+        let p = alloc.alloc_cold_skip_head_reclaim::<HardenedPolicy>(class, false, slot_ptr);
+        crate::LocalAllocatorSlot::<MemoryBackendWrapper>::set_allocating(slot_ptr, false);
+        p
+    };
+    assert!(!ptr.is_null(), "cold slot allocation failed");
+
+    // SAFETY: `ptr` is a live small block just returned above.
+    let (segment, page_index) = unsafe { mnemosyne_core::types::locate_segment(ptr) };
+    // SAFETY: `segment` is the live segment header.
+    let owner_alloc = unsafe { Segment::owner_allocator(segment) };
+    assert_eq!(
+        owner_alloc.addr(),
+        slot_ptr.addr(),
+        "owner_allocator must match slot address"
+    );
+
+    // Dereferencing the sibling `is_allocating` gate through `owner_alloc`
+    // fails Miri if `owner_alloc` was narrowed to `ThreadAllocator`-only provenance.
+    // SAFETY: `owner_alloc` carries full `LocalAllocatorSlot` provenance.
+    unsafe {
+        assert!(!crate::LocalAllocatorSlot::<MemoryBackendWrapper>::is_allocating(owner_alloc));
+        crate::LocalAllocatorSlot::<MemoryBackendWrapper>::set_allocating(owner_alloc, true);
+        assert!(crate::LocalAllocatorSlot::<MemoryBackendWrapper>::is_allocating(owner_alloc));
+        crate::LocalAllocatorSlot::<MemoryBackendWrapper>::set_allocating(owner_alloc, false);
+
+        let page = mnemosyne_core::types::locate_page(segment, page_index);
+        let alloc = crate::LocalAllocatorSlot::<MemoryBackendWrapper>::allocator_mut(owner_alloc);
+        let _ = crate::free::do_local_free_internal_policy::<HardenedPolicy, MemoryBackendWrapper>(
+            alloc,
+            ptr.cast::<Block>(),
+            page,
+            segment,
+            page_index,
+        );
+    }
+    drop(slot);
+}

@@ -2,6 +2,10 @@
 
 ## Core 0.10.0-alpha.1 and Memory 0.18.0-alpha.6 — Unreleased
 
+### Changed
+
+- [arch] Bind fallible scratch allocation and typed byte-pool borrowing to the selected owner. Both public scratch error paths remain available.
+
 ### Added
 
 - [arch] ADR 0016 moves fixed typed, initialized and byte storage into
@@ -41,6 +45,11 @@ on failure and retains the original allocation through remote release. Verify
 Horae #198 and Harmonia #159 against the packaged provider before rollout.
 
 ## Unreleased
+
+- [patch] local (#484): Initialize the per-CPU cache directly in aligned
+  storage without calling the global allocator. A failed first free can
+  fall back to the page-local list. Direct handle dereference keeps its
+  existing allocation-error behavior.
 
 - [patch] local: `arm_thread_exit` keeps its published two-argument signature
   again, now deprecated. Round 5 (#454) had added a third `clear_quick`

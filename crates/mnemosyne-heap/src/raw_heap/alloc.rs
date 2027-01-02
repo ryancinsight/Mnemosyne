@@ -6,7 +6,7 @@ use core::alloc::Layout;
 use mnemosyne_core::AllocPolicy;
 use mnemosyne_local::LocalAllocatorSelector;
 use mnemosyne_local::internal::{
-    HasSegmentPool, allocate_large_or_huge, initialize_allocated_bytes,
+    HasSegmentPool, allocate_large_or_huge_initialized, initialize_allocated_bytes,
     is_valid_layout_alloc_request, small_path_class,
 };
 
@@ -24,15 +24,18 @@ impl<P: AllocPolicy, B: HasSegmentPool + LocalAllocatorSelector<B>> RawHeap<P, B
     #[inline]
     unsafe fn alloc_large_or_huge_init(size: usize, align: usize) -> *mut u8 {
         // SAFETY: by this function's contract `size`/`align` are a vetted
-        // large/huge allocation request.
-        let ptr = unsafe { allocate_large_or_huge::<B>(size, align, P::ENABLE_POISONING) };
-        if !ptr.is_null() {
-            // SAFETY: `ptr` is the non-null `size`-byte block just returned
-            // by `allocate_large_or_huge`; initializing exactly `size` bytes
-            // stays within it.
-            unsafe { initialize_allocated_bytes::<P>(ptr, size) };
+        // large/huge allocation request; `allocate_large_or_huge_initialized`
+        // skips redundant zeroing on fresh OS-zeroed mappings and never
+        // overwrites zero-init allocations with `POISON_ALLOC_BYTE`.
+        unsafe {
+            allocate_large_or_huge_initialized::<B>(
+                size,
+                align,
+                P::ENABLE_POISONING,
+                P::ZERO_INITIALIZE,
+                P::POISON_ALLOC_BYTE,
+            )
         }
-        ptr
     }
 
     /// # Safety
@@ -102,5 +105,71 @@ impl<P: AllocPolicy, B: HasSegmentPool + LocalAllocatorSelector<B>> RawHeap<P, B
             unsafe { initialize_allocated_bytes::<P>(ptr, adjusted_size) };
         }
         ptr
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mnemosyne_backend::MemoryBackendWrapper as Backend;
+    use mnemosyne_core::{HardenedPolicy, SecurePolicy};
+
+    #[test]
+    fn large_and_huge_zero_init_preserves_zeroes_on_fresh_and_recycled_mappings() {
+        #[cfg(miri)]
+        let sizes = [20 * 1024usize];
+        #[cfg(not(miri))]
+        let sizes = [64 * 1024usize, 4 * 1024 * 1024];
+
+        let hardened = RawHeap::<HardenedPolicy, Backend>::new();
+        let secure = RawHeap::<SecurePolicy, Backend>::new();
+
+        for size in sizes {
+            let layout = Layout::from_size_align(size, 64).expect("valid layout");
+            // SAFETY: valid layouts; pointers checked non-null before use.
+            unsafe {
+                let h_fresh = hardened.alloc(layout);
+                assert!(!h_fresh.is_null());
+                assert!(
+                    core::slice::from_raw_parts(h_fresh, size)
+                        .iter()
+                        .all(|&b| b == 0),
+                    "HardenedPolicy fresh alloc ({size} B) must be zeroed, not poisoned"
+                );
+                h_fresh.write_bytes(0xCC, size);
+                hardened.free_owned_unchecked(h_fresh);
+
+                let h_recycled = hardened.alloc(layout);
+                assert!(!h_recycled.is_null());
+                assert!(
+                    core::slice::from_raw_parts(h_recycled, size)
+                        .iter()
+                        .all(|&b| b == 0),
+                    "HardenedPolicy recycled alloc ({size} B) must be zeroed"
+                );
+                hardened.free_owned_unchecked(h_recycled);
+
+                let s_fresh = secure.alloc(layout);
+                assert!(!s_fresh.is_null());
+                assert!(
+                    core::slice::from_raw_parts(s_fresh, size)
+                        .iter()
+                        .all(|&b| b == 0),
+                    "SecurePolicy fresh alloc ({size} B) must be zeroed, not poisoned"
+                );
+                s_fresh.write_bytes(0x55, size);
+                secure.free_owned_unchecked(s_fresh);
+
+                let s_recycled = secure.alloc(layout);
+                assert!(!s_recycled.is_null());
+                assert!(
+                    core::slice::from_raw_parts(s_recycled, size)
+                        .iter()
+                        .all(|&b| b == 0),
+                    "SecurePolicy recycled alloc ({size} B) must be zeroed"
+                );
+                secure.free_owned_unchecked(s_recycled);
+            }
+        }
     }
 }

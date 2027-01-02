@@ -117,15 +117,21 @@ fn is_registered_addr_rejects_trailing_slack_of_non_segment_multiple_mapping() {
     let len = SEGMENT_SIZE + 128 * 1024;
     assert_eq!(register_at(base, len), Ok(()));
     assert!(is_registered_addr(base));
+    assert_eq!(mapping_donor_checked(base).addr(), base);
     assert!(is_registered_addr(base + len - 1));
+    assert_eq!(mapping_donor_checked(base + len - 1).addr(), base);
     assert!(!is_registered_addr(base - 1));
+    assert!(mapping_donor_checked(base - 1).is_null());
     assert!(!mapping_donor(base + len).is_null());
+    assert!(mapping_donor_checked(base + len).is_null());
     assert!(!is_registered_addr(base + len));
     assert!(!is_registered_addr(base + 2 * SEGMENT_SIZE - 1));
+    assert!(mapping_donor_checked(base + 2 * SEGMENT_SIZE - 1).is_null());
 
     // SAFETY: `base`/`len` were registered above and nothing frees inside them.
     unsafe { unregister_mapping(core::ptr::without_provenance_mut(base), len) };
     assert!(!is_registered_addr(base));
+    assert!(mapping_donor_checked(base).is_null());
     assert!(!is_registered_addr(base + SEGMENT_SIZE));
 
     let unaligned_start = test_leaf_base(0) + 20 * SEGMENT_SIZE + 64 * 1024;
@@ -133,7 +139,9 @@ fn is_registered_addr_rejects_trailing_slack_of_non_segment_multiple_mapping() {
     let unaligned_len = SEGMENT_SIZE;
     assert_eq!(register_at(unaligned_start, unaligned_len), Ok(()));
     assert!(!is_registered_addr(unaligned_start));
+    assert!(mapping_donor_checked(unaligned_start).is_null());
     assert!(is_registered_addr(chunk_base));
+    assert_eq!(mapping_donor_checked(chunk_base).addr(), unaligned_start);
     assert!(is_registered_addr(unaligned_start + unaligned_len - 1));
     assert!(!is_registered_addr(unaligned_start - 1));
     assert!(!is_registered_addr(unaligned_start + unaligned_len));
@@ -145,6 +153,7 @@ fn is_registered_addr_rejects_trailing_slack_of_non_segment_multiple_mapping() {
         )
     };
     assert!(!is_registered_addr(chunk_base));
+    assert!(mapping_donor_checked(chunk_base).is_null());
 }
 
 #[cfg(target_pointer_width = "64")]

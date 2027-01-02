@@ -2,6 +2,8 @@
 
 ## Fixed regions [arch]
 
+- [arch] #474 Validate the integrated fallible scratch APIs against the published provider cohort before downstream adoption.
+
 - [arch] #474 implements [ADR 0016](docs/adr/0016-fixed-regions.md).
 
 ## Memory 0.18.0-alpha.5 [arch]
