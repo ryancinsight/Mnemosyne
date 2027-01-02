@@ -274,9 +274,21 @@ impl ShardWakeMask {
     #[must_use]
     #[inline]
     pub fn take_events(&self) -> WakeBatch {
+        self.take_events_matching(WakeEvent::ALL_MASK)
+    }
+
+    /// Atomically clears only the [`WakeEvent`] bits present in `event_mask`
+    /// with `Acquire` ordering, leaving all size-class bits and unrelated event
+    /// bits intact.
+    #[must_use]
+    #[inline]
+    pub fn take_events_matching(&self, event_mask: u64) -> WakeBatch {
+        let mask = event_mask & WakeEvent::ALL_MASK;
+        if mask == 0 {
+            return WakeBatch { bits: 0 };
+        }
         WakeBatch {
-            bits: self.bits.fetch_and(!WakeEvent::ALL_MASK, Ordering::Acquire)
-                & WakeEvent::ALL_MASK,
+            bits: self.bits.fetch_and(!mask, Ordering::AcqRel) & mask,
         }
     }
 }
@@ -882,5 +894,35 @@ mod tests {
 
             responder.join().expect("responder thread panicked");
         });
+    }
+
+    #[test]
+    fn take_events_matching_preserves_classes_and_other_events() {
+        let mask = ShardWakeMask::new();
+        let c0 = SizeClass::from_index(0).expect("class 0 exists");
+        let c3 = SizeClass::from_index(3).expect("class 3 exists");
+
+        assert!(mask.signal_class(c0));
+        assert!(mask.signal_class(c3));
+        assert!(mask.signal_event(WakeEvent::DeviceFenceReady));
+        assert!(mask.signal_event(WakeEvent::DecayDue));
+        assert!(mask.signal_event(WakeEvent::OrphanAvailable));
+
+        let empty = mask.take_events_matching(0);
+        assert!(empty.is_empty());
+
+        let maint_mask = WakeEvent::DecayDue.bit() | WakeEvent::OrphanAvailable.bit();
+        let drained = mask.take_events_matching(maint_mask);
+        assert!(drained.has_event(WakeEvent::DecayDue));
+        assert!(drained.has_event(WakeEvent::OrphanAvailable));
+        assert!(!drained.has_event(WakeEvent::DeviceFenceReady));
+        assert_eq!(drained.class_count(), 0);
+
+        let rest = mask.take_all();
+        assert!(rest.has_event(WakeEvent::DeviceFenceReady));
+        assert!(!rest.has_event(WakeEvent::DecayDue));
+        assert!(!rest.has_event(WakeEvent::OrphanAvailable));
+        assert!(rest.has_class(c0));
+        assert!(rest.has_class(c3));
     }
 }

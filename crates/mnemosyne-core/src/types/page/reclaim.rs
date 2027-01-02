@@ -87,6 +87,17 @@ impl Page {
             0
         };
 
+        // Clear any armed remote-free wake bit *before* draining `thread_free`:
+        // frees published before `take_remote_free_page` are observed by
+        // `pop_all` below, and frees published after `pop_all` observe an empty
+        // queue and re-arm the bit (zero lost wakes, zero stale bits). Checking
+        // the relaxed snapshot first avoids an unnecessary RMW when clear.
+        // SAFETY: `segment` is live and `page_index` is in range per contract.
+        if (unsafe { Segment::remote_free_pages_mask(segment) } & (1_u64 << page_index)) != 0 {
+            // SAFETY: same live segment and bounded index.
+            let _ = unsafe { Segment::take_remote_free_page(segment, page_index) };
+        }
+
         // SAFETY: `page` points at initialized page metadata inside `segment`.
         // The raw hot path remains valid only while the parent segment is still in
         // the unencrypted mode; if the metadata changed without going through the
@@ -99,6 +110,23 @@ impl Page {
         let Some((block, count)) = reclaimed else {
             return 0;
         };
+
+        // Any reclaimed remote-freed block holds dirty bytes. Under randomized
+        // pages or once the bump range is exhausted, subsequent pops may come
+        // from the free list, so clear `page_zeroed_mask` for this page.
+        // SAFETY: `segment` and `page` are exclusively reconciled by the owner
+        // per contract; `page_index` is in `1..PAGES_PER_SEGMENT`.
+        if page_index > 0
+            && (randomized
+                || unsafe {
+                    (*page).secondary_free.is_some()
+                        || (*page).initialized_blocks as usize >= (*page).max_blocks()
+                })
+        {
+            unsafe {
+                (*segment).page_zeroed_mask &= !(1_u32 << page_index);
+            }
+        }
 
         // SAFETY: as above.
         let alloc_count = unsafe { (*page).alloc_count } as usize;

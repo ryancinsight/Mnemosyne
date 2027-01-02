@@ -208,15 +208,22 @@ unsafe impl Sync for Block {}
 /// the 64-bit value is unchanged, with the low half serving 32-bit builds.
 pub const FREE_CANARY_MAGIC: usize = 0xDEAD_C0DE_CAFE_BABE_u64 as usize;
 
+/// Byte prefix of a free block that may hold inline free-list metadata
+/// (`next_encoded` plus the backward-edge canary slot within `MIN_BLOCK_SIZE`).
+pub const FREE_LIST_HEADER_BYTES: usize = core::mem::size_of::<Block>() * 2;
+
 // `Block` is pointer-wide; the canary sits at `block + size_of::<Block>()`.
 // Both slots must fit in `MIN_BLOCK_SIZE` (16 bytes = 2 × 8-byte pointers on
 // 64-bit). Enforced at build time:
 const _: () = assert!(
-    core::mem::size_of::<Block>() * 2 <= crate::constants::MIN_BLOCK_SIZE,
+    FREE_LIST_HEADER_BYTES <= crate::constants::MIN_BLOCK_SIZE,
     "canary slot does not fit within MIN_BLOCK_SIZE"
 );
 
 impl Block {
+    /// Byte prefix of a free block that may hold inline free-list metadata.
+    pub const FREE_LIST_HEADER_BYTES: usize = FREE_LIST_HEADER_BYTES;
+
     #[inline(always)]
     fn validate_canary_slot(block: *const Block) {
         if block.is_null() {

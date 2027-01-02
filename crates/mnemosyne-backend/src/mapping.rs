@@ -84,6 +84,9 @@ pub(crate) fn do_deallocate<B: MemoryBackend>(ptr: *mut u8, size: usize) -> bool
 // capability-constant invariants while only recording telemetry.
 unsafe impl MemoryBackend for MemoryBackendWrapper {
     const SUPPORTS_PAGE_RESET: bool = DefaultBackend::SUPPORTS_PAGE_RESET;
+    const SUPPORTS_ZEROING_RESET: bool = DefaultBackend::SUPPORTS_ZEROING_RESET;
+    const DECOMMIT_ZEROES_ON_RECOMMIT: bool = DefaultBackend::DECOMMIT_ZEROES_ON_RECOMMIT;
+    const SUPPORTS_LARGE_OS_PAGES: bool = DefaultBackend::SUPPORTS_LARGE_OS_PAGES;
     const SUPPORTS_MAKE_GUARD: bool = DefaultBackend::SUPPORTS_MAKE_GUARD;
     const SUPPORTS_DECOMMIT: bool = DefaultBackend::SUPPORTS_DECOMMIT;
     const ENABLE_CPU_CACHE: bool = DefaultBackend::ENABLE_CPU_CACHE;
@@ -97,6 +100,18 @@ unsafe impl MemoryBackend for MemoryBackendWrapper {
     #[inline(always)]
     unsafe fn allocate(size: usize) -> *mut u8 {
         do_allocate::<DefaultBackend>(size)
+    }
+
+    /// Allocates explicit large/huge OS pages and records confirmed mappings.
+    ///
+    /// # Safety
+    ///
+    /// Size must be greater than zero and page-aligned.
+    #[inline(always)]
+    unsafe fn allocate_huge_os_pages(size: usize, prefer_1gib: bool) -> *mut u8 {
+        // SAFETY: forwarded to `DefaultBackend` with the same contract.
+        let ptr = unsafe { DefaultBackend::allocate_huge_os_pages(size, prefer_1gib) };
+        account_mapping(ptr, size)
     }
 
     /// Allocates memory from the OS without huge-page advice.
@@ -149,6 +164,13 @@ unsafe impl MemoryBackend for MemoryBackendWrapper {
     #[inline(always)]
     unsafe fn page_reset(ptr: *mut u8, size: usize) -> bool {
         crate::reset::do_page_reset::<DefaultBackend>(ptr, size)
+    }
+
+    /// Drops the physical backing of an idle page range with guaranteed
+    /// zero-on-refault semantics.
+    #[inline(always)]
+    unsafe fn page_zero_reset(ptr: *mut u8, size: usize) -> bool {
+        crate::reset::do_page_zero_reset::<DefaultBackend>(ptr, size)
     }
 
     /// Releases the commit charge / physical backing of a page-aligned
