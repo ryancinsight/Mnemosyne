@@ -54,7 +54,7 @@ pub(crate) unsafe fn is_sole_active_page(
 /// `cookie` must be `page`'s encryption cookie (`0` when `!encrypted`), and
 /// `page_alloc_count` must be `page.alloc_count` (`>= 1`).
 #[inline(always)]
-pub(crate) unsafe fn commit_in_place_free<P: mnemosyne_core::policy::AllocPolicy>(
+pub unsafe fn commit_in_place_free<P: mnemosyne_core::policy::AllocPolicy>(
     block: *mut Block,
     page: *mut Page,
     cookie: usize,

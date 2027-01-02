@@ -259,13 +259,8 @@ pub unsafe fn thread_realloc<
                 // randomization bits, so a standard-policy caller may still
                 // need to allocate/free under the owning hardened mode.
                 let encrypted = unsafe { Segment::free_list_encrypted(segment) };
-                let allocated = if encrypted == P::ENABLE_FREE_LIST_ENCRYPTION {
-                    unsafe { alloc.alloc_class::<P>(class) }
-                } else if encrypted {
-                    unsafe { alloc.alloc_class::<mnemosyne_core::policy::HardenedPolicy>(class) }
-                } else {
-                    unsafe { alloc.alloc_class::<mnemosyne_core::policy::StandardPolicy>(class) }
-                };
+                let allocated =
+                    unsafe { alloc.alloc_class_for_mode::<P>(class, encrypted, owner_slot) };
                 new_ptr = allocated;
                 if !new_ptr.is_null() {
                     crate::bin_stats::record_alloc_with_size(class, new_adjusted);
