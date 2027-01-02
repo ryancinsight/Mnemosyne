@@ -1,5 +1,35 @@
 # Backlog
 
+## Fixed regions [arch]
+
+- [arch] #474 Validate the integrated fallible scratch APIs against the published provider cohort before downstream adoption.
+
+- [arch] #474 implements [ADR 0016](docs/adr/0016-fixed-regions.md).
+
+## Memory 0.18.0-alpha.5 [arch]
+
+- [arch] #471 implements [ADR 0015](docs/adr/0015-scratch-ownership.md).
+  Verify the staged graph and published identities before moving Moirai,
+  Apollo, Leto, Hephaestus and Helios onto bound scratch.
+
+## Memory 0.18.0-alpha.4 [minor] — initialized storage
+
+RegionSlice owns a fixed initialized region. It drops only the initialized prefix
+on failure and retains the original allocation through remote release. Verify
+Horae #198 and Harmonia #159 against the packaged provider before rollout.
+
+## Memory 0.18.0-alpha.3 [minor]
+
+- [x] [minor] #480 Share alignment and release logic across byte and typed regions.
+- [ ] [minor] Replace Apollo's direct allocation and padding in #857 after upstream publication.
+
+## Arena 0.15.0-alpha.2
+
+- [patch] Confirm the published bytemuck example after #477 lands.
+- [patch] Verify allocation-free zero-sized scratch in the published archive.
+- [patch] #460 and #461 restore bounded scratch retention and complex element support under combined features. Await hosted checks and package verification.
+- [patch] Keep cache reuse across size buckets (#462, #465) separate from the region migration.
+
 [Atlas v1 dependency backlog and release checklist](docs/atlas-v1-handoffs.md)
 
 ## Core 0.9.3 [patch]
@@ -18,6 +48,16 @@ The version ladder, its exits and the 1.0 gates live in
 [docs/roadmap-1.0.md](docs/roadmap-1.0.md). The sprint and per-crate tables that
 planned from Memory 0.10.2 were retired on 2026-12-26; they stay in git history
 (`git show 9c48444:backlog.md`).
+
+## Memory 0.18.0-alpha.2 [minor]
+
+- [minor] Verify the published Region owner before changing the Moirai
+  pool and deque pins (#472, ryancinsight/Moirai#1059). Keep the original
+  process allocator independent in downstream tests.
+
+- [minor] Qualify shared endpoint ownership with Moirai #1041. The source
+  trial passes. Keep #466 open for published consumer evidence and preserve
+  the 0.17.1 and 0.18.0 exits in the [roadmap](docs/roadmap-1.0.md).
 
 ## Ready
 

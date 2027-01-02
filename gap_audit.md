@@ -1,5 +1,136 @@
 # Gap Audit
 
+## Region integration on 133671db [arch]
+
+The original 8e332baf lacks the fallible scratch constructors from #495.
+The integrated regression observes unchanged data and pointer on overflow,
+retained data on growth and no process allocator traffic. Both Miri alias
+models pass scratch_owner and core_region on this host. Linux ARM cache
+reuse remains a separate gate under #462.
+
+The migration keeps the Core feature selection from #475 and the main
+branch pool, page and tagged-stack implementations. The cache change
+in #465 is outside this migration. Check the locked root, fuzz and Loom
+workspaces and repeat downstream package checks with fresh archive
+checksums before release. Earlier staged archives have different content.
+
+## Core fixed regions [arch] — #474
+
+The application allocator test fails on 71db33ef with missing Core
+region imports. Three distinct application handles now observe their
+own original base and layout after remote release. The over-aligned
+request requires exactly one extra segment of backing storage. The
+typed transfer moves the allocator with the base and count. Byte
+ownership retains the complete layout. Verify each published consumer
+separately because workspace feature unification can mask std edges.
+
+## Freestanding ownership [arch] — #474
+
+Horae and Harmonia pass their baseline no-default ARM library checks.
+Hosted integration with Memory alpha.5 observes thirteen allocation and
+release pairs. Both ARM checks fail in Melinoe with E0463. Core #475
+addresses topology only. See [ADR 0016](docs/adr/0016-fixed-regions.md).
+
+## Bound scratch [arch] — #471
+
+At d39d9442 the public 17-word zeroed vector requested 136 bytes from
+the host and issued no provider allocation on arm64 macOS. The unchanged
+assertion now observes one direct allocation and no host traffic. Reuse
+with changed values makes no request. Two worker retention tests correctly
+caught that process counting no longer observes scratch. They now instrument
+the bound allocator directly, preserving byte and repeat-workload checks.
+A separate consumer installs CountingAllocator<System> and observes actual
+Mnemosyne hooks through the public constructors. Verify the published
+graph before updating downstream requirements.
+
+## Scratch provider admission
+
+[arch] #471, proposed ADR 0015. At e7d36e9 an external consumer resolved
+Memory 0.18.0-alpha.2 and Arena 0.14.2 through a staged local registry.
+The process allocator counted requests forwarded to System. Mnemosyne
+allocation and free hooks independently counted provider traffic. After
+warming Region, each operation used 17 usize elements and checked the
+last written value. Counts exclude harness setup.
+
+| Operation | Host requests | Provider allocations | Provider frees |
+| --- | ---: | ---: | ---: |
+| AlignedVec zeroed and dropped | 1 | 0 | 0 |
+| First ScratchPool borrow | 1 | 0 | 0 |
+| Same pool and length, changed data | 0 | 0 | 0 |
+| Region with 64-byte minimum alignment, dropped | 0 | 1 | 1 |
+
+This is a local package experiment on arm64 macOS. The registry release,
+other platforms and replacement policy remain unverified.
+
+## Memory 0.18.0-alpha.4 [minor] — initialized storage
+
+RegionSlice owns a fixed initialized region. It drops only the initialized prefix
+on failure and retains the original allocation through remote release. Verify
+Horae #198 and Harmonia #159 against the packaged provider before rollout.
+
+## Byte storage for arbitrary lane offsets
+
+- [minor] #480. At e7d36e97 a typed empty region has no backing. Apollo needs a page for an empty lane buffer. Its 4 MiB element alignment also exceeds the direct allocator limit. The public byte constructor is absent on this base. The new test writes both endpoints of nonempty requests and checks the original base after the allocating thread exits. Typed empty regions still allocate nothing. Publication and adoption remain open.
+
+## Arena 0.14.4 [patch] — #477
+
+The previous alignment advice produced E0119 in a separate consumer of
+0e0590e. Declaring alignment on the element type avoids overlap with the
+sealed blanket implementation. The example checks 256-byte alignment after
+growth and pool admission, retained values and zero initialization.
+The previously ignored default pool example checks length, alignment
+and last-element access.
+
+## Arena 0.14.3 [patch] — #471
+
+At ef51a3b the public vector and pool lifecycle issued six requests for
+a zero-sized type in addition to the nonempty control. The same test now
+observes only the control. Logical capacity and checked length arithmetic
+remain independent of byte count. Nonempty scratch still uses the process
+allocator. Verify provider identity separately before migrating consumers.
+
+## Arena 0.14.2 candidate on 29b98f15
+
+- [patch] #460. A rejected layout pinned one word at a zero target. Publish the maximum per slot after slice creation and before callback entry. All four depths preserve targets 0, 3 and 17 on rejection. Both unwind tests pass in Miri and release.
+- [patch] #461. The combined features failed to compile both complex types. Weak forwarding activates Eunomia’s Zeroable implementation only with both features. Standalone bytemuck, standalone eunomia and combined minimal suites pass 167, 163 and 168 tests.
+- [patch] #462. Default and minimal suites pass 162 each. All features compile and pass strict Clippy, but 1 of 174 tests fails intermittently on macOS arm64. Unmodified main also misses a fitting huge mapping across buckets. #451 owns the lower-bucket search. Reconcile and rerun before release.
+
+## Typed region ownership [minor] — #472
+
+At 23a3964 the shared-owner test aborted on a 4 MiB aligned zero-sized
+payload. The reference count makes its block nonempty. Region reserves
+at most A minus S extra bytes for alignment A above segment alignment S.
+A base aligned to S has a residue that is a multiple of S modulo A.
+The original base and derived layout survive remote release and unwind.
+The ordinary path has no padding surcharge. Construction by value still
+requires enough stack for the Rust argument, even for some aligned ZSTs.
+
+The native provider tests and both Miri borrowing models exercise direct
+and extended layouts, last release on a different thread, and destructor
+unwind. A local default-feature Moirai trial combining f03a571a and
+ce62b86f passed 206 Core and Scheduler cases including a 4 MiB aligned
+nonempty task. The owner-thread counter stayed at zero during construction,
+stealer cloning, growth and shrink. Thirteen provider addresses matched
+their frees. This trial used local paths. Registry adoption remains open.
+
+## Shared endpoint ownership [minor] — #466
+
+Moirai ce62b86f uses one process allocation in the Chase-Lev constructor.
+In an isolated source trial, switch the non-Loom Mnemosyne feature path
+to `Shared`, keep tracked Loom ownership and the minimal build unchanged,
+and start the process counter before construction. The original result
+is one request. The provider path records zero on the owner thread through
+construction, stealer cloning, growth, drain and shrink. Thirteen provider
+addresses match their releases across the aligned and zero-sized task
+deques, including last release on another thread. The extended storage
+test also passes Miri. This is a local trial, with no change to Moirai pins.
+
+The facade test observes allocation bounds, alignment, drop counts and
+unwind cleanup. The Loom test runs the production count transitions with
+instrumented atomics. It checks prior writes at the winning release before
+thread join and checks that overflow leaves the counter intact. The model
+does not exercise raw storage. Strong cycles require caller intervention.
+
 ## Core topology dependency (#482) [patch]
 
 The pinned artifact guard rejected 5ab4429 because Arena, Local and

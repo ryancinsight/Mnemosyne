@@ -1,13 +1,14 @@
-//! Byte, `Pod`, and UTF-8 string views over an [`AlignedVec`]'s initialized
+//! Byte, `Pod`, and UTF-8 string views over an [`crate::scratch::AlignedVec`]'s initialized
 //! prefix.
 //!
 //! These reinterpret what is already there and never change the length, so
 //! they sit apart from the operations that do.
 
-use super::AlignedVec;
 use super::ScratchElement;
+use super::Vector;
+use mnemosyne_core::region::policy::Policy;
 
-impl<T: ScratchElement> AlignedVec<T> {
+impl<P: Policy, T: ScratchElement> Vector<T, P> {
     /// Zero-copy view of the initialized elements as raw bytes.
     ///
     /// Available with `features = ["bytemuck"]` because this method requires
@@ -124,7 +125,7 @@ impl<T: ScratchElement> AlignedVec<T> {
 /// write!(buf, "hello {}", 42).unwrap();
 /// assert_eq!(buf.as_slice(), b"hello 42");
 /// ```
-impl core::fmt::Write for AlignedVec<u8> {
+impl<P: Policy> core::fmt::Write for Vector<u8, P> {
     /// Appends the UTF-8 bytes of `s` to the buffer, growing if needed.
     #[inline]
     fn write_str(&mut self, s: &str) -> core::fmt::Result {
@@ -136,7 +137,7 @@ impl core::fmt::Write for AlignedVec<u8> {
 /// Formats an `AlignedVec<u8>` as a UTF-8 string (lossy).
 ///
 /// Non-UTF-8 bytes are replaced with the Unicode replacement character U+FFFD.
-impl core::fmt::Display for AlignedVec<u8> {
+impl<P: Policy> core::fmt::Display for Vector<u8, P> {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match core::str::from_utf8(self.as_slice()) {
             Ok(s) => f.write_str(s),
@@ -149,7 +150,7 @@ impl core::fmt::Display for AlignedVec<u8> {
     }
 }
 
-impl From<&str> for AlignedVec<u8> {
+impl<P: Policy> From<&str> for Vector<u8, P> {
     /// Copies the bytes of `s` into a new buffer.
     #[inline]
     fn from(s: &str) -> Self {
@@ -157,7 +158,7 @@ impl From<&str> for AlignedVec<u8> {
     }
 }
 
-impl AlignedVec<u8> {
+impl<P: Policy> Vector<u8, P> {
     /// Appends `bytes` at the next `align`-byte boundary, zero-filling any
     /// prefix padding gap, and returns the aligned start offset.
     ///

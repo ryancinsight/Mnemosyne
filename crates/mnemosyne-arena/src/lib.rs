@@ -57,14 +57,20 @@ pub use segment::checked_align_up;
 /// ```
 #[macro_export]
 macro_rules! aligned_vec {
-    () => {
-        $crate::AlignedVec::dangling()
+    ($($tokens:tt)*) => {$crate::scratch_literal!($crate::AlignedVec<_>; $($tokens)*)};
+}
+/// Shared literal expansion for process and provider-owned scratch.
+#[doc(hidden)]
+#[macro_export]
+macro_rules! scratch_literal {
+    ($owner:path; ) => {
+        <$owner>::dangling()
     };
-    ($elem:expr; $n:expr) => {
-        $crate::AlignedVec::filled($n, $elem)
+    ($owner:path; $elem:expr; $n:expr) => {
+        <$owner>::filled($n, $elem)
     };
-    ($($x:expr),+ $(,)?) => {{
+    ($owner:path; $($x:expr),+ $(,)?) => {{
         let slice: &[_] = &[$($x),+];
-        $crate::AlignedVec::from_slice(slice)
+        <$owner>::from_slice(slice)
     }};
 }

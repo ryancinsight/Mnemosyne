@@ -6,14 +6,15 @@
 //! remove or restructure individual elements rather than uniformly growing or
 //! filling the buffer.
 //!
-//! The `drain` method here returns a `super::length::Drain` iterator
+//! The `drain` method here returns a `super::length::RangeDrain` iterator
 //! defined in the sibling module.
 
 use super::super::element::ScratchElement;
-use super::length::Drain;
-use super::storage::AlignedVec;
+use super::length::RangeDrain;
+use super::storage::Vector;
+use mnemosyne_core::region::policy::Policy;
 
-impl<T: ScratchElement> AlignedVec<T> {
+impl<P: Policy, T: ScratchElement> Vector<T, P> {
     // ── Removal ──────────────────────────────────────────────────────────────
 
     /// Removes and returns the last element, or `None` if empty. O(1).
@@ -27,7 +28,7 @@ impl<T: ScratchElement> AlignedVec<T> {
         // SAFETY: `self.len` was decremented, so the element at the former last
         // position is still inside the allocation and was initialized; `T: Copy`
         // makes a bitwise read safe.
-        Some(unsafe { core::ptr::read(self.ptr.add(self.len)) })
+        Some(unsafe { core::ptr::read(self.payload().add(self.len)) })
     }
 
     /// Removes and returns the element at `index` by swapping it with the last.
@@ -47,11 +48,11 @@ impl<T: ScratchElement> AlignedVec<T> {
         );
         // SAFETY: both `index` and `self.len - 1` are `< self.len`, so both are
         // inside the initialized region; `T: Copy`.
-        let last = unsafe { core::ptr::read(self.ptr.add(self.len - 1)) };
-        let removed = unsafe { core::ptr::read(self.ptr.add(index)) };
+        let last = unsafe { core::ptr::read(self.payload().add(self.len - 1)) };
+        let removed = unsafe { core::ptr::read(self.payload().add(index)) };
         if index != self.len - 1 {
             // SAFETY: writing to `index < self.len` stays inside the allocation.
-            unsafe { core::ptr::write(self.ptr.add(index), last) };
+            unsafe { core::ptr::write(self.payload().add(index), last) };
         }
         self.len -= 1;
         removed
@@ -73,14 +74,18 @@ impl<T: ScratchElement> AlignedVec<T> {
             self.len
         );
         // SAFETY: `index < len` so the element is initialized; `T: Copy`.
-        let removed = unsafe { core::ptr::read(self.ptr.add(index)) };
+        let removed = unsafe { core::ptr::read(self.payload().add(index)) };
         let tail = self.len - index - 1;
         if tail > 0 {
             // SAFETY: source `[index+1, len)` and destination `[index, len-1)` may
             // overlap, so we use `copy` (memmove semantics), not
             // `copy_nonoverlapping`.
             unsafe {
-                core::ptr::copy(self.ptr.add(index + 1), self.ptr.add(index), tail);
+                core::ptr::copy(
+                    self.payload().add(index + 1),
+                    self.payload().add(index),
+                    tail,
+                );
             }
         }
         self.len -= 1;
@@ -108,14 +113,14 @@ impl<T: ScratchElement> AlignedVec<T> {
             // we use `copy` (memmove).
             unsafe {
                 core::ptr::copy(
-                    self.ptr.add(index),
-                    self.ptr.add(index + 1),
+                    self.payload().add(index),
+                    self.payload().add(index + 1),
                     self.len - index,
                 );
             }
         }
         // SAFETY: `ptr.add(index)` is inside the now-larger allocation.
-        unsafe { core::ptr::write(self.ptr.add(index), value) };
+        unsafe { core::ptr::write(self.payload().add(index), value) };
         self.len += 1;
     }
 
@@ -129,11 +134,11 @@ impl<T: ScratchElement> AlignedVec<T> {
         let mut write = 0usize;
         for read in 0..self.len {
             // SAFETY: `read < self.len` — inside the initialized region; T: Copy.
-            let elem = unsafe { core::ptr::read(self.ptr.add(read)) };
+            let elem = unsafe { core::ptr::read(self.payload().add(read)) };
             if predicate(&elem) {
                 if write != read {
                     // SAFETY: `write <= read < self.len`; T: Copy.
-                    unsafe { core::ptr::write(self.ptr.add(write), elem) };
+                    unsafe { core::ptr::write(self.payload().add(write), elem) };
                 }
                 write += 1;
             }
@@ -155,7 +160,7 @@ impl<T: ScratchElement> AlignedVec<T> {
         loop {
             while lo < hi {
                 // SAFETY: `lo < hi <= self.len`.
-                let elem = unsafe { core::ptr::read(self.ptr.add(lo)) };
+                let elem = unsafe { core::ptr::read(self.payload().add(lo)) };
                 if predicate(&elem) {
                     lo += 1;
                 } else {
@@ -165,7 +170,7 @@ impl<T: ScratchElement> AlignedVec<T> {
             while lo < hi {
                 hi -= 1;
                 // SAFETY: `hi < self.len`.
-                let elem = unsafe { core::ptr::read(self.ptr.add(hi)) };
+                let elem = unsafe { core::ptr::read(self.payload().add(hi)) };
                 if predicate(&elem) {
                     break;
                 }
@@ -175,10 +180,10 @@ impl<T: ScratchElement> AlignedVec<T> {
             }
             // SAFETY: lo and hi are distinct valid indices.
             unsafe {
-                let a = core::ptr::read(self.ptr.add(lo));
-                let b = core::ptr::read(self.ptr.add(hi));
-                core::ptr::write(self.ptr.add(lo), b);
-                core::ptr::write(self.ptr.add(hi), a);
+                let a = core::ptr::read(self.payload().add(lo));
+                let b = core::ptr::read(self.payload().add(hi));
+                core::ptr::write(self.payload().add(lo), b);
+                core::ptr::write(self.payload().add(hi), a);
             }
             lo += 1;
         }
@@ -210,11 +215,11 @@ impl<T: ScratchElement> AlignedVec<T> {
         let mut write = 1usize;
         for read in 1..self.len {
             // SAFETY: `read` and `write - 1` are both `< self.len`; T: Copy.
-            let elem = unsafe { core::ptr::read(self.ptr.add(read)) };
-            let prev = unsafe { core::ptr::read(self.ptr.add(write - 1)) };
+            let elem = unsafe { core::ptr::read(self.payload().add(read)) };
+            let prev = unsafe { core::ptr::read(self.payload().add(write - 1)) };
             if key(&elem) != key(&prev) {
                 if write != read {
-                    unsafe { core::ptr::write(self.ptr.add(write), elem) };
+                    unsafe { core::ptr::write(self.payload().add(write), elem) };
                 }
                 write += 1;
             }
@@ -246,8 +251,9 @@ impl<T: ScratchElement> AlignedVec<T> {
         assert!(at <= self.len, "split_off: at {at} > len {}", self.len);
         let tail_len = self.len - at;
         // SAFETY: `[at, at + tail_len)` is within the initialized region; T: Copy.
-        let tail =
-            Self::from_slice(unsafe { core::slice::from_raw_parts(self.ptr.add(at), tail_len) });
+        let tail = Self::from_slice(unsafe {
+            core::slice::from_raw_parts(self.payload().add(at), tail_len)
+        });
         self.len = at;
         tail
     }
@@ -271,9 +277,9 @@ impl<T: ScratchElement> AlignedVec<T> {
     #[inline]
     pub fn spare_capacity_mut(&mut self) -> *mut [T] {
         let spare_len = self.capacity - self.len;
-        // SAFETY: `self.ptr.add(self.len)` is the first byte past the
+        // SAFETY: `self.payload().add(self.len)` is the first byte past the
         // initialized region, inside the allocation (`capacity >= len`).
-        unsafe { core::ptr::slice_from_raw_parts_mut(self.ptr.add(self.len), spare_len) }
+        unsafe { core::ptr::slice_from_raw_parts_mut(self.payload().add(self.len), spare_len) }
     }
 
     // ── Construction helpers ─────────────────────────────────────────────────
@@ -288,7 +294,7 @@ impl<T: ScratchElement> AlignedVec<T> {
         // SAFETY: `[0, self.len)` is initialized; T: Copy overwrites safely.
         unsafe {
             for i in 0..self.len {
-                core::ptr::write(self.ptr.add(i), value);
+                core::ptr::write(self.payload().add(i), value);
             }
         }
     }
@@ -308,7 +314,7 @@ impl<T: ScratchElement> AlignedVec<T> {
         // SAFETY: `[0, self.len)` is within the allocation; all-zero is a
         // valid bit pattern for every `ScratchElement` type by invariant.
         unsafe {
-            core::ptr::write_bytes(self.ptr, 0, self.len);
+            core::ptr::write_bytes(self.payload(), 0, self.len);
         }
     }
 
@@ -338,10 +344,10 @@ impl<T: ScratchElement> AlignedVec<T> {
     /// Panics if `start > end` or `end > self.len()`.
     #[inline]
     #[must_use]
-    pub fn drain(&mut self, start: usize, end: usize) -> Drain<'_, T> {
+    pub fn drain(&mut self, start: usize, end: usize) -> RangeDrain<'_, T, P> {
         assert!(start <= end, "drain: start > end");
         assert!(end <= self.len, "drain: end > len");
-        Drain {
+        RangeDrain {
             buf: self,
             start,
             end,

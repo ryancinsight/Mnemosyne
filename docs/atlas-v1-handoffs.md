@@ -1,8 +1,55 @@
 # mnemosyne Atlas v1 release handoffs
 
+## Core 0.10.0-alpha.1 and Memory 0.18.0-alpha.6 [arch]
+
+- [x] [arch] #474 Check both allocation error import paths, failed growth atomicity and successful growth without process allocation.
+
+- [x] [arch] #474 Share fixed storage and backing policies across Core,
+  Arena and Memory while retaining the hosted allocator binding.
+- [x] [arch] #474 Verify distinct allocator instances, original layouts
+  after remote release and a standalone ARM library build.
+- [ ] [arch] #474 Verify packaged Horae and Harmonia on both targets,
+  then check the published graph before adoption.
+
+## Freestanding design [arch]
+
+- [x] [arch] Record #474 design constraints in [ADR 0016](adr/0016-fixed-regions.md).
+- [x] [arch] Ryan Clanton approved ADR 0016 on 2027-01-01.
+
+## Memory 0.18.0-alpha.5 [arch] — scratch ownership
+
+- [x] [arch] Record ADR 0015 approval and integrate #473 and #476.
+- [x] [arch] Verify host isolation, nested reuse, iterator ownership,
+  oversized alignment, remote destruction and conversion provenance.
+- [ ] [arch] Verify the complete packaged graph, registry identities and
+  the public hook test from a clean consumer before downstream adoption.
+
+## Memory 0.18.0-alpha.4 [minor] — initialized storage
+
+RegionSlice owns a fixed initialized region. It drops only the initialized prefix
+on failure and retains the original allocation through remote release. Verify
+Horae #198 and Harmonia #159 against the packaged provider before rollout.
+
 Atlas audited [`789168ac`](https://github.com/ryancinsight/mnemosyne/commit/789168ace016a03adce4003e0360488f003918ce) on 2026-12-02. Default [`16991fe8`](https://github.com/ryancinsight/mnemosyne/commit/16991fe8c3e6e7935d181342c1a688c9a5870270) is a separate candidate (Merge pull request #289 from ryancinsight/fix/mnemosyne-heap-miri-test-helpers). Compare its manifest changes before moving Atlas. Start with **Memory 0.10.x → 0.11.x; component versions independently** and choose exact package candidate numbers through the local release plan.
 
 [Atlas provider and consumer contracts](https://github.com/ryancinsight/atlas/blob/a126c0e81cb5838f98be61808035f0dcd23b8423/docs/coordination/v1-release/README.md#provider-changes-and-consumer-acceptance) · [Atlas patch sprint checklist](https://github.com/ryancinsight/atlas/blob/a126c0e81cb5838f98be61808035f0dcd23b8423/docs/coordination/v1-release/sprints.md) · [Full crate dependency inventory](https://github.com/ryancinsight/atlas/blob/a126c0e81cb5838f98be61808035f0dcd23b8423/docs/coordination/v1-release/dependencies.tsv)
+
+## Memory 0.18.0-alpha.3 [minor] — byte layout checklist
+
+- [x] [minor] #480 Check invalid and empty layouts, boundary writes and remote release after thread exit.
+- [ ] [minor] Validate the packaged provider with Apollo's lane tests and confirm registry availability before downstream adoption.
+
+## Memory 0.18.0-alpha.2 [minor] — shared endpoint checklist
+
+- [x] [minor] Verify extended alignment, remote unwind and the original
+  release address under both Miri models (#472).
+- [ ] [minor] Qualify the registry-only Moirai pool and deque with the
+  same Memory identity after the prerequisite packages publish.
+
+- [x] [minor] Check the strong-count transitions under Loom, the allocation
+  under both Miri borrowing models and the real Moirai scheduler in isolation.
+- [ ] [minor] Verify hosted gates and an authorized registry release before
+  switching Moirai pins. Preserve the independent stable roadmap gates.
 
 ## Dependency backlog
 
@@ -10,6 +57,14 @@ Atlas audited [`789168ac`](https://github.com/ryancinsight/mnemosyne/commit/7891
 - Outgoing gates **F03**. Replay Moirai task churn, Apollo scratch, Coeus buffers and Kwavers/RITK pool paths with local component package identity and memory evidence.
 
 ## Release checklist
+
+### Arena 0.15.0-alpha.2 [arch]
+
+- [x] [patch] Verify the natural alignment example in a separate consumer (#477).
+- [x] [patch] Count zero-sized vector and pool requests against a positive control (#471).
+- [x] [patch] Verify rejected growth, callback unwind and the combined complex scratch feature contract (#460, #461).
+- [ ] [arch] Verify these contracts in a clean consumer of the published prerelease.
+- [ ] [patch] Track huge-pool cache reuse separately in #462 and #465.
 
 ### Core 0.9.3 [patch]
 

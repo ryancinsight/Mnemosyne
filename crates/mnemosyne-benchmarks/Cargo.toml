@@ -34,12 +34,12 @@ rpmalloc = "0.2.2"
 snmalloc-rs = { version = "0.7.6", features = ["win8compat"], optional = true }
 criterion = { version = "0.8.2", default-features = false, features = ["cargo_bench_support", "html_reports"] }
 serde_json = "1"
-mnemosyne = { package = "mnemosyne-memory", path = "../mnemosyne", version = "0.17.2", default-features = false }
-mnemosyne-arena = { path = "../mnemosyne-arena", version = "0.14.1" }
-mnemosyne-backend = { path = "../mnemosyne-backend", version = "0.11.3" }
-mnemosyne-core = { package = "mnemosyne-memory-core", path = "../mnemosyne-core", version = "0.9.1" }
-mnemosyne-local = { path = "../mnemosyne-local", version = "0.14.2" }
-mnemosyne-prof = { path = "../mnemosyne-prof", version = "0.8.0", features = ["test-hooks"] }
+mnemosyne = { package = "mnemosyne-memory", path = "../mnemosyne", version = "0.18.0-alpha.6", default-features = false }
+mnemosyne-arena = { workspace = true }
+mnemosyne-backend = { workspace = true }
+mnemosyne-core = { workspace = true }
+mnemosyne-local = { workspace = true }
+mnemosyne-prof = { workspace = true, features = ["test-hooks"] }
 themis = { workspace = true }
 
 [target.'cfg(not(windows))'.dependencies]

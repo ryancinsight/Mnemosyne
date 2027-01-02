@@ -10,6 +10,10 @@ Its design incorporates core lessons from modern allocator research (specificall
 
 ---
 
+For shared ownership under a separate process allocator, the
+[Memory 0.18 prerelease](crates/mnemosyne/README.md) provides `Shared<T>`.
+It allocates the count and payload together and releases both on final drop.
+
 ## Architectural Highlights
 
 ### 1. Zero-Cost Compile-Time Safety Policies (`AllocPolicy`)
@@ -85,7 +89,7 @@ Its design incorporates core lessons from modern allocator research (specificall
 *   Root workspace defaults are Rust-only: `cargo build` / `cargo test` from the repo root target `default-members` and do not build `mnemosyne-c-shim` or `mnemosyne-benchmarks` unless explicitly requested (for example `cargo build -p mnemosyne-c-shim`).
 
 ### 15. Scratch Pool Element Contract
-*   `mnemosyne-arena::scratch::ScratchPool<T>` and the top-level `mnemosyne::scratch` re-export support `f32`, `f64`, and `u8` unconditionally.
+*   `mnemosyne-arena::scratch::ScratchPool<T>` and the provider-bound `mnemosyne::scratch::ScratchPool<T>` support `f32`, `f64`, and `u8` unconditionally.
 *   Complex scratch lanes use the Atlas numeric SSOT: enable the `eunomia` feature and use `eunomia::Complex<f32>` or `eunomia::Complex<f64>`. Mnemosyne no longer exposes an internal `num-complex` compatibility feature; local Atlas consumers were audited and no remaining `mnemosyne/num-complex` user was found.
 
 ### 16. By-Concern Backend Module Layout (`mnemosyne-backend`)
@@ -193,7 +197,7 @@ no edge in the normal graph. Every crate above also depends transitively on
 
 Allocation path, foundation upward:
 
-*   **[mnemosyne-core](crates/mnemosyne-core)** (`mnemosyne-memory-core`, lib `mnemosyne_core`): shared size-class logic, atomic collections, constants, validation predicates, and the compile-time `AllocPolicy` ZSTs.
+*   **[mnemosyne-core](crates/mnemosyne-core)** (`mnemosyne-memory-core`, lib `mnemosyne_core`): fixed region ownership and backing policies, shared size-class logic, atomic collections, constants, validation predicates, and the compile-time `AllocPolicy` ZSTs.
 *   **[mnemosyne-backend](crates/mnemosyne-backend)**: page allocation adapter over virtual-memory primitives (`VirtualAlloc`/`VirtualFree` on Windows, `mmap`/`munmap` on Unix), plus the CUDA backends and the telemetry recorders.
 *   **[mnemosyne-arena](crates/mnemosyne-arena)**: global aligned segment management, page slicing, orphan pools, and the `ScratchPool`/`AlignedVec` scratch lanes.
 *   **[mnemosyne-local](crates/mnemosyne-local)**: thread-local cache (`ThreadAllocator`) and size-class fast-path routing.

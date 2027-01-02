@@ -5,8 +5,21 @@ Segment arenas, page slicing, and orphan pools for the
 
 ```toml
 [dependencies]
-mnemosyne-arena = "0.10.0"
+mnemosyne-arena = "0.15.0-alpha.2"
 ```
+
+## Scratch ownership
+
+Arena scratch uses the process allocator. The Memory facade selects a
+bound allocator through the same storage policy. Use borrowed slices
+to exchange data between the two owners without copying.
+
+## Scratch retention
+
+A bounded borrow records its request when the slice becomes available.
+A rejected layout leaves the prior release target intact. A callback that
+unwinds after receiving its slice still counts toward the working set.
+Unbounded borrows share storage without changing that target.
 
 ## Geometry
 

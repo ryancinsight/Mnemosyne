@@ -1,5 +1,49 @@
 # Changelog
 
+## Core 0.10.0-alpha.1 and Memory 0.18.0-alpha.6 — Unreleased
+
+### Changed
+
+- [arch] Bind fallible scratch allocation and typed byte-pool borrowing to the selected owner. Both public scratch error paths remain available.
+
+### Added
+
+- [arch] ADR 0016 moves fixed typed, initialized and byte storage into
+  Core. Explicit policies retain the allocator supplied at construction.
+
+### Breaking
+
+- [arch] Move imports of the unreleased Arena policy and backing modules
+  to `mnemosyne_core::region`. Implement ConstAllocator only after proving
+  moves preserve live allocations. Hosted callers keep the Memory
+  constructors. Freestanding applications provide a global allocator
+  and use Core with defaults disabled. See [the migration contract](crates/mnemosyne-core/fixed-regions.md).
+- [arch] Use matching prereleases of Backend 0.12.0-alpha.1, Prof and
+  Hardened 0.9.0-alpha.1, Arena, Local and Heap 0.15.0-alpha.2,
+  Decay 0.11.0-alpha.2 and C Shim 0.9.0-alpha.2. Build Util is unchanged.
+
+## Memory 0.18.0-alpha.5 and Arena 0.15.0-alpha.1 — Unreleased
+
+### Breaking
+
+- [arch] ADR 0015 binds Memory scratch to Mnemosyne. Import all owning
+  scratch types, iterators and the literal macro from the same crate.
+  Choose Memory for provider hooks or Arena for process ownership.
+  Exchange slices across that boundary. Memory copies when converting
+  to or from a process Vec or Box, including matching layouts. Arena
+  retains its exact-fit transfer rules. Existing allocations must be
+  released by their original owner. There is no forwarding interval for
+  this prerelease because the same constructor cannot select both owners.
+- [minor] The single Arena graph also requires Decay 0.11.0-alpha.1,
+  Local and Heap 0.15.0-alpha.1 and C Shim 0.9.0-alpha.1. Update direct
+  requirements together. No global allocator installation is required.
+
+## Memory 0.18.0-alpha.4 [minor] — initialized storage
+
+RegionSlice owns a fixed initialized region. It drops only the initialized prefix
+on failure and retains the original allocation through remote release. Verify
+Horae #198 and Harmonia #159 against the packaged provider before rollout.
+
 ## Unreleased
 
 - [patch] local (#484): Initialize the per-CPU cache directly in aligned
@@ -13,6 +57,45 @@
   on every run since Dec 31. The three-argument form is now
   `arm_thread_exit_clearing`, and the selector macro calls it, so the
   quick-pointer reset at thread exit is unchanged.
+
+## mnemosyne-memory 0.18.0-alpha.3 — Unreleased
+
+### Added
+
+- [minor] #480 adds `ByteRegion::try_new(bytes, alignment)` for independent
+  byte counts and runtime alignment. Typed regions retain their two-word layout.
+
+## mnemosyne-memory 0.18.0-alpha.2 — Unreleased
+
+### Added
+
+- [minor] `Region<T, MIN_ALIGN>` provides fixed typed storage through
+  Mnemosyne. Empty and zero-sized arrays retain their alignment without
+  an allocation. The caller manages element initialization and destruction.
+
+### Fixed
+
+- [patch] Shared owners now keep the provider base for release when the
+  payload alignment exceeds a segment. Release also runs on unwind (#472).
+
+## mnemosyne-memory 0.18.0-alpha.1 — Unreleased
+
+### Added
+
+- [minor] `Shared<T>` stores a strong count and payload in one Mnemosyne
+  allocation without changing the process allocator. The last owner releases
+  storage on its own thread, including during destructor unwind (#466).
+
+## mnemosyne-arena 0.15.0-alpha.2 — Unreleased
+
+### Fixed
+
+- [patch] Demonstrate natural alignment for scratch elements covered by
+  the bytemuck blanket implementation (#477).
+- [patch] Keep logical capacity and alignment without requesting storage
+  for zero-sized scratch elements (#471).
+- Rejected bounded scratch growth preserves the previous release target. A callback panic retains an admitted request (#460).
+- Complex scratch elements remain available when both the eunomia and bytemuck features are enabled (#461).
 
 ## mnemosyne-memory-core 0.9.3
 

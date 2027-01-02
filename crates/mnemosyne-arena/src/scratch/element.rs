@@ -22,6 +22,12 @@ mod sealed {
 /// `bytemuck::Zeroable + Copy + Send + Sync + 'static` type — including
 /// arbitrary repr(C) POD structs that derive `Zeroable`.
 ///
+/// The scratch alignment is a minimum. [`AlignedVec`][super::AlignedVec]
+/// uses the greater of [`DEFAULT_SCRATCH_ALIGN`] and the natural alignment
+/// of `T`. Declare stricter alignment on the element type. This trait is
+/// sealed and a separate implementation would overlap the bytemuck blanket
+/// implementation for eligible types.
+///
 /// # Safety invariant
 ///
 /// Every implementor must tolerate an all-zero bit pattern as a valid,
@@ -91,9 +97,24 @@ impl ScratchElement for eunomia::Bf16 {
 /// [`AlignedVec`][super::aligned_vec::AlignedVec] and
 /// [`ScratchPool`][super::pool::ScratchPool].
 ///
-/// The alignment for structs covered by this impl is the crate-wide
-/// `DEFAULT_SCRATCH_ALIGN` (64 bytes). If a type requires a different
-/// alignment, provide an explicit `impl ScratchElement` instead.
+/// ```
+/// use mnemosyne_arena::{AlignedVec, ScratchPool};
+/// #[repr(C, align(256))]
+/// #[derive(Clone, Copy, bytemuck::Zeroable)]
+/// struct Tile([u8; 256]);
+/// fn main() {
+///     let mut tiles = AlignedVec::<Tile>::zeroed(2);
+///     tiles[1].0[255] = 71;
+///     tiles.push(Tile([23; 256]));
+///     assert_eq!(tiles.as_ptr().addr() % 256, 0);
+///     assert_eq!(tiles[1].0[255], 71);
+///     let pool = ScratchPool::<Tile>::new();
+///     pool.with_scratch(3, |rows| {
+///         assert_eq!(rows.as_ptr().addr() % 256, 0);
+///         assert_eq!(rows[2].0[255], 0);
+///     });
+/// }
+/// ```
 #[cfg(feature = "bytemuck")]
 impl<T: bytemuck::Zeroable + Copy + Send + Sync + 'static> ScratchElement for T {
     const ALIGN_BYTES: usize = DEFAULT_SCRATCH_ALIGN;

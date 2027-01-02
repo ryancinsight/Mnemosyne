@@ -10,9 +10,18 @@ mod query;
 mod storage;
 mod traits;
 
-pub use iter::IntoIter;
-pub use storage::{AlignedAllocError, AlignedVec};
+pub use iter::OwningIter;
+pub use storage::{AlignedAllocError, Vector};
 
 use super::element::ScratchElement;
 
-pub use length::Drain;
+pub use length::RangeDrain;
+
+/// AlignedVec with the selected allocation policy.
+pub type AlignedVec<T> = Vector<T, mnemosyne_core::region::policy::Process>;
+
+/// Drain with the selected allocation policy.
+pub type Drain<'a, T> = RangeDrain<'a, T, mnemosyne_core::region::policy::Process>;
+
+/// IntoIter with the selected allocation policy.
+pub type IntoIter<T> = OwningIter<T, mnemosyne_core::region::policy::Process>;

@@ -232,6 +232,7 @@ version = "0.14.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "620c451f2d519bc3fe36957d1dd0f94ddf2e65bf08dd4ede4bc99406bbe5e21e"
 dependencies = [
+ "bytemuck",
  "libm",
 ]
 
@@ -272,6 +273,12 @@ name = "itoa"
 version = "1.0.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3bd1574e617a9a6c1f8f8181bd7e841e1f20e4277607ef28945765188d6284d4"
+
+[[package]]
+name = "lazy_static"
+version = "1.5.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "20870f649af7073d53e38067b2a84312175d56ea15217e1b15bc83506ec50afb"
 
 [[package]]
 name = "libc"
@@ -328,7 +335,7 @@ dependencies = [
 
 [[package]]
 name = "mnemosyne-arena"
-version = "0.14.4"
+version = "0.15.0-alpha.2"
 dependencies = [
  "bytemuck",
  "eunomia",
@@ -336,11 +343,13 @@ dependencies = [
  "mnemosyne-backend",
  "mnemosyne-memory-core",
  "themis-topology",
+ "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]
 name = "mnemosyne-backend"
-version = "0.11.3"
+version = "0.12.0-alpha.1"
 dependencies = [
  "libc",
  "mnemosyne-memory-core",
@@ -372,7 +381,7 @@ version = "0.2.1"
 
 [[package]]
 name = "mnemosyne-c-shim"
-version = "0.8.2"
+version = "0.9.0-alpha.2"
 dependencies = [
  "libc",
  "mnemosyne-backend",
@@ -383,7 +392,7 @@ dependencies = [
 
 [[package]]
 name = "mnemosyne-decay"
-version = "0.10.1"
+version = "0.11.0-alpha.2"
 dependencies = [
  "mnemosyne-arena",
  "mnemosyne-backend",
@@ -393,14 +402,14 @@ dependencies = [
 
 [[package]]
 name = "mnemosyne-hardened"
-version = "0.8.0"
+version = "0.9.0-alpha.1"
 dependencies = [
  "mnemosyne-memory-core",
 ]
 
 [[package]]
 name = "mnemosyne-heap"
-version = "0.14.3"
+version = "0.15.0-alpha.2"
 dependencies = [
  "melinoe",
  "mnemosyne-arena",
@@ -414,7 +423,7 @@ dependencies = [
 
 [[package]]
 name = "mnemosyne-local"
-version = "0.14.3"
+version = "0.15.0-alpha.2"
 dependencies = [
  "melinoe",
  "mnemosyne-arena",
@@ -429,8 +438,9 @@ dependencies = [
 
 [[package]]
 name = "mnemosyne-memory"
-version = "0.17.2"
+version = "0.18.0-alpha.6"
 dependencies = [
+ "bytemuck",
  "eunomia",
  "mnemosyne-arena",
  "mnemosyne-backend",
@@ -439,11 +449,13 @@ dependencies = [
  "mnemosyne-local",
  "mnemosyne-memory-core",
  "mnemosyne-prof",
+ "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]
 name = "mnemosyne-memory-core"
-version = "0.9.4"
+version = "0.10.0-alpha.1"
 dependencies = [
  "aequitas",
  "libc",
@@ -453,7 +465,7 @@ dependencies = [
 
 [[package]]
 name = "mnemosyne-prof"
-version = "0.8.1"
+version = "0.9.0-alpha.1"
 dependencies = [
  "backtrace",
  "mnemosyne-backend",
@@ -498,6 +510,12 @@ dependencies = [
  "libc",
  "winapi",
 ]
+
+[[package]]
+name = "pin-project-lite"
+version = "0.2.19"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f120c8d5021b34abd2f2ffd7ee96687cbcd6c54a3e68d86b6169f4a5cd480ffe"
 
 [[package]]
 name = "pkg-config"
@@ -637,6 +655,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "sharded-slab"
+version = "0.1.7"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f40ca3c46823713e0d4209592e8d6e826aa57e928f09752619fc696c499637f6"
+dependencies = [
+ "lazy_static",
+]
+
+[[package]]
 name = "shlex"
 version = "2.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -693,6 +720,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "thread_local"
+version = "1.1.10"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1ad99c4c6d32803332c548b1af0540b357b3f5fc0be8f6c6bfe8b2e6ae784070"
+dependencies = [
+ "cfg-if",
+]
+
+[[package]]
 name = "tikv-jemalloc-sys"
 version = "0.8.0+5.4.0-1-g27ab18cd0c6e61b78bd38b900d106509f257fd72"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -720,6 +756,33 @@ checksum = "be4d6b5f19ff7664e8c98d03e2139cb510db9b0a60b55f8e8709b689d939b6bc"
 dependencies = [
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "tracing"
+version = "0.1.45"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9261c4c33832b1ab2d4467efefbcb48b616461db0bc85dbbb398ef8058d71e77"
+dependencies = [
+ "pin-project-lite",
+ "tracing-core",
+]
+
+[[package]]
+name = "tracing-core"
+version = "0.1.37"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "35ce68ad442924d0ecb5b35745e9f6c4acff2825ebb76cfccafacef9eed5315f"
+
+[[package]]
+name = "tracing-subscriber"
+version = "0.3.24"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9e98ad6ef3fc67ef03a0d0907ced80cb96de58862a9bcca4cb7b97405178c213"
+dependencies = [
+ "sharded-slab",
+ "thread_local",
+ "tracing-core",
 ]
 
 [[package]]
