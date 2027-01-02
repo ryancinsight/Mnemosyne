@@ -78,6 +78,7 @@ impl<B: HasSegmentPool> ThreadAllocator<B> {
                 // SAFETY: `curr` is exclusively owned by this teardown sweep.
                 Segment::clear_ownership(curr);
                 Segment::set_current(curr, false);
+                Segment::clear_remote_free_pages(curr);
                 (*curr).next_owned_segment = core::ptr::null_mut();
                 (*curr).prev_owned_segment = core::ptr::null_mut();
 
@@ -104,6 +105,78 @@ impl<B: HasSegmentPool> ThreadAllocator<B> {
         self.active_pages = [None; NUM_SIZE_CLASSES];
         self.full_pages = [None; NUM_SIZE_CLASSES];
         self.empty_pages = None;
+    }
+
+    /// Reclaims every segment owned by this allocator directly back to the
+    /// global segment pool in `O(owned_segments)` without per-page free-list
+    /// walks or orphaning.
+    ///
+    /// Intended exclusively for branded scopes whose static contract guarantees
+    /// zero live handles escape. When `scrub_byte` is `Some(byte)` (e.g.
+    /// `P::ENABLE_POISONING.then_some(P::POISON_FREE_BYTE)`), occupied user
+    /// pages are overwritten with `byte` before the segment returns to the
+    /// pool.
+    ///
+    /// # Safety
+    ///
+    /// The caller must guarantee that:
+    /// - zero live allocations remain in any segment owned by `self`,
+    /// - no concurrent remote frees or foreign references target any page of
+    ///   any segment owned by `self`, and
+    /// - `self` is exclusively borrowed with no active re-entrant borrow.
+    pub unsafe fn reclaim_owned_segments_bulk_with_scrub(
+        &mut self,
+        scrub_byte: Option<u8>,
+    ) -> usize {
+        // SAFETY: `set_current_segment(None)` only clears this allocator's own
+        // `current_segment`/`is_current` state; no segment pointer is read.
+        unsafe { self.set_current_segment(None) };
+
+        let mut reclaimed = 0usize;
+        let mut curr = self.owned_segments_head;
+        while !curr.is_null() {
+            // SAFETY: `curr` walks this allocator's own intrusive
+            // owned-segments chain, so every node is a live segment owned
+            // exclusively by this allocator. `next` is captured before `curr`
+            // is returned to the pool or unmapped.
+            unsafe {
+                let next = (*curr).next_owned_segment;
+
+                if let Some(byte) = scrub_byte {
+                    // `OccupiedPageBits` skips bit 0, so every `i` lies in
+                    // `1..PAGES_PER_SEGMENT`.
+                    for i in OccupiedPageBits::new((*curr).page_occupied_mask) {
+                        core::ptr::write_bytes(
+                            Page::page_start_in_segment(curr, i),
+                            byte,
+                            mnemosyne_core::constants::ALLOC_PAGE_BYTES,
+                        );
+                    }
+                }
+
+                Segment::clear_ownership(curr);
+                Segment::set_current(curr, false);
+                Segment::clear_remote_free_pages(curr);
+                (*curr).next_owned_segment = core::ptr::null_mut();
+                (*curr).prev_owned_segment = core::ptr::null_mut();
+                (*curr).page_occupied_mask = 0;
+                (*curr).page_linked_mask = 0;
+                (*curr).page_reset_mask = 0;
+                (*curr).page_zeroed_mask = 0;
+
+                deallocate_segment::<B>(curr);
+                reclaimed += 1;
+                curr = next;
+            }
+        }
+
+        self.next_page_index = 0;
+        self.owned_segments_head = core::ptr::null_mut();
+        self.owned_segment_count = 0;
+        self.active_pages = [None; NUM_SIZE_CLASSES];
+        self.full_pages = [None; NUM_SIZE_CLASSES];
+        self.empty_pages = None;
+        reclaimed
     }
 
     /// Tries to reclaim a segment if it has zero active allocations.

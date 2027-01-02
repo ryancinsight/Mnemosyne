@@ -37,14 +37,20 @@ pub(super) unsafe fn thread_free_cold<B: HasSegmentPool + LocalAllocatorSelector
     // SAFETY: `block` came from this allocator under the same backend;
     // non-nullness is the allocator invariant. The page-local atomic free list
     // takes ownership of the pointer, and `segment`/`page_index` are the pair
-    // the caller located for it.
+    // the caller located for it. When `thread_free` transitions from empty to
+    // non-empty, `mark_remote_free_page` sets `page_index`'s wake bit on the
+    // live parent `segment` header; subsequent pushes while non-empty skip the
+    // segment-header atomic entirely.
     unsafe {
-        (*page).thread_free.push_located(
+        let was_empty = (*page).thread_free.push_located_returning_was_empty(
             NonNull::new_unchecked(block),
             segment,
             page_index,
             encrypted,
         );
+        if was_empty {
+            let _ = Segment::mark_remote_free_page(segment, page_index);
+        }
     }
     #[cfg(feature = "dealloc-probe")]
     crate::dealloc_counters::record(crate::dealloc_counters::DeallocPath::ColdOrRecursing);

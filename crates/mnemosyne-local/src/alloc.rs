@@ -169,6 +169,145 @@ pub unsafe fn thread_alloc_layout_zeroed<
     ptr
 }
 
+/// Allocates a block whose size and alignment are compile-time constants.
+///
+/// Validation against [`is_valid_alloc_request`], `P::MAX_ALLOC_SIZE_LIMIT`, and
+/// small-class routing all fold away during monomorphization without requiring
+/// unstable `generic_const_exprs`. Returns a null pointer when `SIZE` or `ALIGN`
+/// violates Mnemosyne's request bounds (for example `SIZE == 0` or a
+/// non-power-of-two `ALIGN`).
+///
+/// # Safety
+///
+/// Same ownership, policy, backend, and deallocation contract as
+/// [`thread_alloc`]. Any non-null returned pointer must be freed exactly once
+/// under the matching backend and policy (or layout).
+#[inline(always)]
+pub unsafe fn thread_alloc_sized<
+    P: AllocPolicy + crate::selector_traits::PolicySlotSelection<B>,
+    B: HasSegmentPool + LocalAllocatorSelector<B>,
+    const SIZE: usize,
+    const ALIGN: usize,
+>() -> *mut u8 {
+    // SAFETY: forwarded — `SIZE` and `ALIGN` are validated inside
+    // `thread_alloc_const_validated`, which shares this safety contract.
+    unsafe { thread_alloc_const_validated::<P, B>(SIZE, ALIGN) }
+}
+
+/// Allocates uninitialized storage for one value of type `T`, using
+/// `size_of::<T>()` and `align_of::<T>()` as monomorphization-time constants.
+///
+/// Returns a null pointer when `T` is a zero-sized type or its layout exceeds
+/// Mnemosyne's request bounds.
+///
+/// # Safety
+///
+/// Same ownership, policy, backend, and deallocation contract as
+/// [`thread_alloc`]. The returned storage is uninitialized (unless `P`
+/// zero-initializes) and must be freed exactly once under the matching backend
+/// and policy (or `Layout::new::<T>()`).
+#[inline(always)]
+pub unsafe fn thread_alloc_typed<
+    P: AllocPolicy + crate::selector_traits::PolicySlotSelection<B>,
+    B: HasSegmentPool + LocalAllocatorSelector<B>,
+    T,
+>() -> *mut T {
+    // SAFETY: `size_of::<T>()` and `align_of::<T>()` are validated inside
+    // `thread_alloc_const_validated`; any non-null return is aligned to
+    // `align_of::<T>()` and valid for `size_of::<T>()` bytes.
+    unsafe {
+        thread_alloc_const_validated::<P, B>(core::mem::size_of::<T>(), core::mem::align_of::<T>())
+            .cast::<T>()
+    }
+}
+
+/// Allocates a memory block using typed [`mnemosyne_core::RequestedBytes`] and
+/// [`mnemosyne_core::Align`] arguments so size and alignment cannot be
+/// transposed at compile time.
+///
+/// # Safety
+///
+/// Same contract as [`thread_alloc`]: returns a null pointer when `size` or
+/// `align` violates the allocator's request bounds, and any non-null block must
+/// be freed exactly once under the matching backend and policy.
+///
+/// # Examples
+///
+/// Transposing `align` and `size` fails to compile:
+///
+/// ```compile_fail,E0308
+/// use mnemosyne_backend::MemoryBackendWrapper as Backend;
+/// use mnemosyne_core::{Align, RequestedBytes, StandardPolicy};
+/// use mnemosyne_local::thread_alloc_request;
+///
+/// let size = RequestedBytes::new(64);
+/// let align = Align::CACHE_LINE;
+/// // SAFETY: rejected at compile time due to swapped arguments.
+/// let _ = unsafe { thread_alloc_request::<StandardPolicy, Backend>(align, size) };
+/// ```
+#[inline(always)]
+pub unsafe fn thread_alloc_request<
+    P: AllocPolicy + crate::selector_traits::PolicySlotSelection<B>,
+    B: HasSegmentPool + LocalAllocatorSelector<B>,
+>(
+    size: mnemosyne_core::RequestedBytes,
+    align: mnemosyne_core::Align,
+) -> *mut u8 {
+    // SAFETY: forwarded — `thread_alloc` validates `size` and `align` and
+    // carries the identical safety contract.
+    unsafe { thread_alloc::<P, B>(size.get(), align.as_usize()) }
+}
+
+#[inline(always)]
+const fn const_max(a: usize, b: usize) -> usize {
+    if a > b { a } else { b }
+}
+
+#[inline(always)]
+const fn const_route_small_class(size: usize, align: usize) -> Option<usize> {
+    let Some(typed_align) = mnemosyne_core::Align::new(align) else {
+        return None;
+    };
+    match mnemosyne_core::route_parts(mnemosyne_core::RequestedBytes::new(size), typed_align) {
+        mnemosyne_core::Route::Small(class) => Some(class.index()),
+        mnemosyne_core::Route::Large | mnemosyne_core::Route::Huge => None,
+    }
+}
+
+#[inline(always)]
+unsafe fn thread_alloc_const_validated<
+    P: AllocPolicy + crate::selector_traits::PolicySlotSelection<B>,
+    B: HasSegmentPool + LocalAllocatorSelector<B>,
+>(
+    size: usize,
+    align: usize,
+) -> *mut u8 {
+    if !is_valid_alloc_request(size, align) {
+        return core::ptr::null_mut();
+    }
+    if P::MAX_ALLOC_SIZE_LIMIT != 0 && size > P::MAX_ALLOC_SIZE_LIMIT {
+        return core::ptr::null_mut();
+    }
+    let adjusted_size = const_max(size, align);
+    let ptr = match const_route_small_class(size, align) {
+        Some(class) => {
+            // SAFETY: `size` and `align` were validated by
+            // `is_valid_alloc_request` above, and `class` came from
+            // `route_parts`.
+            unsafe { thread_alloc_small_class::<P, B, false>(class, size, adjusted_size, align) }
+        }
+        None => {
+            // SAFETY: `adjusted_size` is non-zero and `align` is a power of two,
+            // validated by `is_valid_alloc_request` above.
+            unsafe { fallback_large_or_huge::<P, B, false>(adjusted_size, align) }
+        }
+    };
+    if !ptr.is_null() {
+        mnemosyne_prof::on_alloc(ptr, mnemosyne_core::RequestedBytes::new(size));
+    }
+    ptr
+}
+
 /// Returns a small size class for a validated request, or `None` for large/huge allocation.
 ///
 /// Callers must first validate the size and alignment against the allocator's
@@ -215,6 +354,30 @@ unsafe fn thread_alloc_checked<
         }
     };
 
+    // SAFETY: `size` and `align` were validated upstream, and `class` came from
+    // `small_path_class(size, align)`.
+    unsafe { thread_alloc_small_class::<P, B, ZEROED>(class, size, adjusted_size, align) }
+}
+
+/// Shared small-class fast path for `thread_alloc_checked` and
+/// `thread_alloc_const_validated`.
+///
+/// # Safety
+///
+/// `size` and `align` must satisfy `is_valid_alloc_request`, `adjusted_size`
+/// must equal `max(size, align)`, and `class` must be the valid size-class
+/// index produced by `route_parts` / `small_path_class` for `(size, align)`.
+#[inline(always)]
+unsafe fn thread_alloc_small_class<
+    P: AllocPolicy + crate::selector_traits::PolicySlotSelection<B>,
+    B: HasSegmentPool + LocalAllocatorSelector<B>,
+    const ZEROED: bool,
+>(
+    class: usize,
+    size: usize,
+    adjusted_size: usize,
+    align: usize,
+) -> *mut u8 {
     let slot_ptr = B::get_allocator_ptr_raw_for_policy::<P>();
     if !slot_ptr.is_null() {
         // SAFETY: `get_allocator_ptr_raw` returns this thread's TLS slot
@@ -407,5 +570,100 @@ unsafe fn fallback_large_or_huge<P: AllocPolicy, B: HasSegmentPool, const ZEROED
             P::ZERO_INITIALIZE || ZEROED,
             P::POISON_ALLOC_BYTE,
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{thread_alloc_request, thread_alloc_sized, thread_alloc_typed};
+    use crate::thread_free;
+    use mnemosyne_backend::MemoryBackendWrapper as Backend;
+    use mnemosyne_core::constants::{MAX_ALLOC_SIZE, SEGMENT_SIZE};
+    use mnemosyne_core::{Align, RequestedBytes, StandardPolicy};
+
+    #[repr(align(64))]
+    struct CacheLine([u8; 64]);
+
+    const OVER_MAX_ALLOC: usize = MAX_ALLOC_SIZE + 1;
+    const OVER_SEGMENT_ALIGN: usize = SEGMENT_SIZE * 2;
+
+    #[test]
+    fn thread_alloc_sized_handles_small_over_aligned_large_and_invalid() {
+        let _guard = crate::local_alloc::TEST_LOCK.acquire();
+
+        // SAFETY: valid requests; each non-null pointer is freed once below.
+        unsafe {
+            let small = thread_alloc_sized::<StandardPolicy, Backend, 64, 16>();
+            assert!(!small.is_null());
+            assert_eq!(small.addr() % 16, 0);
+            small.write_bytes(0x5A, 64);
+            assert_eq!(*small.add(63), 0x5A);
+            thread_free::<StandardPolicy, Backend>(small);
+
+            let over_aligned = thread_alloc_sized::<StandardPolicy, Backend, 32, 64>();
+            assert!(!over_aligned.is_null());
+            assert_eq!(over_aligned.addr() % 64, 0);
+            over_aligned.write_bytes(0xA5, 32);
+            assert_eq!(*over_aligned.add(31), 0xA5);
+            thread_free::<StandardPolicy, Backend>(over_aligned);
+
+            let large = thread_alloc_sized::<StandardPolicy, Backend, 20_000, 64>();
+            assert!(!large.is_null());
+            assert_eq!(large.addr() % 64, 0);
+            large.write_bytes(0x3C, 20_000);
+            assert_eq!(*large.add(19_999), 0x3C);
+            thread_free::<StandardPolicy, Backend>(large);
+
+            assert!(thread_alloc_sized::<StandardPolicy, Backend, 0, 16>().is_null());
+            assert!(thread_alloc_sized::<StandardPolicy, Backend, 64, 0>().is_null());
+            assert!(thread_alloc_sized::<StandardPolicy, Backend, 64, 3>().is_null());
+            assert!(thread_alloc_sized::<StandardPolicy, Backend, OVER_MAX_ALLOC, 16>().is_null());
+            assert!(
+                thread_alloc_sized::<StandardPolicy, Backend, 64, OVER_SEGMENT_ALIGN>().is_null()
+            );
+        }
+    }
+
+    #[test]
+    fn thread_alloc_typed_handles_scalars_over_aligned_and_zst() {
+        let _guard = crate::local_alloc::TEST_LOCK.acquire();
+
+        // SAFETY: each non-null pointer is aligned and sized for its type,
+        // initialized before reading, and freed once under the same policy.
+        unsafe {
+            let num = thread_alloc_typed::<StandardPolicy, Backend, u64>();
+            assert!(!num.is_null());
+            assert_eq!(num.addr() % core::mem::align_of::<u64>(), 0);
+            num.write(0xDEAD_BEEF_CAFE_BABE);
+            assert_eq!(num.read(), 0xDEAD_BEEF_CAFE_BABE);
+            thread_free::<StandardPolicy, Backend>(num.cast());
+
+            let line = thread_alloc_typed::<StandardPolicy, Backend, CacheLine>();
+            assert!(!line.is_null());
+            assert_eq!(line.addr() % 64, 0);
+            line.write(CacheLine([7; 64]));
+            assert_eq!(line.read().0[63], 7);
+            thread_free::<StandardPolicy, Backend>(line.cast());
+
+            assert!(thread_alloc_typed::<StandardPolicy, Backend, ()>().is_null());
+        }
+    }
+
+    #[test]
+    fn thread_alloc_request_honors_typed_size_and_align() {
+        let _guard = crate::local_alloc::TEST_LOCK.acquire();
+
+        // SAFETY: valid typed request; freed once under the same policy/backend.
+        unsafe {
+            let ptr = thread_alloc_request::<StandardPolicy, Backend>(
+                RequestedBytes::new(128),
+                Align::CACHE_LINE,
+            );
+            assert!(!ptr.is_null());
+            assert_eq!(ptr.addr() % Align::CACHE_LINE.as_usize(), 0);
+            ptr.write_bytes(0x7E, 128);
+            assert_eq!(*ptr.add(127), 0x7E);
+            thread_free::<StandardPolicy, Backend>(ptr);
+        }
     }
 }

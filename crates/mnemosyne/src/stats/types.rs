@@ -3,6 +3,7 @@
 use core::fmt::Write as _;
 
 use mnemosyne_core::NUM_SIZE_CLASSES;
+use mnemosyne_core::quantity::{Byte, Information, IntegerUnitError};
 
 use crate::SizeClassOccupancy;
 
@@ -237,5 +238,162 @@ impl MemoryStats {
         }
         out.push_str("]}");
         out
+    }
+
+    /// Returns [`Self::current_mapped_bytes`] as an exact [`Information<usize>`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`IntegerUnitError::Overflow`] if `current_mapped_bytes * 8` overflows `usize`.
+    #[inline]
+    pub fn current_mapped_info(&self) -> Result<Information<usize>, IntegerUnitError> {
+        Information::<usize>::try_from_unit::<Byte>(self.current_mapped_bytes)
+    }
+
+    /// Returns [`Self::peak_mapped_bytes`] as an exact [`Information<usize>`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`IntegerUnitError::Overflow`] if `peak_mapped_bytes * 8` overflows `usize`.
+    #[inline]
+    pub fn peak_mapped_info(&self) -> Result<Information<usize>, IntegerUnitError> {
+        Information::<usize>::try_from_unit::<Byte>(self.peak_mapped_bytes)
+    }
+
+    /// Returns [`Self::page_reset_bytes`] as an exact [`Information<usize>`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`IntegerUnitError::Overflow`] if `page_reset_bytes * 8` overflows `usize`.
+    #[inline]
+    pub fn page_reset_info(&self) -> Result<Information<usize>, IntegerUnitError> {
+        Information::<usize>::try_from_unit::<Byte>(self.page_reset_bytes)
+    }
+
+    /// Returns [`Self::decommit_bytes`] as an exact [`Information<usize>`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`IntegerUnitError::Overflow`] if `decommit_bytes * 8` overflows `usize`.
+    #[inline]
+    pub fn decommit_info(&self) -> Result<Information<usize>, IntegerUnitError> {
+        Information::<usize>::try_from_unit::<Byte>(self.decommit_bytes)
+    }
+
+    /// Returns [`Self::guard_install_bytes`] as an exact [`Information<usize>`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`IntegerUnitError::Overflow`] if `guard_install_bytes * 8` overflows `usize`.
+    #[inline]
+    pub fn guard_install_info(&self) -> Result<Information<usize>, IntegerUnitError> {
+        Information::<usize>::try_from_unit::<Byte>(self.guard_install_bytes)
+    }
+
+    /// Returns [`Self::retained_free_bytes`] as an exact [`Information<usize>`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`IntegerUnitError::Overflow`] if `retained_free_bytes * 8` overflows `usize`.
+    #[inline]
+    pub fn retained_free_info(&self) -> Result<Information<usize>, IntegerUnitError> {
+        Information::<usize>::try_from_unit::<Byte>(self.retained_free_bytes)
+    }
+
+    /// Returns [`Self::purged_bytes`] as an exact [`Information<usize>`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`IntegerUnitError::Overflow`] if `purged_bytes * 8` overflows `usize`.
+    #[inline]
+    pub fn purged_info(&self) -> Result<Information<usize>, IntegerUnitError> {
+        Information::<usize>::try_from_unit::<Byte>(self.purged_bytes)
+    }
+
+    /// Returns [`Self::retained_huge_bytes`] as an exact [`Information<usize>`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`IntegerUnitError::Overflow`] if `retained_huge_bytes * 8` overflows `usize`.
+    #[inline]
+    pub fn retained_huge_info(&self) -> Result<Information<usize>, IntegerUnitError> {
+        Information::<usize>::try_from_unit::<Byte>(self.retained_huge_bytes)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::MemoryStats;
+    use mnemosyne_core::quantity::{Byte, Information, IntegerUnitError};
+
+    #[test]
+    fn information_accessors_round_trip_exact_bytes() {
+        let stats = MemoryStats {
+            current_mapped_bytes: 16_384,
+            peak_mapped_bytes: 65_536,
+            page_reset_bytes: 8_192,
+            decommit_bytes: 32_768,
+            guard_install_bytes: 4_096,
+            retained_free_bytes: 2 * 1024 * 1024,
+            purged_bytes: 12_288,
+            retained_huge_bytes: 8 * 1024 * 1024,
+            ..MemoryStats::default()
+        };
+        assert_eq!(
+            stats
+                .current_mapped_info()
+                .and_then(Information::<usize>::try_in_unit::<Byte>),
+            Ok(16_384)
+        );
+        assert_eq!(
+            stats
+                .peak_mapped_info()
+                .and_then(Information::<usize>::try_in_unit::<Byte>),
+            Ok(65_536)
+        );
+        assert_eq!(
+            stats
+                .page_reset_info()
+                .and_then(Information::<usize>::try_in_unit::<Byte>),
+            Ok(8_192)
+        );
+        assert_eq!(
+            stats
+                .decommit_info()
+                .and_then(Information::<usize>::try_in_unit::<Byte>),
+            Ok(32_768)
+        );
+        assert_eq!(
+            stats
+                .guard_install_info()
+                .and_then(Information::<usize>::try_in_unit::<Byte>),
+            Ok(4_096)
+        );
+        assert_eq!(
+            stats
+                .retained_free_info()
+                .and_then(Information::<usize>::try_in_unit::<Byte>),
+            Ok(2 * 1024 * 1024)
+        );
+        assert_eq!(
+            stats
+                .purged_info()
+                .and_then(Information::<usize>::try_in_unit::<Byte>),
+            Ok(12_288)
+        );
+        assert_eq!(
+            stats
+                .retained_huge_info()
+                .and_then(Information::<usize>::try_in_unit::<Byte>),
+            Ok(8 * 1024 * 1024)
+        );
+        let overflow = MemoryStats {
+            retained_huge_bytes: (usize::MAX / 8).saturating_add(1),
+            ..MemoryStats::default()
+        };
+        assert_eq!(
+            overflow.retained_huge_info(),
+            Err(IntegerUnitError::Overflow)
+        );
     }
 }

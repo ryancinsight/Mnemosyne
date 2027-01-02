@@ -2,12 +2,12 @@
 
 use crate::segment::alloc::decommit_mapping_slack;
 use crate::segment::{HasSegmentPool, deallocate_segment};
-use mnemosyne_core::OS_PAGE_BYTES;
 use mnemosyne_core::align::checked_align_up;
 use mnemosyne_core::constants::{ALLOC_PAGE_BYTES, MAX_ALLOC_SIZE, SEGMENT_ALIGN, SEGMENT_SIZE};
 use mnemosyne_core::quantity::{HugeMappingBytes, RequestedBytes};
 use mnemosyne_core::types::Segment;
 use mnemosyne_core::validation::is_valid_alloc_request;
+use mnemosyne_core::{Align, OS_PAGE_BYTES};
 
 mod huge_allocation;
 pub use huge_allocation::{HugeAllocation, allocate_large_or_huge_on_node};
@@ -454,6 +454,43 @@ pub unsafe fn allocate_large_or_huge<B: HasSegmentPool>(
 ) -> *mut u8 {
     // SAFETY: forwarded unchanged; callers ignore the freshness flag.
     unsafe { allocate_large_or_huge_with_freshness::<B>(size, align, decommit_slack).0 }
+}
+
+/// Allocates a block of memory using typed request size and alignment wrappers.
+///
+/// Naming the two integer roles separately stops `(size, align)` from being
+/// transposed at the call site:
+///
+/// ```compile_fail,E0308
+/// use mnemosyne_arena::allocate_large_or_huge_request;
+/// use mnemosyne_backend::MemoryBackendWrapper;
+/// use mnemosyne_core::{Align, RequestedBytes};
+///
+/// let size = RequestedBytes::new(4 * 1024 * 1024);
+/// let align = Align::CACHE_LINE;
+/// // SAFETY: intentionally transposed to verify compile-time rejection.
+/// let _ptr = unsafe {
+///     allocate_large_or_huge_request::<MemoryBackendWrapper>(align, size, false)
+/// };
+/// ```
+///
+/// # Safety
+///
+/// Same contract as [`allocate_large_or_huge`], except that `align` is already
+/// guaranteed to be a non-zero power of two by [`Align`]. Callers must still
+/// guarantee:
+/// - `size.get()` is non-zero.
+/// - `align.as_usize() <= SEGMENT_SIZE`.
+/// - The returned pointer must be deallocated using [`deallocate_large_or_huge`]
+///   with the same memory backend `B`.
+#[inline]
+pub unsafe fn allocate_large_or_huge_request<B: HasSegmentPool>(
+    size: RequestedBytes,
+    align: Align,
+    decommit_slack: bool,
+) -> *mut u8 {
+    // SAFETY: forwarded unchanged; `Align` already guarantees a non-zero power of two.
+    unsafe { allocate_large_or_huge::<B>(size.get(), align.as_usize(), decommit_slack) }
 }
 
 /// Like [`allocate_large_or_huge`], also returning whether the allocation came

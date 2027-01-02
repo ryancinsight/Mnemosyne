@@ -174,3 +174,122 @@ where
         f(heap, token)
     })
 }
+
+struct BulkReclaimGuard<'brand, P, B>(Heap<'brand, P, B>)
+where
+    P: AllocPolicy,
+    B: HasSegmentPool + LocalAllocatorSelector<B>;
+
+impl<P, B> Drop for BulkReclaimGuard<'_, P, B>
+where
+    P: AllocPolicy,
+    B: HasSegmentPool + LocalAllocatorSelector<B>,
+{
+    fn drop(&mut self) {
+        let _ = self.0.raw.reclaim_bulk();
+    }
+}
+
+/// Executes a closure with a fresh branded heap whose owned small-class
+/// segments are bulk-reclaimed directly to `B::global_segment_pool()` on exit.
+///
+/// Teardown runs via an RAII guard on both normal return and panic unwind in
+/// `O(owned_segments)` time, skipping per-page walks and avoiding segment
+/// orphaning even when raw [`crate::BrandedBlock`] allocations inside `f` were
+/// not individually freed.
+///
+/// Because `f` borrows `&Heap<'brand, P, B>` rather than owning it, safe
+/// owning handles such as [`crate::BrandedBox`] and [`crate::BrandedVec`]
+/// borrowing that heap must run their `Drop` impls before `f` returns and
+/// before bulk reclamation executes. Calling `core::mem::forget` on such a
+/// handle skips `T::drop` (still memory-safe because no `'brand` reference can
+/// escape `f`). Any `unsafe` code that copies a raw pointer out via
+/// [`crate::BrandedBlock::as_ptr`] must complete all accesses (and join any
+/// threads reading it) before `f` returns.
+pub fn scope_bulk<P: AllocPolicy, B: HasSegmentPool + LocalAllocatorSelector<B>, F, R>(f: F) -> R
+where
+    F: for<'brand> FnOnce(&Heap<'brand, P, B>, ThreadLocalToken<'brand>) -> R,
+{
+    thread_local_scope(|token| {
+        mnemosyne_local::internal::ensure_options_initialized();
+        let guard = BulkReclaimGuard(Heap {
+            raw: RawHeap::new(),
+            _phantom: PhantomData,
+        });
+        f(&guard.0, token)
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    extern crate std;
+
+    use super::*;
+    use crate::BrandedBox;
+    use core::alloc::Layout;
+    use core::sync::atomic::{AtomicUsize, Ordering};
+    use mnemosyne_backend::MemoryBackendWrapper;
+    use mnemosyne_core::{HardenedPolicy, StandardPolicy};
+
+    struct CountDrop<'a>(&'a AtomicUsize);
+
+    impl Drop for CountDrop<'_> {
+        fn drop(&mut self) {
+            self.0.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    fn alloc_unfreed_blocks_and_verify_no_orphans<P: AllocPolicy>() {
+        let orphan_pool = <MemoryBackendWrapper as HasSegmentPool>::global_orphan_pool();
+        let initial_orphans = orphan_pool.retained_count();
+        let drops = AtomicUsize::new(0);
+        let layout = Layout::from_size_align(64, 8).expect("valid layout");
+
+        scope_bulk::<P, MemoryBackendWrapper, _, _>(|heap, token| {
+            let boxed =
+                BrandedBox::new(heap, &token, CountDrop(&drops)).expect("boxed alloc failed");
+            for _ in 0..128 {
+                let block = heap.alloc(&token, layout).expect("raw block alloc failed");
+                // Intentionally leave raw `BrandedBlock` unfreed for bulk reclamation.
+                let _ = block;
+            }
+            assert_eq!(drops.load(Ordering::SeqCst), 0);
+            let _ = boxed;
+        });
+
+        assert_eq!(drops.load(Ordering::SeqCst), 1);
+        assert_eq!(orphan_pool.retained_count(), initial_orphans);
+    }
+
+    #[test]
+    fn scope_bulk_reclaims_unfreed_blocks_without_orphaning_standard_and_hardened() {
+        alloc_unfreed_blocks_and_verify_no_orphans::<StandardPolicy>();
+        alloc_unfreed_blocks_and_verify_no_orphans::<HardenedPolicy>();
+    }
+
+    #[test]
+    fn scope_bulk_runs_box_drop_and_reclaims_on_unwind() {
+        let orphan_pool = <MemoryBackendWrapper as HasSegmentPool>::global_orphan_pool();
+        let initial_orphans = orphan_pool.retained_count();
+        let drops = AtomicUsize::new(0);
+        let layout = Layout::from_size_align(64, 8).expect("valid layout");
+
+        let previous_hook = std::panic::take_hook();
+        std::panic::set_hook(std::boxed::Box::new(|_| {}));
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            scope_bulk::<StandardPolicy, MemoryBackendWrapper, _, _>(|heap, token| {
+                let _boxed =
+                    BrandedBox::new(heap, &token, CountDrop(&drops)).expect("boxed alloc failed");
+                for _ in 0..32 {
+                    let _ = heap.alloc(&token, layout).expect("raw block alloc failed");
+                }
+                std::panic!("deliberate unwind inside scope_bulk");
+            });
+        }));
+        std::panic::set_hook(previous_hook);
+
+        assert!(result.is_err());
+        assert_eq!(drops.load(Ordering::SeqCst), 1);
+        assert_eq!(orphan_pool.retained_count(), initial_orphans);
+    }
+}

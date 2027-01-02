@@ -2,6 +2,7 @@
 //! [`HasSegmentPool`] association for each concrete memory backend.
 
 use super::{GlobalHugePool, GlobalSegmentPool};
+use mnemosyne_core::quantity::{Byte, Information, IntegerUnitError};
 
 /// Point-in-time snapshot of [`GlobalHugePool`] counters.
 ///
@@ -13,6 +14,29 @@ pub struct HugePoolStats {
     pub retained_blocks: usize,
     /// Total bytes of huge blocks in the warm cache.
     pub retained_bytes: usize,
+}
+
+impl HugePoolStats {
+    /// Returns [`Self::retained_bytes`] as an exact [`Information<usize>`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`IntegerUnitError::Overflow`] if `retained_bytes * 8` overflows `usize`.
+    #[inline]
+    pub fn retained_bytes_info(&self) -> Result<Information<usize>, IntegerUnitError> {
+        Information::<usize>::try_from_unit::<Byte>(self.retained_bytes)
+    }
+
+    /// Returns [`Self::retained_bytes`] as an exact [`Information<u64>`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`IntegerUnitError::Overflow`] if conversion to `u64` or `* 8` overflows.
+    #[inline]
+    pub fn retained_bytes_info_u64(&self) -> Result<Information<u64>, IntegerUnitError> {
+        let bytes = u64::try_from(self.retained_bytes).map_err(|_| IntegerUnitError::Overflow)?;
+        Information::<u64>::try_from_unit::<Byte>(bytes)
+    }
 }
 
 /// Point-in-time snapshot of [`GlobalSegmentPool`] telemetry counters.

@@ -114,6 +114,34 @@ impl MnemosyneOptions {
         self.enable_hugepage_hint = enabled;
         self
     }
+
+    /// Returns [`Self::purge_cadence`] as an `aequitas` [`Time<f64>`](crate::quantity::Time)
+    /// quantity in SI seconds.
+    ///
+    /// [`Self::purge_cadence`] remains canonical as [`Duration`] because
+    /// `aequitas` integer `Time` rejects sub-second scales.
+    #[must_use]
+    #[inline]
+    pub fn purge_cadence_time(&self) -> crate::quantity::Time<f64> {
+        crate::quantity::Time::from_base(self.purge_cadence.as_secs_f64())
+    }
+
+    /// Returns `self` with [`Self::purge_cadence`] set from an `aequitas`
+    /// [`Time<f64>`](crate::quantity::Time) quantity in SI seconds.
+    ///
+    /// Returns `None` when the base second count is negative, `NaN`, infinite,
+    /// or overflows [`Duration`].
+    #[must_use]
+    #[inline]
+    pub fn try_with_purge_cadence_time(
+        mut self,
+        cadence: crate::quantity::Time<f64>,
+    ) -> Option<Self> {
+        let secs = cadence.into_base();
+        let duration = Duration::try_from_secs_f64(secs).ok()?;
+        self.purge_cadence = duration;
+        Some(self)
+    }
 }
 
 impl Default for MnemosyneOptions {
@@ -199,6 +227,54 @@ mod tests {
                 ..original
             });
             assert_eq!(get_options().purge_cadence, expected);
+        }
+    }
+
+    #[test]
+    fn purge_cadence_time_round_trips_and_rejects_invalid_values() {
+        use crate::quantity::Time;
+
+        for expected in [
+            Duration::ZERO,
+            Duration::from_millis(25),
+            Duration::from_micros(500),
+            Duration::from_secs(3),
+        ] {
+            let options = MnemosyneOptions::default().with_purge_cadence(expected);
+            let time = options.purge_cadence_time();
+            let rebuilt = MnemosyneOptions::default()
+                .try_with_purge_cadence_time(time)
+                .expect("valid non-negative finite duration");
+            assert_eq!(rebuilt.purge_cadence, expected);
+        }
+
+        assert_eq!(
+            MnemosyneOptions::default()
+                .try_with_purge_cadence_time(Time::from_base(0.025))
+                .expect("whole ms")
+                .purge_cadence,
+            Duration::from_millis(25)
+        );
+        assert_eq!(
+            MnemosyneOptions::default()
+                .try_with_purge_cadence_time(Time::from_base(0.000_5))
+                .expect("sub-ms")
+                .purge_cadence,
+            Duration::from_micros(500)
+        );
+
+        for invalid in [
+            Time::from_base(-0.001),
+            Time::from_base(-1.0),
+            Time::from_base(f64::NAN),
+            Time::from_base(f64::INFINITY),
+            Time::from_base(f64::NEG_INFINITY),
+            Time::from_base(f64::MAX),
+        ] {
+            assert_eq!(
+                MnemosyneOptions::default().try_with_purge_cadence_time(invalid),
+                None
+            );
         }
     }
 }

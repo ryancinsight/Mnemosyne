@@ -69,6 +69,31 @@ impl<P: AllocPolicy, B: HasSegmentPool + LocalAllocatorSelector<B>> RawHeap<P, B
         ptr
     }
 
+    /// Reclaims every segment currently owned by this heap's local allocator in
+    /// bulk, skipping per-page walks and returning them directly to the global
+    /// segment pool.
+    ///
+    /// Returns `0` without borrowing the allocator if called re-entrantly while
+    /// `is_allocating` is already armed.
+    #[inline]
+    pub(crate) fn reclaim_bulk(&self) -> usize {
+        if self.is_allocating.get() {
+            return 0;
+        }
+        self.is_allocating.set(true);
+        // SAFETY: `is_allocating` was `false` and is now armed against
+        // re-entrant borrows, and `scope_bulk`'s brand-based thread confinement
+        // guarantees zero live branded handles escape and no concurrent remote
+        // frees or foreign references target any segment owned by `self`.
+        let reclaimed = unsafe {
+            (*self.allocator.get()).reclaim_owned_segments_bulk_with_scrub(
+                P::ENABLE_POISONING.then_some(P::POISON_FREE_BYTE),
+            )
+        };
+        self.is_allocating.set(false);
+        reclaimed
+    }
+
     #[cfg(test)]
     #[inline(always)]
     pub(crate) fn stats(&self) -> mnemosyne_local::ThreadAllocatorStats {

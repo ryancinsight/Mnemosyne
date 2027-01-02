@@ -22,9 +22,14 @@ mod free_list;
 #[cfg(not(target_pointer_width = "64"))]
 mod narrow;
 mod packed;
+mod wake_mask;
 #[cfg(target_pointer_width = "64")]
 mod wide;
 
 pub use free_list::AtomicFreeList;
 pub(crate) use free_list::HeadCodec;
 pub use packed::PackedTaggedPtr;
+pub use wake_mask::{
+    CachedSpscSignalRing, DuplexEndpoint, DuplexSignalPair, ShardWakeMask, SignalConsumer,
+    SignalProducer, WakeBatch, WakeClassIter, WakeEvent,
+};

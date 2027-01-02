@@ -3,7 +3,7 @@
 
 use super::SegmentOwnership;
 use crate::constants::{ALLOC_PAGE_BYTES, PAGES_PER_SEGMENT};
-use crate::quantity::{HugeMappingBytes, RequestedBytes};
+use crate::quantity::{DecommittedTailBytes, HugeMappingBytes, RequestedBytes};
 use crate::types::Page;
 use themis::NumaNodeId;
 
@@ -18,6 +18,28 @@ const PAGE_KEY_MASK: usize = usize::MAX / 3;
 /// prefetchers).
 #[cfg_attr(not(mnemosyne_loom), repr(align(128)))]
 struct SectorPad;
+
+/// Cache-line-isolated atomic bitmask of pages holding newly arrived
+/// remote frees waiting for the owning allocator.
+#[cfg_attr(not(mnemosyne_loom), repr(C, align(64)))]
+pub(super) struct RemoteWakeLine(pub(super) crate::loom_shim::AtomicU64);
+
+impl RemoteWakeLine {
+    /// Creates an empty wake bitmask.
+    ///
+    /// `const` in ordinary builds; loom's instrumented atomics are not
+    /// const-constructible, so the model build gets a non-const twin.
+    #[cfg(not(mnemosyne_loom))]
+    const fn new() -> Self {
+        Self(crate::loom_shim::AtomicU64::new(0))
+    }
+
+    /// Loom-build constructor. See the `cfg(not(mnemosyne_loom))` form above.
+    #[cfg(mnemosyne_loom)]
+    fn new() -> Self {
+        Self(crate::loom_shim::AtomicU64::new(0))
+    }
+}
 
 /// Metadata representing a segment of memory.
 ///
@@ -64,7 +86,7 @@ pub struct Segment {
     ///
     /// Excluded from [`Self::huge_mapping_suffix_from`] so `usable_size`,
     /// in-place `realloc`, and free-time poisoning never touch decommitted pages.
-    huge_decommitted_tail_bytes: usize,
+    huge_decommitted_tail_bytes: DecommittedTailBytes,
     /// Requested payload of a large or huge allocation.
     ///
     /// Zero on an ordinary segment. Distinct from [`Self::huge_mapping_bytes`],
@@ -113,6 +135,10 @@ pub struct Segment {
     pub page_occupied_mask: u32,
     /// Mask tracking pages currently linked in the allocator's lists (active, full, empty).
     pub page_linked_mask: u32,
+    /// Mask tracking pages whose backing memory has been reset.
+    pub page_reset_mask: u32,
+    /// Mask tracking pages known to be zero-initialized.
+    pub page_zeroed_mask: u32,
     /// True while this segment is the owner's active page-slicing segment.
     ///
     /// Deliberately non-atomic, and private so that stays true: this is the one
@@ -139,6 +165,8 @@ pub struct Segment {
     /// the defragmentation sweep upholds it by skipping the current segment
     /// entirely.
     pub(super) is_current: bool,
+    /// Cache-line-isolated bitmask of pages with newly arrived remote frees.
+    pub(super) remote_free_pages: RemoteWakeLine,
     _keys_line_pad: SectorPad,
     // -- Sectors 2..: immutable per-page encryption keys and 64B-isolated pages --
     /// Per-page keys for free-list pointer encryption.
@@ -157,6 +185,7 @@ const _: () = {
     assert!(offset_of!(Segment, next_owned_segment) == 128);
     assert!(offset_of!(Segment, page_occupied_mask) / 128 == 1);
     assert!(offset_of!(Segment, is_current) / 128 == 1);
+    assert!(offset_of!(Segment, remote_free_pages) == 192);
     assert!(offset_of!(Segment, keys) == 256);
     assert!(offset_of!(Segment, pages) % 64 == 0);
 };
@@ -202,7 +231,7 @@ impl Default for Segment {
             raw_alloc_ptr: core::ptr::null_mut(),
             ownership: SegmentOwnership::unowned(),
             huge_mapping_bytes: HugeMappingBytes::ZERO,
-            huge_decommitted_tail_bytes: 0,
+            huge_decommitted_tail_bytes: DecommittedTailBytes::ZERO,
             requested_bytes: RequestedBytes::ZERO,
             numa_node: NumaNodeId::ZERO,
             free_list_encrypted: false,
@@ -212,7 +241,10 @@ impl Default for Segment {
             next_free_segment: crate::loom_shim::AtomicPtr::new(core::ptr::null_mut()),
             page_occupied_mask: 0,
             page_linked_mask: 0,
+            page_reset_mask: 0,
+            page_zeroed_mask: 0,
             is_current: false,
+            remote_free_pages: RemoteWakeLine::new(),
             _keys_line_pad: SectorPad,
             keys: [0; PAGES_PER_SEGMENT],
             // `from_fn` rather than an inline const block: under `cfg(mnemosyne_loom)`
@@ -249,10 +281,13 @@ impl Segment {
             segment.free_list_encrypted = false;
             segment.numa_node = numa_node;
             segment.huge_mapping_bytes = HugeMappingBytes::ZERO;
-            segment.huge_decommitted_tail_bytes = 0;
+            segment.huge_decommitted_tail_bytes = DecommittedTailBytes::ZERO;
             segment.requested_bytes = RequestedBytes::ZERO;
             segment.page_occupied_mask = 0;
             segment.page_linked_mask = 0;
+            segment.page_reset_mask = 0;
+            segment.page_zeroed_mask = 0;
+            *core::ptr::addr_of_mut!(segment.remote_free_pages) = RemoteWakeLine::new();
             // Page 0 holds segment metadata and is never allocated from;
             // only pages 1..PAGES_PER_SEGMENT need explicit free-list state.
             // We still initialize page 0 with `Page::new()` so debugging and
@@ -273,7 +308,34 @@ impl Segment {
     /// fully committed).
     #[inline]
     pub fn huge_decommitted_tail_bytes(&self) -> usize {
-        self.huge_decommitted_tail_bytes
+        self.huge_decommitted_tail_bytes.get()
+    }
+
+    /// Reads the number of trailing bytes currently decommitted on a huge
+    /// mapping as a typed [`DecommittedTailBytes`] role.
+    ///
+    /// Takes a raw `*const Segment` rather than `&self` so callers inspecting
+    /// this field do not retag the entire [`Segment`] header while other
+    /// fields may be mutated concurrently (matching the raw-pointer accessors
+    /// in `segment::access`).
+    ///
+    /// # Safety
+    ///
+    /// `segment` must point to a live, initialized [`Segment`] header. The
+    /// field is non-atomic and owner-mutated, so callers must ensure no
+    /// concurrent write to `huge_decommitted_tail_bytes` occurs (for example,
+    /// by holding exclusive ownership or synchronizing externally).
+    #[inline(always)]
+    #[must_use]
+    pub unsafe fn huge_decommitted_tail_bytes_typed(
+        segment: *const Segment,
+    ) -> DecommittedTailBytes {
+        // SAFETY: caller guarantees a live, initialized header with no
+        // concurrent write to this field; the projection reads only
+        // `huge_decommitted_tail_bytes`.
+        let field = unsafe { &raw const (*segment).huge_decommitted_tail_bytes };
+        // SAFETY: `field` addresses the initialized `DecommittedTailBytes` value.
+        unsafe { field.read() }
     }
 
     /// Records the number of trailing bytes currently decommitted on a huge
@@ -285,7 +347,7 @@ impl Segment {
             "decommitted tail {bytes} exceeds huge_mapping_bytes {}",
             self.huge_mapping_bytes.get()
         );
-        self.huge_decommitted_tail_bytes = bytes;
+        self.huge_decommitted_tail_bytes = DecommittedTailBytes::new(bytes);
     }
 
     /// Returns the committed byte distance from `user_ptr` to the committed end
@@ -317,7 +379,7 @@ impl Segment {
         // this runs on free and `usable_size` inside `GlobalAlloc`, where an
         // unwind is undefined behaviour: abort through the shared sink.
         let committed_bytes = huge_size
-            .checked_sub(self.huge_decommitted_tail_bytes)
+            .checked_sub(self.huge_decommitted_tail_bytes.get())
             .unwrap_or_else(|| {
                 crate::abort::abort_on_corruption(
                     "huge_decommitted_tail_bytes exceeds huge_mapping_bytes",

@@ -13,6 +13,7 @@ use core::sync::atomic::Ordering;
 use core::time::Duration;
 use mnemosyne_core::ReclaimedBytes;
 use mnemosyne_core::options::load_purge_cadence;
+use mnemosyne_core::quantity::Time;
 
 use crate::control::run_decay_step;
 use crate::events::{publish_decay_worker_exit, wait_for_decay_interval};
@@ -37,6 +38,34 @@ pub struct DecayInterval {
     pub current: Duration,
     /// The configured purge cadence.
     pub base: Duration,
+}
+
+impl DecayInterval {
+    /// Returns [`Self::current`] as an SI [`Time<f64>`] in seconds.
+    #[must_use]
+    #[inline]
+    pub fn current_time(&self) -> Time<f64> {
+        Time::from_base(self.current.as_secs_f64())
+    }
+
+    /// Returns [`Self::base`] as an SI [`Time<f64>`] in seconds.
+    #[must_use]
+    #[inline]
+    pub fn base_time(&self) -> Time<f64> {
+        Time::from_base(self.base.as_secs_f64())
+    }
+
+    /// Constructs a [`DecayInterval`] from SI [`Time<f64>`] values in seconds.
+    ///
+    /// Returns `None` if either value is negative, `NaN`, infinite, or outside
+    /// the representable range of [`Duration`].
+    #[must_use]
+    #[inline]
+    pub fn try_from_times(current: Time<f64>, base: Time<f64>) -> Option<Self> {
+        let current = Duration::try_from_secs_f64(current.into_base()).ok()?;
+        let base = Duration::try_from_secs_f64(base.into_base()).ok()?;
+        Some(Self { current, base })
+    }
 }
 
 /// Next adaptive wait after a step that reclaimed `freed` bytes.
@@ -121,6 +150,7 @@ mod tests {
     use super::{DecayInterval, next_decay_interval};
     use core::time::Duration;
     use mnemosyne_core::ReclaimedBytes;
+    use mnemosyne_core::quantity::Time;
 
     fn next_ms(current: u64, base: u64, freed: usize) -> u64 {
         next_decay_interval(
@@ -152,5 +182,38 @@ mod tests {
         assert_eq!(next_ms(2_500, 10_000, active), 2_500);
         assert_eq!(next_ms(1, 1, active), 1);
         assert_eq!(next_ms(20_000, 10_000, 1), 10_000);
+    }
+
+    #[test]
+    fn decay_interval_round_trips_aequitas_time_including_sub_millisecond() {
+        for interval in [
+            DecayInterval {
+                current: Duration::ZERO,
+                base: Duration::ZERO,
+            },
+            DecayInterval {
+                current: Duration::from_secs(10),
+                base: Duration::from_millis(250),
+            },
+            DecayInterval {
+                current: Duration::from_micros(250),
+                base: Duration::from_nanos(500),
+            },
+        ] {
+            assert_eq!(
+                DecayInterval::try_from_times(interval.current_time(), interval.base_time()),
+                Some(interval)
+            );
+        }
+    }
+
+    #[test]
+    fn decay_interval_rejects_negative_nan_and_infinite_times() {
+        let valid = Time::from_base(1.0);
+        for invalid in [-0.001, -1.0, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            let bad = Time::from_base(invalid);
+            assert_eq!(DecayInterval::try_from_times(bad, valid), None);
+            assert_eq!(DecayInterval::try_from_times(valid, bad), None);
+        }
     }
 }

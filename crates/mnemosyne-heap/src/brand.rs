@@ -8,4 +8,4 @@ pub use block::BrandedBlock;
 pub use branded_cell::BrandedCell;
 pub use melinoe::InvariantLifetime;
 pub use melinoe::sync::{SyncRegionToken, ThreadLocalToken};
-pub use scopes::{scope, sync_scope};
+pub use scopes::{scope, scope_bulk, sync_scope};

@@ -7,6 +7,7 @@
 //! snapshot through [`backend_memory_stats`] and [`BackendMemoryStats`].
 
 use core::sync::atomic::{AtomicUsize, Ordering};
+use mnemosyne_core::quantity::{Byte, Information, IntegerUnitError};
 
 static CURRENT_MAPPED_BYTES: AtomicUsize = AtomicUsize::new(0);
 static PEAK_MAPPED_BYTES: AtomicUsize = AtomicUsize::new(0);
@@ -89,6 +90,68 @@ pub struct BackendMemoryStats {
     /// Linux under Miri), the same way `page_reset_calls` stays zero where
     /// `page_reset` is unsupported.
     pub hugepage_hint_calls: usize,
+}
+
+impl BackendMemoryStats {
+    /// Returns [`Self::current_mapped_bytes`] as an exact [`Information<usize>`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`IntegerUnitError::Overflow`] if `current_mapped_bytes * 8` overflows `usize`.
+    #[inline]
+    pub fn current_mapped_info(&self) -> Result<Information<usize>, IntegerUnitError> {
+        Information::<usize>::try_from_unit::<Byte>(self.current_mapped_bytes)
+    }
+
+    /// Returns [`Self::peak_mapped_bytes`] as an exact [`Information<usize>`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`IntegerUnitError::Overflow`] if `peak_mapped_bytes * 8` overflows `usize`.
+    #[inline]
+    pub fn peak_mapped_info(&self) -> Result<Information<usize>, IntegerUnitError> {
+        Information::<usize>::try_from_unit::<Byte>(self.peak_mapped_bytes)
+    }
+
+    /// Returns [`Self::page_reset_bytes`] as an exact [`Information<usize>`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`IntegerUnitError::Overflow`] if `page_reset_bytes * 8` overflows `usize`.
+    #[inline]
+    pub fn page_reset_info(&self) -> Result<Information<usize>, IntegerUnitError> {
+        Information::<usize>::try_from_unit::<Byte>(self.page_reset_bytes)
+    }
+
+    /// Returns [`Self::decommit_bytes`] as an exact [`Information<usize>`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`IntegerUnitError::Overflow`] if `decommit_bytes * 8` overflows `usize`.
+    #[inline]
+    pub fn decommit_info(&self) -> Result<Information<usize>, IntegerUnitError> {
+        Information::<usize>::try_from_unit::<Byte>(self.decommit_bytes)
+    }
+
+    /// Returns [`Self::guard_install_bytes`] as an exact [`Information<usize>`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`IntegerUnitError::Overflow`] if `guard_install_bytes * 8` overflows `usize`.
+    #[inline]
+    pub fn guard_install_info(&self) -> Result<Information<usize>, IntegerUnitError> {
+        Information::<usize>::try_from_unit::<Byte>(self.guard_install_bytes)
+    }
+
+    /// Returns [`Self::purged_bytes`] as an exact [`Information<usize>`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`IntegerUnitError::Overflow`] if `purged_bytes * 8` overflows `usize`.
+    #[inline]
+    pub fn purged_info(&self) -> Result<Information<usize>, IntegerUnitError> {
+        Information::<usize>::try_from_unit::<Byte>(self.purged_bytes)
+    }
 }
 
 /// Non-generic SSOT for the common (calls += 1, bytes += size) recorder shape.
@@ -378,5 +441,62 @@ mod tests {
         );
         assert_eq!(after.page_reset_calls, before.page_reset_calls);
         assert_eq!(after.unmap_calls, before.unmap_calls);
+    }
+
+    #[test]
+    fn information_accessors_round_trip_exact_bytes() {
+        let stats = BackendMemoryStats {
+            current_mapped_bytes: 16_384,
+            peak_mapped_bytes: 65_536,
+            page_reset_bytes: 8_192,
+            decommit_bytes: 32_768,
+            guard_install_bytes: 4_096,
+            purged_bytes: 12_288,
+            ..BackendMemoryStats::default()
+        };
+        assert_eq!(
+            stats
+                .current_mapped_info()
+                .and_then(Information::<usize>::try_in_unit::<Byte>),
+            Ok(16_384)
+        );
+        assert_eq!(
+            stats
+                .peak_mapped_info()
+                .and_then(Information::<usize>::try_in_unit::<Byte>),
+            Ok(65_536)
+        );
+        assert_eq!(
+            stats
+                .page_reset_info()
+                .and_then(Information::<usize>::try_in_unit::<Byte>),
+            Ok(8_192)
+        );
+        assert_eq!(
+            stats
+                .decommit_info()
+                .and_then(Information::<usize>::try_in_unit::<Byte>),
+            Ok(32_768)
+        );
+        assert_eq!(
+            stats
+                .guard_install_info()
+                .and_then(Information::<usize>::try_in_unit::<Byte>),
+            Ok(4_096)
+        );
+        assert_eq!(
+            stats
+                .purged_info()
+                .and_then(Information::<usize>::try_in_unit::<Byte>),
+            Ok(12_288)
+        );
+        let overflow = BackendMemoryStats {
+            current_mapped_bytes: (usize::MAX / 8).saturating_add(1),
+            ..BackendMemoryStats::default()
+        };
+        assert_eq!(
+            overflow.current_mapped_info(),
+            Err(IntegerUnitError::Overflow)
+        );
     }
 }

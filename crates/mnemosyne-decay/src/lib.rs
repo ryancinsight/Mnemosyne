@@ -32,7 +32,8 @@ mod orphan;
 mod state;
 
 pub use control::{
-    decay_step, decay_step_generation, init_decay_engine, request_decay_step,
-    wait_for_decay_shutdown, wait_for_decay_step,
+    decay_step, decay_step_for_policy, decay_step_generation, decay_step_if_signaled,
+    decay_step_with_warm, init_decay_engine, request_decay_step, wait_for_decay_shutdown,
+    wait_for_decay_step,
 };
 pub use engine::{DecayInterval, next_decay_interval};

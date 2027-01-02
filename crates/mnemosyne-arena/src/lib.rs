@@ -16,7 +16,8 @@ pub mod segment;
 
 pub use arena::{
     HugeAllocation, allocate_large_or_huge, allocate_large_or_huge_on_node,
-    allocate_large_or_huge_with_freshness, deallocate_large_or_huge,
+    allocate_large_or_huge_request, allocate_large_or_huge_with_freshness,
+    deallocate_large_or_huge,
 };
 pub use numa::{bind_segment_to_numa_node, current_numa_node};
 pub use scratch::{
@@ -27,8 +28,9 @@ pub use segment::{
     AcquiredSegment, ArenaMemoryStats, GlobalHugePool, GlobalSegmentPool, HasSegmentPool,
     HugePoolStats, MAX_RETAINED_SEGMENTS, SEGMENT_MAPPING_SIZE, SegmentPoolStats, acquire_segment,
     allocate_segment, arena_memory_stats, deallocate_segment, deallocate_segment_counted,
-    purge_segment_pool, purge_segment_pool_counted, purge_segment_pool_with_warm,
-    reset_segment_pool, try_deallocate_segment,
+    decay_two_tier_segment_pool, purge_segment_pool, purge_segment_pool_counted,
+    purge_segment_pool_with_warm, purge_segment_pool_with_warm_counted, reset_segment_pool,
+    try_deallocate_segment,
 };
 // The item is deprecated, so every path to it warns its callers; re-exporting
 // it is what keeps the old path alive until Mnemosyne 0.19.0.

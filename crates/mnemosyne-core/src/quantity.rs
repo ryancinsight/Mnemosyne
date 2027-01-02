@@ -13,7 +13,7 @@
 
 mod information;
 
-pub use information::{Byte, Information, IntegerUnitError};
+pub use information::{Byte, Information, IntegerUnitError, Time};
 
 use core::fmt;
 
@@ -81,6 +81,11 @@ budget_bytes!(ActivationBytes, usize, "Activation storage per tile.");
 budget_bytes!(WeightBytes, usize, "Weight storage per tile.");
 budget_bytes!(ScratchBytes, usize, "Scratch storage per tile.");
 budget_bytes!(TileBytes, usize, "Combined SRAM footprint of one tile.");
+budget_bytes!(
+    DecommittedTailBytes,
+    usize,
+    "Bytes decommitted from the tail of a huge mapping."
+);
 
 /// Reported SRAM capacity per compute unit. The absence of a reading
 /// occupies the zero niche, preserving both the planner and allocator layouts.
