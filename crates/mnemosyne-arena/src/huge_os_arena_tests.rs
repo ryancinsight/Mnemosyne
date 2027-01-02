@@ -102,6 +102,7 @@ impl HasSegmentPool for MockHugeOsPageBackend {
 
 #[test]
 fn huge_os_page_arena_carves_disjoint_pinned_segments_and_releases_once() {
+    let _guard = OPTIONS_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
     assert_eq!(HUGE_PAGE_1G_BYTES, 1 << 30);
     assert!(HugeOsPageArena::<MockHugeOsPageBackend>::try_reserve(0).is_none());
     assert!(HugeOsPageArena::<MockHugeOsPageBackend>::try_reserve(usize::MAX).is_none());
