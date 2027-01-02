@@ -156,12 +156,25 @@ unsafe fn do_local_free_internal_raw<B: HasSegmentPool>(
     }
 
     // SAFETY: `block` points to a valid block in `page`; writing its embedded
-    // next pointer reinitializes the free-list link.
+    // next pointer reinitializes the free-list link. Honor the page's recorded
+    // randomization flag even on Full->Active and Active->Empty transitions.
     unsafe {
-        (*block).set_next_dynamic((*page).free, encrypted, cookie);
+        let randomized =
+            Segment::page_randomized(segment, page_index) || (*page).secondary_free.is_some();
+        if !randomized {
+            (*block).set_next_dynamic((*page).free, encrypted, cookie);
+            (*page).free = Some(NonNull::new_unchecked(block));
+        } else {
+            let count_usize = usize::try_from((*page).alloc_count).unwrap_or(usize::MAX);
+            let (current_head, use_secondary) = Page::choose_push_head(page, count_usize, true);
+            (*block).set_next_dynamic(current_head, encrypted, cookie);
+            if use_secondary {
+                (*page).secondary_free = Some(NonNull::new_unchecked(block));
+            } else {
+                (*page).free = Some(NonNull::new_unchecked(block));
+            }
+        }
     }
-    // SAFETY: `block` is non-null (allocator invariant confirmed above).
-    unsafe { (*page).free = Some(NonNull::new_unchecked(block)) };
 
     // SAFETY: same triple contract as above; the decrement updates occupancy.
     let becomes_empty = unsafe {

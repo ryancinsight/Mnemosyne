@@ -255,12 +255,31 @@ pub unsafe fn thread_realloc<
                 // holds full `LocalAllocatorSlot` provenance and allocator is
                 // at offset 0.
                 let alloc = unsafe { &mut *(owner_slot as *mut ThreadAllocator<B>) };
-                // SAFETY: `segment` owns the free-list encoding and page
-                // randomization bits, so a standard-policy caller may still
-                // need to allocate/free under the owning hardened mode.
+                // SAFETY: `segment` owns the free-list encoding and per-page
+                // randomization bit. Determine the owning TLS slot's policy
+                // from `owner_slot` (NOT `page_randomized`, which may be `true`
+                // on an adopted `SecurePolicy` orphan page owned by a
+                // `StandardPolicy` slot) so destination allocations stay in
+                // the owning slot's mode while frees preserve `page_randomized`.
                 let encrypted = unsafe { Segment::free_list_encrypted(segment) };
-                let allocated =
-                    unsafe { alloc.alloc_class_for_mode::<P>(class, encrypted, owner_slot) };
+                let page_randomized = unsafe { Segment::page_randomized(segment, page_index) };
+                let same_policy_slot = core::ptr::eq(owner_slot, slot_ptr);
+                let owner_randomized = if same_policy_slot {
+                    P::RANDOMIZE_ALLOCATION
+                } else {
+                    encrypted
+                        || !core::ptr::eq(
+                            owner_slot,
+                            B::get_allocator_ptr_raw_for_encryption::<false>(),
+                        )
+                };
+                // SAFETY: `alloc` is exclusively borrowed for `owner_slot`
+                // (`is_allocating` raised), `class` is a valid small size-class
+                // index, and `(encrypted, owner_randomized)` matches the owning
+                // TLS slot's policy.
+                let allocated = unsafe {
+                    alloc.alloc_class_for_mode::<P>(class, encrypted, owner_randomized, owner_slot)
+                };
                 new_ptr = allocated;
                 if !new_ptr.is_null() {
                     crate::bin_stats::record_alloc_with_size(class, new_adjusted);
@@ -308,8 +327,7 @@ pub unsafe fn thread_realloc<
                         let block = ptr as *mut Block;
                         let page_free = (*page).free;
                         let page_alloc_count = (*page).alloc_count;
-                        let randomized = (P::RANDOMIZE_ALLOCATION && encrypted)
-                            || (*page).secondary_free.is_some();
+                        let randomized = page_randomized || (*page).secondary_free.is_some();
                         if page_alloc_count == 0 {
                             mnemosyne_core::abort::abort_on_corruption(
                                 "realloc: page has no live allocations (double free)",
@@ -334,9 +352,11 @@ pub unsafe fn thread_realloc<
                             // old block, `cookie` is `page`'s encryption
                             // cookie (`0` when `!encrypted`), and
                             // `page_alloc_count` is its live count (`>= 1`);
-                            // dispatch on the segment's owning policy so
-                            // cross-policy Windows calls match `alloc_class`.
-                            if encrypted == P::ENABLE_FREE_LIST_ENCRYPTION {
+                            // dispatch on the owning TLS slot's policy so
+                            // cross-policy Windows calls match `alloc_class_for_mode`.
+                            if encrypted == P::ENABLE_FREE_LIST_ENCRYPTION
+                                && owner_randomized == P::RANDOMIZE_ALLOCATION
+                            {
                                 crate::free_helpers::commit_in_place_free::<P>(
                                     block,
                                     page,
@@ -351,6 +371,12 @@ pub unsafe fn thread_realloc<
                                 >(
                                     block, page, cookie, true, page_alloc_count, randomized
                                 );
+                            } else if owner_randomized {
+                                crate::free_helpers::commit_in_place_free::<
+                                    mnemosyne_core::policy::SecurePolicy,
+                                >(
+                                    block, page, 0, false, page_alloc_count, randomized
+                                );
                             } else {
                                 crate::free_helpers::commit_in_place_free::<
                                     mnemosyne_core::policy::StandardPolicy,
@@ -361,15 +387,24 @@ pub unsafe fn thread_realloc<
                         } else {
                             // SAFETY: `block` belongs to `page` in `segment`
                             // at `page_index`, and `alloc` owns them —
-                            // dispatch on the segment's owning policy. `page`
+                            // dispatch on the owning TLS slot's policy. `page`
                             // retains full segment provenance.
-                            let _became_empty = if encrypted == P::ENABLE_FREE_LIST_ENCRYPTION {
+                            let _became_empty = if encrypted == P::ENABLE_FREE_LIST_ENCRYPTION
+                                && owner_randomized == P::RANDOMIZE_ALLOCATION
+                            {
                                 crate::free::do_local_free_internal_policy::<P, B>(
                                     alloc, block, page, segment, page_index,
                                 )
                             } else if encrypted {
                                 crate::free::do_local_free_internal_policy::<
                                     mnemosyne_core::policy::HardenedPolicy,
+                                    B,
+                                >(
+                                    alloc, block, page, segment, page_index
+                                )
+                            } else if owner_randomized {
+                                crate::free::do_local_free_internal_policy::<
+                                    mnemosyne_core::policy::SecurePolicy,
                                     B,
                                 >(
                                     alloc, block, page, segment, page_index

@@ -400,7 +400,7 @@ dependencies = [
 
 [[package]]
 name = "mnemosyne-heap"
-version = "0.14.3"
+version = "0.14.4"
 dependencies = [
  "melinoe",
  "mnemosyne-arena",
@@ -414,7 +414,7 @@ dependencies = [
 
 [[package]]
 name = "mnemosyne-local"
-version = "0.14.3"
+version = "0.14.4"
 dependencies = [
  "melinoe",
  "mnemosyne-arena",
@@ -443,7 +443,7 @@ dependencies = [
 
 [[package]]
 name = "mnemosyne-memory-core"
-version = "0.9.4"
+version = "0.9.5"
 dependencies = [
  "aequitas",
  "libc",

@@ -177,25 +177,47 @@ impl Page {
             );
         }
 
-        // SAFETY: `page` is valid initialized page metadata; `last` is the
-        // validated tail node of the drained chain (in bounds of the page and
-        // aligned), so splicing the existing free list onto it is a valid,
-        // owner-exclusive write of a `Block` this thread now owns.
+        // SAFETY: `page` is valid initialized page metadata; every node in the
+        // drained chain was validated above (in bounds of the page and aligned),
+        // so linking onto the page-local free list(s) is an owner-exclusive
+        // write of blocks this thread now owns.
         unsafe {
-            let randomized = randomized || (*page).secondary_free.is_some();
-            let (existing, use_secondary) = Page::choose_free_head(page, new_count, randomized);
-            if existing.is_none() {
-                if use_secondary {
-                    (*page).secondary_free = Some(block);
-                } else {
-                    (*page).free = Some(block);
+            let randomized = randomized
+                || Segment::page_randomized(segment, page_index)
+                || (*page).secondary_free.is_some();
+            if randomized && count >= 2 {
+                // Split multi-block remote reclaims across `free` and
+                // `secondary_free` so randomized pages (`SecurePolicy` and
+                // `HardenedPolicy`) maintain dual-list entropy across remote
+                // reclaim batches even after initial `secondary_free` drains.
+                let mut curr = Some(block);
+                let mut step = new_count;
+                while let Some(node) = curr {
+                    curr = (*node.as_ptr()).get_next_dynamic(encrypted, cookie);
+                    let (existing, use_secondary) = Page::choose_push_head(page, step, true);
+                    (*node.as_ptr()).set_next_dynamic(existing, encrypted, cookie);
+                    if use_secondary {
+                        (*page).secondary_free = Some(node);
+                    } else {
+                        (*page).free = Some(node);
+                    }
+                    step = step.wrapping_add(1);
                 }
             } else {
-                (*last.as_ptr()).set_next_dynamic(existing, encrypted, cookie);
-                if use_secondary {
-                    (*page).secondary_free = Some(block);
+                let (existing, use_secondary) = Page::choose_push_head(page, new_count, randomized);
+                if existing.is_none() {
+                    if use_secondary {
+                        (*page).secondary_free = Some(block);
+                    } else {
+                        (*page).free = Some(block);
+                    }
                 } else {
-                    (*page).free = Some(block);
+                    (*last.as_ptr()).set_next_dynamic(existing, encrypted, cookie);
+                    if use_secondary {
+                        (*page).secondary_free = Some(block);
+                    } else {
+                        (*page).free = Some(block);
+                    }
                 }
             }
         }
@@ -220,7 +242,9 @@ impl Page {
     ) -> usize {
         // SAFETY: forwarded from this function's contract.
         let page = unsafe { Self::page_in_segment(segment, page_index) };
-        let randomized = unsafe { (*page).secondary_free.is_some() };
+        let randomized = unsafe {
+            Segment::page_randomized(segment, page_index) || (*page).secondary_free.is_some()
+        };
         unsafe {
             Self::reclaim_thread_free_if_present_in_segment_with_randomized(
                 segment, page_index, encrypted, randomized,
@@ -285,7 +309,9 @@ impl Page {
         // remote-free chain is encoded.
         let page = unsafe { Self::page_in_segment(segment, page_index) };
         let encrypted = unsafe { Segment::free_list_encrypted(segment) };
-        let randomized = unsafe { (*page).secondary_free.is_some() };
+        let randomized = unsafe {
+            Segment::page_randomized(segment, page_index) || (*page).secondary_free.is_some()
+        };
         unsafe {
             Self::reclaim_thread_free_if_present_in_segment_with_randomized(
                 segment, page_index, encrypted, randomized,
@@ -313,9 +339,11 @@ impl Page {
         // SAFETY: `segment` is live; `free_list_encrypted` reads only its
         // initialization-time mode bit.
         let encrypted = unsafe { Segment::free_list_encrypted(segment) };
-        // SAFETY: `page` is the live page projected above; `secondary_free` is an
-        // initialized field for every allocated page.
-        let randomized = unsafe { (*page).secondary_free.is_some() };
+        // SAFETY: `page` is the live page projected above; `page_randomized`
+        // and `secondary_free` are initialized owner-only fields.
+        let randomized = unsafe {
+            Segment::page_randomized(segment, page_index) || (*page).secondary_free.is_some()
+        };
         // SAFETY: forwarded from the caller's contract.
         unsafe { Self::reclaim_thread_free_in_segment(segment, page_index, encrypted, randomized) }
     }

@@ -82,7 +82,7 @@ pub unsafe fn commit_in_place_free<P: mnemosyne_core::policy::AllocPolicy>(
             (*page).free = Some(NonNull::new_unchecked(block));
         } else {
             let count_usize = usize::try_from(page_alloc_count).unwrap_or(usize::MAX);
-            let (current_head, use_secondary) = Page::choose_free_head(page, count_usize, true);
+            let (current_head, use_secondary) = Page::choose_push_head(page, count_usize, true);
             (*block).set_next_dynamic(current_head, encrypted, cookie);
             if use_secondary {
                 (*page).secondary_free = Some(NonNull::new_unchecked(block));

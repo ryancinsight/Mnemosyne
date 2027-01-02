@@ -76,6 +76,47 @@ impl Segment {
         unsafe { field.write(value) };
     }
 
+    /// Reads whether `page_index` was initialized with `RANDOMIZE_ALLOCATION`.
+    ///
+    /// Uses a raw-pointer field projection rather than `&self` for the same
+    /// aliasing reason as [`Segment::is_current`].
+    ///
+    /// # Safety
+    ///
+    /// `segment` must point to a live segment header exclusively owned by the
+    /// caller, and `page_index` must be `< PAGES_PER_SEGMENT`.
+    #[inline(always)]
+    pub unsafe fn page_randomized(segment: *const Segment, page_index: usize) -> bool {
+        debug_assert!(page_index < crate::constants::PAGES_PER_SEGMENT);
+        // SAFETY: caller guarantees a live, exclusively-owned segment header;
+        // the projection touches only `page_randomized_mask`.
+        let mask = unsafe { (&raw const (*segment).page_randomized_mask).read() };
+        (mask & (1u32 << page_index)) != 0
+    }
+
+    /// Sets or clears the per-page randomization bit for `page_index`.
+    ///
+    /// # Safety
+    ///
+    /// Same contract as [`Segment::page_randomized`].
+    #[inline(always)]
+    pub unsafe fn set_page_randomized(segment: *mut Segment, page_index: usize, randomized: bool) {
+        debug_assert!(page_index < crate::constants::PAGES_PER_SEGMENT);
+        // SAFETY: caller guarantees a live, exclusively-owned segment header;
+        // the projection touches only `page_randomized_mask`.
+        let field = unsafe { &raw mut (*segment).page_randomized_mask };
+        // SAFETY: `field` addresses the initialized mask field.
+        let mut mask = unsafe { field.read() };
+        let bit = 1u32 << page_index;
+        if randomized {
+            mask |= bit;
+        } else {
+            mask &= !bit;
+        }
+        // SAFETY: exclusive owner write to the initialized mask field.
+        unsafe { field.write(mask) };
+    }
+
     /// Reads the segment's owner identity.
     ///
     /// Takes a raw pointer rather than `&self` on purpose: a reference retags

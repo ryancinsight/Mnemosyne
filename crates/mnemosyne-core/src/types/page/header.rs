@@ -222,6 +222,16 @@ impl Page {
     /// without introducing a heap allocation or entropy dependency in the hot
     /// path.
     ///
+    #[inline(always)]
+    unsafe fn secondary_parity(page: *const Page, alloc_count: usize) -> bool {
+        // SAFETY: caller guarantees `page` is live initialized page metadata.
+        let block_size = unsafe { (*page).block_size }.as_usize();
+        let seed = page.addr()
+            ^ alloc_count.wrapping_mul(PARITY_MULTIPLIER)
+            ^ block_size.wrapping_mul(0xD1B54A35);
+        (seed & 1) != 0
+    }
+
     /// # Safety
     ///
     /// `page` must identify a live, initialized page whose metadata is owned by
@@ -234,18 +244,16 @@ impl Page {
         if unsafe { (*page).secondary_free }.is_none() {
             return false;
         }
-        let block_size = unsafe { (*page).block_size }.as_usize();
-        let seed = page.addr()
-            ^ alloc_count.wrapping_mul(PARITY_MULTIPLIER)
-            ^ block_size.wrapping_mul(0xD1B54A35);
-        (seed & 1) != 0
+        // SAFETY: forwarded from this function's contract.
+        unsafe { Self::secondary_parity(page, alloc_count) }
     }
 
-    /// Returns the policy-specific active free-list head for `page`.
+    /// Returns the policy-specific active free-list head for popping from `page`.
     ///
     /// The decision is centralized here so the allocator keeps one SSOT for the
     /// random-preserve policy instead of reimplementing the same parity check in
-    /// the free/reclaim paths.
+    /// allocation paths. Because pops require a non-empty head, `secondary_free`
+    /// is selected only when it currently holds at least one block.
     ///
     /// # Safety
     /// `page` must point at live, initialized page metadata and stay live for
@@ -267,6 +275,37 @@ impl Page {
             && has_secondary
             && (unsafe { (*page).free }.is_none()
                 || unsafe { Self::prefer_secondary_free(page, alloc_count) });
+        let head = if use_secondary {
+            unsafe { (*page).secondary_free }
+        } else {
+            unsafe { (*page).free }
+        };
+        (head, use_secondary)
+    }
+
+    /// Returns the target free-list head for pushing a freed or reclaimed block
+    /// onto `page`.
+    ///
+    /// Unlike [`Self::choose_free_head`] (which must pick a non-empty list for
+    /// pops), pushes on a randomized page select between `free` and
+    /// `secondary_free` by parity even when `secondary_free` is currently
+    /// `None`, so `secondary_free` is continuously re-populated after initial
+    /// exhaustion rather than permanently degrading to deterministic LIFO.
+    ///
+    /// # Safety
+    ///
+    /// Same contract as [`Self::choose_free_head`].
+    #[inline(always)]
+    pub unsafe fn choose_push_head(
+        page: *mut Page,
+        alloc_count: usize,
+        randomized: bool,
+    ) -> (Option<NonNull<Block>>, bool) {
+        // SAFETY: `page` is live initialized page metadata per this function's
+        // contract.
+        let has_secondary = unsafe { (*page).secondary_free }.is_some();
+        let randomized = randomized || has_secondary;
+        let use_secondary = randomized && unsafe { Self::secondary_parity(page, alloc_count) };
         let head = if use_secondary {
             unsafe { (*page).secondary_free }
         } else {

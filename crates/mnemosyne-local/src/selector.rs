@@ -216,10 +216,23 @@ macro_rules! impl_local_allocator_selector {
                 OS_TLS_KEY
             );
 
-            // The hardened policy gets a distinct cache so pages owned by the
-            // standard and encrypted policies cannot share one allocator's
-            // active-page lists. The two slots intentionally use the same TLS
-            // provider shape; only the slot identity changes.
+            // Isolate TLS caches by `(ENABLE_FREE_LIST_ENCRYPTION, RANDOMIZE_ALLOCATION)`:
+            // - `(false, false)` (`StandardPolicy`) -> `SelectedTls`
+            // - `(false, true)` (`SecurePolicy`) -> `RandomizedSelectedTls`
+            // - `(true, true)` (`HardenedPolicy`) -> `EncryptedSelectedTls`
+            // Keeping `SecurePolicy` separate from `StandardPolicy` ensures
+            // interleaving them on one thread never shares active-page lists
+            // or strips randomization from `SecurePolicy` pages.
+            __define_tls_slot!(
+                RandomizedSlotAccess,
+                RandomizedSelectedTls,
+                RANDOMIZED_ALLOCATOR_SLOT,
+                RANDOMIZED_CACHED_SLOT_PTR,
+                RANDOMIZED_ALLOCATOR_EXIT_GUARD,
+                RANDOMIZED_QUICK_ALLOCATOR_PTR,
+                RANDOMIZED_OS_TLS_KEY
+            );
+
             __define_tls_slot!(
                 EncryptedSlotAccess,
                 EncryptedSelectedTls,
@@ -231,7 +244,10 @@ macro_rules! impl_local_allocator_selector {
             );
 
             __impl_policy_slot_selection!(mnemosyne_core::policy::StandardPolicy, SelectedTls);
-            __impl_policy_slot_selection!(mnemosyne_core::policy::SecurePolicy, SelectedTls);
+            __impl_policy_slot_selection!(
+                mnemosyne_core::policy::SecurePolicy,
+                RandomizedSelectedTls
+            );
             __impl_policy_slot_selection!(
                 mnemosyne_core::policy::HardenedPolicy,
                 EncryptedSelectedTls
@@ -272,6 +288,8 @@ macro_rules! impl_local_allocator_selector {
                 ) -> Option<R> {
                     if P::ENABLE_FREE_LIST_ENCRYPTION {
                         <EncryptedSelectedTls as $crate::tls::TlsProvider<$backend>>::with_allocator(f)
+                    } else if P::RANDOMIZE_ALLOCATION {
+                        <RandomizedSelectedTls as $crate::tls::TlsProvider<$backend>>::with_allocator(f)
                     } else {
                         <SelectedTls as $crate::tls::TlsProvider<$backend>>::with_allocator(f)
                     }
@@ -287,6 +305,9 @@ macro_rules! impl_local_allocator_selector {
                         // allocator -- which is forwarded unchanged. The branch
                         // only selects which provider owns the thread's cache.
                         unsafe { <EncryptedSelectedTls as $crate::tls::TlsProvider<$backend>>::with_allocator_unguarded(f) }
+                    } else if P::RANDOMIZE_ALLOCATION {
+                        // SAFETY: as in the encrypted branch above.
+                        unsafe { <RandomizedSelectedTls as $crate::tls::TlsProvider<$backend>>::with_allocator_unguarded(f) }
                     } else {
                         // SAFETY: as in the encrypted branch above.
                         unsafe { <SelectedTls as $crate::tls::TlsProvider<$backend>>::with_allocator_unguarded(f) }
@@ -298,6 +319,8 @@ macro_rules! impl_local_allocator_selector {
                     $crate::internal::ensure_options_initialized();
                     if P::ENABLE_FREE_LIST_ENCRYPTION {
                         <EncryptedSelectedTls as $crate::tls::TlsProvider<$backend>>::get_allocator_ptr()
+                    } else if P::RANDOMIZE_ALLOCATION {
+                        <RandomizedSelectedTls as $crate::tls::TlsProvider<$backend>>::get_allocator_ptr()
                     } else {
                         <SelectedTls as $crate::tls::TlsProvider<$backend>>::get_allocator_ptr()
                     }
@@ -307,6 +330,8 @@ macro_rules! impl_local_allocator_selector {
                 fn get_allocator_ptr_raw_for_policy<P: mnemosyne_core::AllocPolicy>() -> *mut core::ffi::c_void {
                     if P::ENABLE_FREE_LIST_ENCRYPTION {
                         <EncryptedSelectedTls as $crate::tls::TlsProvider<$backend>>::get_allocator_ptr_raw()
+                    } else if P::RANDOMIZE_ALLOCATION {
+                        <RandomizedSelectedTls as $crate::tls::TlsProvider<$backend>>::get_allocator_ptr_raw()
                     } else {
                         <SelectedTls as $crate::tls::TlsProvider<$backend>>::get_allocator_ptr_raw()
                     }

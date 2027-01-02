@@ -107,7 +107,7 @@ pub(crate) unsafe fn try_reclaim_and_allocate_dynamic(
 
     // SAFETY: `parent_segment`/`index_in_segment` name this page's parent header.
     let encrypted = unsafe { Segment::free_list_encrypted(segment) };
-    let randomized = randomize && encrypted;
+    let randomized = randomize || unsafe { Segment::page_randomized(segment, page_index) };
     let reclaimed =
         unsafe { Page::reclaim_thread_free_in_segment(segment, page_index, encrypted, randomized) };
     if reclaimed == 0 {
