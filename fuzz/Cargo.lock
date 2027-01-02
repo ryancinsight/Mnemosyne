@@ -163,7 +163,7 @@ dependencies = [
 
 [[package]]
 name = "mnemosyne-backend"
-version = "0.11.2"
+version = "0.11.3"
 dependencies = [
  "libc",
  "mnemosyne-memory-core",
@@ -175,7 +175,7 @@ version = "0.2.1"
 
 [[package]]
 name = "mnemosyne-c-shim"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "libc",
  "mnemosyne-backend",
