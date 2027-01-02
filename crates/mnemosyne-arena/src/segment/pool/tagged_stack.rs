@@ -450,6 +450,20 @@ impl TaggedSegmentStack {
         }
         (head, count, bytes)
     }
+
+    #[inline]
+    pub(crate) fn lock_for_fork(&self) {
+        self.mutation_lock.lock_raw();
+    }
+
+    /// # Safety
+    ///
+    /// Caller must hold `mutation_lock` via [`Self::lock_for_fork`].
+    #[inline]
+    pub(crate) unsafe fn unlock_for_fork(&self) {
+        // SAFETY: forwarded from caller.
+        unsafe { self.mutation_lock.unlock_raw() };
+    }
 }
 
 #[cfg(test)]

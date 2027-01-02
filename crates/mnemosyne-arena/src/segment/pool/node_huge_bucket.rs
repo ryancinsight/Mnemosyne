@@ -219,4 +219,42 @@ impl NodeHugePool {
             global_nodes.value.fetch_and(!node_bit, Ordering::Release);
         }
     }
+
+    pub(super) fn lock_all_for_fork(&self) {
+        for bucket in &self.buckets {
+            bucket.lock_all_for_fork();
+        }
+        self.active_mask_lock.lock_raw();
+    }
+
+    /// # Safety
+    ///
+    /// Caller must hold every bucket stack lock and `active_mask_lock` via
+    /// [`Self::lock_all_for_fork`].
+    pub(super) unsafe fn unlock_all_for_fork(&self) {
+        // SAFETY: exact reverse order of `lock_all_for_fork`.
+        unsafe { self.active_mask_lock.unlock_raw() };
+        for bucket in self.buckets.iter().rev() {
+            // SAFETY: exact reverse order.
+            unsafe { bucket.unlock_all_for_fork() };
+        }
+    }
+}
+
+impl NodeHugeBucket {
+    pub(super) fn lock_all_for_fork(&self) {
+        for stack in &self.stacks {
+            stack.lock_for_fork();
+        }
+    }
+
+    /// # Safety
+    ///
+    /// Caller must hold all band stack locks via [`Self::lock_all_for_fork`].
+    pub(super) unsafe fn unlock_all_for_fork(&self) {
+        for stack in self.stacks.iter().rev() {
+            // SAFETY: exact reverse order of `lock_all_for_fork`.
+            unsafe { stack.unlock_for_fork() };
+        }
+    }
 }

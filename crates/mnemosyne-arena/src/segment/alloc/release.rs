@@ -62,13 +62,33 @@ pub unsafe fn deallocate_segment_counted<B: HasSegmentPool>(segment: *mut Segmen
     }
 
     // SAFETY: The pool declined the segment, so ownership remains here.
+    let unmapped_bytes = unsafe { segment_mapping_size(segment) };
     match unsafe { release_segment_mapping::<B>(segment) } {
-        SegmentRelease::Released => SEGMENT_MAPPING_SIZE,
+        SegmentRelease::Released => unmapped_bytes,
         SegmentRelease::RetainedAfterFailure => {
             // SAFETY: Failed release leaves the segment live and exclusively
             // owned. Returning it to the pool transfers ownership.
             unsafe { B::global_segment_pool().push_unbounded(segment) };
             0
+        }
+    }
+}
+
+/// Returns the original OS mapping size for `segment` (`SEGMENT_SIZE` for
+/// standalone pinned huge-OS-page segments, `SEGMENT_MAPPING_SIZE` otherwise).
+///
+/// # Safety
+///
+/// `segment` must be a live, initialized segment header.
+#[inline]
+unsafe fn segment_mapping_size(segment: *mut Segment) -> usize {
+    // SAFETY: caller guarantees `segment` is live and initialized.
+    unsafe {
+        let raw_ptr = (*segment).raw_alloc_ptr;
+        if Segment::is_pinned_huge_os_page(segment) && raw_ptr == segment.cast::<u8>() {
+            SEGMENT_SIZE
+        } else {
+            SEGMENT_MAPPING_SIZE
         }
     }
 }
@@ -140,7 +160,8 @@ pub unsafe fn release_segment_mapping<B: HasSegmentPool>(segment: *mut Segment) 
     // and deallocate the original OS mapping.
     let released = unsafe {
         let raw_ptr = (*segment).raw_alloc_ptr;
-        crate::mapping::unmap::<B>(raw_ptr, SEGMENT_MAPPING_SIZE)
+        let mapping_size = segment_mapping_size(segment);
+        crate::mapping::unmap::<B>(raw_ptr, mapping_size)
     };
 
     if released {
@@ -257,6 +278,37 @@ impl SegmentChain {
     }
 }
 
+unsafe fn reset_pool_segment<B: HasSegmentPool>(segment: *mut Segment) -> bool {
+    // SAFETY: `segment` is exclusively owned by this sweep pass and unused;
+    // resetting `[segment + ALLOC_PAGE_BYTES, segment + SEGMENT_SIZE)` drops
+    // only user pages while keeping the page-0 header intact.
+    let reset_ptr = unsafe { segment.cast::<u8>().add(ALLOC_PAGE_BYTES) };
+    let reset_size = SEGMENT_SIZE - ALLOC_PAGE_BYTES;
+    let effective_min = mnemosyne_core::options::effective_minimal_purge_size();
+
+    let (applied, zeroed) = if B::SUPPORTS_ZEROING_RESET && reset_size >= effective_min {
+        // SAFETY: exclusive unused user-page range.
+        (unsafe { B::page_zero_reset(reset_ptr, reset_size) }, true)
+    } else if B::SUPPORTS_DECOMMIT && B::DECOMMIT_ZEROES_ON_RECOMMIT {
+        // SAFETY: exclusive unused user-page range; zeroed bit waits for commit.
+        (unsafe { B::decommit(reset_ptr, reset_size) }, false)
+    } else if B::SUPPORTS_PAGE_RESET {
+        // SAFETY: exclusive unused user-page range; non-zeroing reset clears zeroed bit.
+        (unsafe { B::page_reset(reset_ptr, reset_size) }, false)
+    } else {
+        (false, false)
+    };
+
+    if applied {
+        // SAFETY: `segment` is exclusively owned by this sweep pass.
+        unsafe {
+            (*segment).page_reset_mask = !1_u32;
+            (*segment).page_zeroed_mask = if zeroed { !1_u32 } else { 0 };
+        }
+    }
+    applied
+}
+
 unsafe fn purge_segment_pool_impl<B: HasSegmentPool>(
     warm_threshold: usize,
     reset_warm: bool,
@@ -275,18 +327,17 @@ unsafe fn purge_segment_pool_impl<B: HasSegmentPool>(
             let segment = head;
             // SAFETY: segment is exclusively owned by this sweep.
             head = unsafe { load_next_segment(segment) };
+            // Pinned huge-OS-page segments opt out of purging and resetting and
+            // do not consume normal warm-retention slots.
+            // SAFETY: `segment` is exclusively owned by this sweep.
+            if unsafe { Segment::is_pinned_huge_os_page(segment) } {
+                // SAFETY: segment is exclusively owned; linked into `repush`.
+                unsafe { repush.push_front(segment) };
+                continue;
+            }
             if kept < warm_threshold {
-                if reset_warm && B::SUPPORTS_PAGE_RESET {
-                    // SAFETY: `segment` is exclusively owned by this sweep and
-                    // unused; resetting `[segment + ALLOC_PAGE_BYTES, segment + SEGMENT_SIZE)`
-                    // drops only user pages while keeping the page-0 header intact.
-                    unsafe {
-                        let reset_ptr = segment.cast::<u8>().add(ALLOC_PAGE_BYTES);
-                        let reset_size = SEGMENT_SIZE - ALLOC_PAGE_BYTES;
-                        if B::page_reset(reset_ptr, reset_size) {
-                            reset_count += 1;
-                        }
-                    }
+                if reset_warm && unsafe { reset_pool_segment::<B>(segment) } {
+                    reset_count += 1;
                 }
                 // SAFETY: segment is exclusively owned; linked into `repush`
                 // and returned in one lock acquisition below.
@@ -349,7 +400,7 @@ unsafe fn purge_segment_pool_impl<B: HasSegmentPool>(
 /// initialized mappings, and that no concurrent allocations are attempting to
 /// read/write the pages of the segments while they are being reset.
 pub unsafe fn reset_segment_pool<B: HasSegmentPool>() {
-    if !B::SUPPORTS_PAGE_RESET {
+    if !B::SUPPORTS_PAGE_RESET && !B::SUPPORTS_ZEROING_RESET && !B::SUPPORTS_DECOMMIT {
         B::global_segment_pool().record_reset(0);
         return;
     }
@@ -367,24 +418,16 @@ pub unsafe fn reset_segment_pool<B: HasSegmentPool>() {
         let mut repush = SegmentChain::new();
         while !head.is_null() {
             let segment = head;
-            // SAFETY: `segment` is a node of the chain `take_all` atomically
-            // detached from this pool, so it is a valid, exclusively-owned
-            // `Segment`.
-            // `next` is read before the links are cleared. Per this function's
-            // contract the segment is unused, so resetting
-            // `[segment + ALLOC_PAGE_BYTES, segment + SEGMENT_SIZE)` — its user pages,
-            // never the page-0 header — discards no live data, and pushing it
-            // back keeps it cached for reuse.
             // SAFETY: segment is exclusively owned by this sweep.
             head = unsafe { load_next_segment(segment) };
-            unsafe {
-                let reset_ptr = segment.cast::<u8>().add(ALLOC_PAGE_BYTES);
-                let reset_size = SEGMENT_SIZE - ALLOC_PAGE_BYTES;
-                if B::page_reset(reset_ptr, reset_size) {
-                    reset_count += 1;
-                }
-                repush.push_front(segment);
+            // SAFETY: `segment` is exclusively owned by this sweep.
+            if !unsafe { Segment::is_pinned_huge_os_page(segment) }
+                && unsafe { reset_pool_segment::<B>(segment) }
+            {
+                reset_count += 1;
             }
+            // SAFETY: `segment` is exclusively owned by this sweep.
+            unsafe { repush.push_front(segment) };
         }
         if repush.len > 0 {
             // SAFETY: `repush` is a valid, exclusively-owned chain of `repush.len`

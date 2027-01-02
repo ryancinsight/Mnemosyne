@@ -2,6 +2,18 @@ use core::ptr::NonNull;
 use mnemosyne_core::policy::AllocPolicy;
 use mnemosyne_core::types::{Block, Page, Segment, try_pop_bump_block_when_lists_empty};
 
+/// Known zero-initialization state of a freshly carved small block.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum BlockZeroState {
+    /// Block contents are arbitrary and must be zeroed in full when requested.
+    Dirty,
+    /// Entire block was carved from a fresh or OS-zero-reset bump page.
+    CleanAll,
+    /// Bytes past `Block::FREE_LIST_HEADER_BYTES` are zeroed; only the inline
+    /// free-list link/canary prefix must be cleared.
+    CleanExceptFreeHeader,
+}
+
 /// Allocates one block from a page-local free list or from that page's lazy
 /// bump range. Returns `None` when the page has no local free block and no
 /// uninitialized block remaining.
@@ -12,8 +24,23 @@ use mnemosyne_core::types::{Block, Page, Segment, try_pop_bump_block_when_lists_
 #[inline(always)]
 pub unsafe fn try_allocate_page_local<P: AllocPolicy>(page: *mut Page) -> Option<NonNull<Block>> {
     // SAFETY: forwarded.
+    unsafe { try_allocate_page_local_with_zero_state::<P>(page).map(|(block, _)| block) }
+}
+
+/// Like [`try_allocate_page_local`], also returning the block's proven
+/// [`BlockZeroState`] so `alloc_zeroed` / `SecurePolicy` can skip redundant
+/// zeroing on fresh or OS-zero-reset pages.
+///
+/// # Safety
+///
+/// Same contract as [`try_allocate_page_local`].
+#[inline(always)]
+pub(crate) unsafe fn try_allocate_page_local_with_zero_state<P: AllocPolicy>(
+    page: *mut Page,
+) -> Option<(NonNull<Block>, BlockZeroState)> {
+    // SAFETY: forwarded.
     unsafe {
-        try_allocate_page_local_dynamic(
+        try_allocate_page_local_dynamic_with_zero_state(
             page,
             P::ENABLE_FREE_LIST_ENCRYPTION,
             P::RANDOMIZE_ALLOCATION,
@@ -32,6 +59,24 @@ pub(crate) unsafe fn try_allocate_page_local_dynamic(
     enable_encryption: bool,
     randomize: bool,
 ) -> Option<NonNull<Block>> {
+    // SAFETY: forwarded.
+    unsafe {
+        try_allocate_page_local_dynamic_with_zero_state(page, enable_encryption, randomize)
+            .map(|(block, _)| block)
+    }
+}
+
+/// Non-generic SSOT returning both the popped block and its [`BlockZeroState`].
+///
+/// # Safety
+///
+/// Same contract as `try_allocate_page_local`.
+#[inline(always)]
+pub(crate) unsafe fn try_allocate_page_local_dynamic_with_zero_state(
+    page: *mut Page,
+    enable_encryption: bool,
+    randomize: bool,
+) -> Option<(NonNull<Block>, BlockZeroState)> {
     // SAFETY: caller guarantees `page` identifies a live page it owns.
     unsafe {
         if !randomize && (*page).free.is_some() {
@@ -41,18 +86,36 @@ pub(crate) unsafe fn try_allocate_page_local_dynamic(
             } else {
                 (*page).alloc_count = ((*page).alloc_count as usize + 1) as u32;
             }
-            return Some(block);
+            return Some((block, BlockZeroState::Dirty));
         }
         if (*page).free.is_none() && (*page).secondary_free.is_none() {
             let block = try_pop_bump_block_when_lists_empty(page)?;
+            let seg = Page::parent_segment_of(page);
+            let idx = (*page).index_in_segment();
+            let zero_state = if ((*seg).page_zeroed_mask & (1_u32 << idx)) != 0 {
+                BlockZeroState::CleanAll
+            } else {
+                BlockZeroState::Dirty
+            };
             if (*page).alloc_count == 0 {
                 Page::increment_alloc_count(page);
             } else {
                 (*page).alloc_count = ((*page).alloc_count as usize + 1) as u32;
             }
-            return Some(block);
+            return Some((block, zero_state));
         }
         let block = Page::pop_from_free_list_dynamic(page, enable_encryption, randomize);
+        let zero_state = if randomize {
+            let seg = Page::parent_segment_of(page);
+            let idx = (*page).index_in_segment();
+            if ((*seg).page_zeroed_mask & (1_u32 << idx)) != 0 {
+                BlockZeroState::CleanExceptFreeHeader
+            } else {
+                BlockZeroState::Dirty
+            }
+        } else {
+            BlockZeroState::Dirty
+        };
         if (*page).alloc_count == 0 {
             // SAFETY: `page` is a live, exclusively-owned page; `increment_alloc_count`
             // derives the parent segment and index internally.
@@ -60,7 +123,7 @@ pub(crate) unsafe fn try_allocate_page_local_dynamic(
         } else {
             (*page).alloc_count = ((*page).alloc_count as usize + 1) as u32;
         }
-        Some(block)
+        Some((block, zero_state))
     }
 }
 

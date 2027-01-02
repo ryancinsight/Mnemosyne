@@ -315,3 +315,109 @@ fn concurrent_remote_free_page_marks_on_same_page_have_single_edge_winner() {
         assert_eq!(wake.mask(), 0);
     });
 }
+
+/// Faithful 2-word reduction combining `AtomicFreeList`'s head CAS protocol
+/// with `RemoteFreePagesProtocol`'s segment wake bit.
+///
+/// Mirrors the exact sequence executed by remote frees (`push` returning
+/// `was_empty`, then conditional `mark`) and the owning allocator (`mask` check
+/// -> `take` before `pop_all`).
+struct CombinedWakeQueue {
+    head: mnemosyne_core::loom_shim::AtomicUsize,
+    wake: RemoteFreePagesProtocol,
+}
+
+impl CombinedWakeQueue {
+    const PTR_BITS: u32 = 48;
+    const PTR_MASK: usize = (1_usize << Self::PTR_BITS) - 1;
+    const COUNT_WRAP_MASK: usize = (1_usize << (usize::BITS - Self::PTR_BITS)) - 1;
+
+    fn new() -> Self {
+        Self {
+            head: mnemosyne_core::loom_shim::AtomicUsize::new(0),
+            wake: RemoteFreePagesProtocol::new(),
+        }
+    }
+
+    /// Mirrors `push_located_returning_was_empty` followed by conditional
+    /// `Segment::mark_remote_free_page`.
+    fn push_and_signal(&self, token: usize, page_index: usize) {
+        use mnemosyne_core::loom_shim::Ordering;
+        let mut current = self.head.load(Ordering::Relaxed);
+        let was_empty = loop {
+            let empty = (current & Self::PTR_MASK) == 0;
+            let next_count = ((current >> Self::PTR_BITS) + 1) & Self::COUNT_WRAP_MASK;
+            let next_val = (next_count << Self::PTR_BITS) | token;
+            match self.head.compare_exchange_weak(
+                current,
+                next_val,
+                Ordering::Release,
+                Ordering::Relaxed,
+            ) {
+                Ok(_) => break empty,
+                Err(actual) => current = actual,
+            }
+        };
+        if was_empty {
+            let _ = self.wake.mark(page_index);
+        }
+    }
+
+    /// Mirrors `Page::reclaim_thread_free_in_segment`: check wake bit, clear
+    /// before `pop_all`, and return the drained count.
+    fn drain_if_signaled(&self, page_index: usize) -> usize {
+        use mnemosyne_core::loom_shim::Ordering;
+        let bit = 1_u64 << page_index;
+        if (self.wake.mask() & bit) == 0 {
+            return 0;
+        }
+        let _ = self.wake.take(page_index);
+        let val = self.head.swap(0, Ordering::Acquire);
+        val >> Self::PTR_BITS
+    }
+
+    fn is_empty(&self) -> bool {
+        use mnemosyne_core::loom_shim::Ordering;
+        (self.head.load(Ordering::Relaxed) & Self::PTR_MASK) == 0
+    }
+}
+
+/// Exhaustively verifies the 2-word `(thread_free, remote_free_pages)` wake
+/// protocol has zero lost wakes and zero lost blocks under two concurrent
+/// remote frees racing with an owner reclaim pass.
+#[test]
+fn combined_free_list_and_wake_bit_lose_zero_wakes_or_blocks() {
+    const PAGE_IDX: usize = 1;
+    loom::model(|| {
+        let queue = Arc::new(CombinedWakeQueue::new());
+
+        let remote_a = {
+            let queue = Arc::clone(&queue);
+            loom::thread::spawn(move || queue.push_and_signal(0x1000, PAGE_IDX))
+        };
+        let remote_b = {
+            let queue = Arc::clone(&queue);
+            loom::thread::spawn(move || queue.push_and_signal(0x2000, PAGE_IDX))
+        };
+        let owner = {
+            let queue = Arc::clone(&queue);
+            loom::thread::spawn(move || queue.drain_if_signaled(PAGE_IDX))
+        };
+
+        remote_a.join().expect("remote_a panicked");
+        remote_b.join().expect("remote_b panicked");
+        let drained_concurrent = owner.join().expect("owner panicked");
+        let drained_followup = queue.drain_if_signaled(PAGE_IDX);
+
+        assert_eq!(
+            drained_concurrent + drained_followup,
+            2,
+            "lost wake or block across combined (thread_free, remote_free_pages) protocol"
+        );
+        assert!(
+            queue.is_empty(),
+            "queue must be empty after wake-driven drains"
+        );
+        assert_eq!(queue.wake.mask(), 0, "wake bit must be cleared");
+    });
+}

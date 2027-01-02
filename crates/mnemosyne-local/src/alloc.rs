@@ -400,9 +400,9 @@ unsafe fn thread_alloc_small_class<
                 let page = page_ptr.as_ptr();
                 // SAFETY: `page` is a valid, exclusively-borrowed page of `class`;
                 // the page-local fast path only touches that page's free list.
-                if let Some(block) =
-                    unsafe { crate::local_alloc::page::try_allocate_page_local::<P>(page) }
-                {
+                if let Some((block, zero_state)) = unsafe {
+                    crate::local_alloc::page::try_allocate_page_local_with_zero_state::<P>(page)
+                } {
                     // SAFETY: `block` is a freshly carved block owned by caller.
                     return unsafe {
                         finalize_small_alloc::<P, ZEROED>(
@@ -410,6 +410,7 @@ unsafe fn thread_alloc_small_class<
                             class,
                             size,
                             adjusted_size,
+                            zero_state,
                         )
                     };
                 }
@@ -428,6 +429,7 @@ unsafe fn thread_alloc_small_class<
                             class,
                             size,
                             adjusted_size,
+                            crate::local_alloc::page::BlockZeroState::Dirty,
                         )
                     };
                 }
@@ -472,7 +474,13 @@ unsafe fn thread_alloc_cold<
             // SAFETY: `cpu_ptr` is a freshly reserved block for `class`; the
             // initialization and accounting happen exactly once here.
             return unsafe {
-                finalize_small_alloc::<P, ZEROED>(cpu_ptr, class, requested_size, adjusted_size)
+                finalize_small_alloc::<P, ZEROED>(
+                    cpu_ptr,
+                    class,
+                    requested_size,
+                    adjusted_size,
+                    crate::local_alloc::page::BlockZeroState::Dirty,
+                )
             };
         }
     }
@@ -497,8 +505,13 @@ unsafe fn thread_alloc_cold<
     // SAFETY: the gate proves no other borrow of this thread's allocator is
     // live, and the slot is thread-affine.
     let alloc = unsafe { &mut *(slot_ptr as *mut ThreadAllocator<B>) };
-    let ptr =
-        unsafe { alloc.alloc_cold_skip_head_reclaim::<P>(class, alloc_opt.is_some(), slot_ptr) };
+    let (ptr, zero_state) = unsafe {
+        alloc.alloc_cold_skip_head_reclaim_with_zero_state::<P>(
+            class,
+            alloc_opt.is_some(),
+            slot_ptr,
+        )
+    };
     unsafe { crate::tls_slot::LocalAllocatorSlot::<B>::set_allocating(slot_ptr, false) };
 
     // SAFETY: either finalizes a freshly allocated `class` block or routes
@@ -510,6 +523,7 @@ unsafe fn thread_alloc_cold<
             requested_size,
             adjusted_size,
             align,
+            zero_state,
         )
     }
 }
@@ -520,11 +534,40 @@ unsafe fn finalize_small_alloc<P: AllocPolicy, const ZEROED: bool>(
     class: usize,
     requested_size: usize,
     adjusted_size: usize,
+    zero_state: crate::local_alloc::page::BlockZeroState,
 ) -> *mut u8 {
+    use crate::local_alloc::page::BlockZeroState;
+    use mnemosyne_core::types::Block;
     // SAFETY: `ptr` is a freshly allocated block owned by the caller.
     unsafe {
         if ZEROED && !P::ZERO_INITIALIZE {
-            core::ptr::write_bytes(ptr, 0, requested_size);
+            match zero_state {
+                BlockZeroState::CleanAll => {}
+                BlockZeroState::CleanExceptFreeHeader => {
+                    core::ptr::write_bytes(
+                        ptr,
+                        0,
+                        requested_size.min(Block::FREE_LIST_HEADER_BYTES),
+                    );
+                }
+                BlockZeroState::Dirty => {
+                    core::ptr::write_bytes(ptr, 0, requested_size);
+                }
+            }
+        } else if P::ZERO_INITIALIZE {
+            match zero_state {
+                BlockZeroState::CleanAll => {}
+                BlockZeroState::CleanExceptFreeHeader => {
+                    core::ptr::write_bytes(
+                        ptr,
+                        0,
+                        adjusted_size.min(Block::FREE_LIST_HEADER_BYTES),
+                    );
+                }
+                BlockZeroState::Dirty => {
+                    core::ptr::write_bytes(ptr, 0, adjusted_size);
+                }
+            }
         } else {
             initialize_allocated_bytes::<P>(ptr, adjusted_size);
         }
@@ -544,6 +587,7 @@ unsafe fn finalize_small_alloc_or_fallback<
     requested_size: usize,
     adjusted_size: usize,
     align: usize,
+    zero_state: crate::local_alloc::page::BlockZeroState,
 ) -> *mut u8 {
     if ptr.is_null() {
         // SAFETY: caller guarantees `adjusted_size != 0` and a valid
@@ -551,7 +595,9 @@ unsafe fn finalize_small_alloc_or_fallback<
         unsafe { fallback_large_or_huge::<P, B, ZEROED>(adjusted_size, align) }
     } else {
         // SAFETY: `ptr` is a freshly allocated small block for `class`.
-        unsafe { finalize_small_alloc::<P, ZEROED>(ptr, class, requested_size, adjusted_size) }
+        unsafe {
+            finalize_small_alloc::<P, ZEROED>(ptr, class, requested_size, adjusted_size, zero_state)
+        }
     }
 }
 
@@ -646,6 +692,28 @@ mod tests {
             thread_free::<StandardPolicy, Backend>(line.cast());
 
             assert!(thread_alloc_typed::<StandardPolicy, Backend, ()>().is_null());
+
+            let sec = thread_alloc_typed::<mnemosyne_core::SecurePolicy, Backend, u64>();
+            assert!(!sec.is_null());
+            assert_eq!(
+                sec.read(),
+                0,
+                "SecurePolicy must zero-initialize typed alloc"
+            );
+            sec.write(42);
+            assert_eq!(sec.read(), 42);
+            thread_free::<mnemosyne_core::SecurePolicy, Backend>(sec.cast());
+
+            let hard = thread_alloc_typed::<mnemosyne_core::HardenedPolicy, Backend, u64>();
+            assert!(!hard.is_null());
+            assert_eq!(
+                hard.read(),
+                0,
+                "HardenedPolicy must zero-initialize typed alloc"
+            );
+            hard.write(99);
+            assert_eq!(hard.read(), 99);
+            thread_free::<mnemosyne_core::HardenedPolicy, Backend>(hard.cast());
         }
     }
 

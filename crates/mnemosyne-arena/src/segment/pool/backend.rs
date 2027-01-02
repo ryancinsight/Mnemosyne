@@ -100,6 +100,24 @@ impl BackendPools {
             huge: GlobalHugePool::new(),
         }
     }
+
+    pub(crate) fn lock_all_for_fork(&self) {
+        self.segment.lock_all_for_fork();
+        self.orphan.lock_all_for_fork();
+        self.huge.lock_all_for_fork();
+    }
+
+    /// # Safety
+    ///
+    /// Caller must hold all locks via [`Self::lock_all_for_fork`].
+    pub(crate) unsafe fn unlock_all_for_fork(&self) {
+        // SAFETY: exact reverse order of `lock_all_for_fork`.
+        unsafe {
+            self.huge.unlock_all_for_fork();
+            self.orphan.unlock_all_for_fork();
+            self.segment.unlock_all_for_fork();
+        }
+    }
 }
 
 impl Default for BackendPools {
@@ -173,3 +191,49 @@ impl_has_segment_pool!(
     mnemosyne_backend::CudaHostPinnedBackend,
     CUDA_HOST_PINNED_POOLS
 );
+
+const ALL_POOL_BUNDLES: &[&BackendPools] = &[
+    &DEFAULT_BACKEND_POOLS,
+    &WRAPPER_BACKEND_POOLS,
+    #[cfg(feature = "cuda")]
+    &CUDA_BACKEND_POOLS,
+    #[cfg(feature = "cuda")]
+    &CUDA_DEVICE_POOLS,
+    #[cfg(feature = "cuda")]
+    &CUDA_HBM_POOLS,
+    #[cfg(feature = "cuda")]
+    &CUDA_GDDR_POOLS,
+    #[cfg(feature = "cuda")]
+    &CUDA_HOST_PINNED_POOLS,
+];
+
+/// Acquires every process-global pool lock in strict total order for a
+/// `pthread_atfork` prepare handler.
+///
+/// Must be paired with [`fork_release_all_pools`] in both the parent and child
+/// handlers.
+///
+/// # Safety
+///
+/// The calling thread must not already hold any pool lock.
+pub unsafe fn fork_prepare_all_pools() {
+    for bundle in ALL_POOL_BUNDLES {
+        bundle.lock_all_for_fork();
+    }
+}
+
+/// Releases every process-global pool lock in exact reverse order of
+/// [`fork_prepare_all_pools`].
+///
+/// Async-signal-safe (atomic stores only).
+///
+/// # Safety
+///
+/// Caller must be executing the matching `pthread_atfork` parent or child
+/// handler after [`fork_prepare_all_pools`].
+pub unsafe fn fork_release_all_pools() {
+    for bundle in ALL_POOL_BUNDLES.iter().rev() {
+        // SAFETY: exact reverse order of `fork_prepare_all_pools`.
+        unsafe { bundle.unlock_all_for_fork() };
+    }
+}

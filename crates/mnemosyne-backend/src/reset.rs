@@ -41,6 +41,24 @@ pub(crate) fn do_page_reset<B: MemoryBackend>(ptr: *mut u8, size: usize) -> bool
     reset
 }
 
+/// Performs guaranteed-zeroing page reset for [`crate::mapping::MemoryBackendWrapper`].
+///
+/// Delegates to `B::page_zero_reset`; records confirmed resets through
+/// [`crate::recorders::record_page_reset`].
+#[inline(always)]
+pub(crate) fn do_page_zero_reset<B: MemoryBackend>(ptr: *mut u8, size: usize) -> bool {
+    if ptr.is_null() || size == 0 {
+        return false;
+    }
+    // SAFETY: `ptr` is non-null and `size` is non-zero; caller upholds
+    // `B::page_zero_reset`'s mapping contract.
+    let reset = unsafe { B::page_zero_reset(ptr, size) };
+    if reset {
+        record_page_reset(size);
+    }
+    reset
+}
+
 /// Performs the decommit work for [`crate::mapping::MemoryBackendWrapper`].
 /// Delegates to `B::decommit`; on a confirmed decommit, records the
 /// outcome through [`crate::recorders::record_decommit`].

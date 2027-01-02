@@ -96,6 +96,10 @@ pub struct Segment {
     pub numa_node: NumaNodeId,
     /// If true, free list pointers in this segment are XOR-encrypted.
     pub free_list_encrypted: bool,
+    /// True when backed by an explicit pinned huge OS page (`MAP_HUGETLB` /
+    /// `MEM_LARGE_PAGES`), opting this segment out of purging, resetting, and
+    /// guard-page installation.
+    pub(super) pinned_huge_os_page: bool,
     _owner_line_pad: SectorPad,
     // -- Sector 1: owner-mutated / pool-list metadata --
     /// Pointer to the next segment owned by the same ThreadAllocator.
@@ -235,6 +239,7 @@ impl Default for Segment {
             requested_bytes: RequestedBytes::ZERO,
             numa_node: NumaNodeId::ZERO,
             free_list_encrypted: false,
+            pinned_huge_os_page: false,
             _owner_line_pad: SectorPad,
             next_owned_segment: core::ptr::null_mut(),
             prev_owned_segment: core::ptr::null_mut(),
@@ -279,6 +284,7 @@ impl Segment {
             (*core::ptr::addr_of_mut!(segment.next_free_segment)) =
                 crate::loom_shim::AtomicPtr::new(core::ptr::null_mut());
             segment.free_list_encrypted = false;
+            segment.pinned_huge_os_page = false;
             segment.numa_node = numa_node;
             segment.huge_mapping_bytes = HugeMappingBytes::ZERO;
             segment.huge_decommitted_tail_bytes = DecommittedTailBytes::ZERO;

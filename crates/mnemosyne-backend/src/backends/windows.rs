@@ -27,6 +27,10 @@ const MEM_DECOMMIT: u32 = 0x00004000;
 /// re-zero on next access, but the mapping itself stays committed.
 #[cfg(not(miri))]
 const MEM_RESET: u32 = 0x00080000;
+/// `MEM_LARGE_PAGES` requests explicit large OS pages via `VirtualAlloc`
+/// (requires `SeLockMemoryPrivilege` and a multiple of `GetLargePageMinimum()`).
+#[cfg(not(miri))]
+const MEM_LARGE_PAGES: u32 = 0x2000_0000;
 #[cfg(not(miri))]
 const PAGE_READWRITE: u32 = 0x04;
 /// `PAGE_NOACCESS` makes the page region raise an access-violation
@@ -52,6 +56,8 @@ unsafe extern "system" {
         flNewProtect: u32,
         lpflOldProtect: *mut u32,
     ) -> i32;
+
+    fn GetLargePageMinimum() -> usize;
 }
 
 /// Returns `true` only when the VM operation arguments are valid and we are not
@@ -82,9 +88,48 @@ pub struct DefaultBackend;
 // preserve the surrounding reservation.
 unsafe impl mnemosyne_core::MemoryBackend for DefaultBackend {
     const SUPPORTS_PAGE_RESET: bool = !cfg!(miri);
+    const DECOMMIT_ZEROES_ON_RECOMMIT: bool = !cfg!(miri);
+    const SUPPORTS_LARGE_OS_PAGES: bool = !cfg!(miri);
     const SUPPORTS_MAKE_GUARD: bool = !cfg!(miri);
     const SUPPORTS_DECOMMIT: bool = !cfg!(miri);
     const FRESH_MAPPINGS_ZEROED: bool = !cfg!(miri);
+
+    /// Allocates explicit large OS pages via `VirtualAlloc(MEM_LARGE_PAGES)`.
+    ///
+    /// Returns null when privileges or size alignment requirements are not met.
+    ///
+    /// # Safety
+    ///
+    /// `size` must be greater than zero and page-aligned.
+    unsafe fn allocate_huge_os_pages(size: usize, _prefer_1gib: bool) -> *mut u8 {
+        #[cfg(not(miri))]
+        {
+            // SAFETY: querying the OS large-page size has no preconditions.
+            let min_large = unsafe { GetLargePageMinimum() };
+            if min_large == 0 || size == 0 || !size.is_multiple_of(min_large) {
+                return core::ptr::null_mut();
+            }
+            // SAFETY: `size` is a non-zero multiple of `GetLargePageMinimum()`.
+            let ptr = unsafe {
+                VirtualAlloc(
+                    core::ptr::null(),
+                    size,
+                    MEM_COMMIT | MEM_RESERVE | MEM_LARGE_PAGES,
+                    PAGE_READWRITE,
+                )
+            };
+            if ptr.is_null() {
+                core::ptr::null_mut()
+            } else {
+                ptr.cast::<u8>()
+            }
+        }
+        #[cfg(miri)]
+        {
+            let _ = size;
+            core::ptr::null_mut()
+        }
+    }
 
     /// Reserves and commits virtual memory pages of the given size.
     ///

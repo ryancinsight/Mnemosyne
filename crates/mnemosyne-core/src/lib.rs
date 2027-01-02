@@ -33,6 +33,7 @@ pub use domain_budget::{
     AtomicDomainBudget, DomainBudgetCache, DomainBudgetPolicy, DomainPressure, MemoryDomainId,
 };
 pub use kernel_budget::{KernelResourceBudget, OccupancyLimits};
+pub use options::ThpMode;
 pub use policy::{
     AllocPolicy, HardenedPolicy, PolicyMarker, SecurePolicy, StandardPolicy, mitigations,
 };
@@ -64,12 +65,30 @@ pub use validation::{is_valid_alloc_request, is_valid_layout_alloc_request};
 /// - `page_reset`, `make_guard`, `decommit`, and `commit` do not invalidate
 ///   the surrounding virtual reservation, and return `true` only when the OS
 ///   confirmed the requested transition.
-/// - Capability constants (`SUPPORTS_PAGE_RESET`, `SUPPORTS_MAKE_GUARD`,
-///   `SUPPORTS_DECOMMIT`, `ENABLE_CPU_CACHE`) must not advertise unsupported
-///   guarantees.
+/// - `page_zero_reset` returns `true` only when subsequent reads from the reset
+///   range are guaranteed to observe zero bytes until written again.
+/// - `allocate_huge_os_pages` returns either null or the base of a unique,
+///   read/write mapping backed by explicit large/huge OS pages of at least
+///   `size` bytes, releasable via `deallocate(ptr, size)`.
+/// - Capability constants (`SUPPORTS_PAGE_RESET`, `SUPPORTS_ZEROING_RESET`,
+///   `DECOMMIT_ZEROES_ON_RECOMMIT`, `SUPPORTS_LARGE_OS_PAGES`,
+///   `SUPPORTS_MAKE_GUARD`, `SUPPORTS_DECOMMIT`, `ENABLE_CPU_CACHE`,
+///   `FRESH_MAPPINGS_ZEROED`) must not advertise unsupported guarantees.
 pub unsafe trait MemoryBackend: Send + Sync + 'static {
     /// Indicates whether the backend supports advisory page resetting.
     const SUPPORTS_PAGE_RESET: bool = false;
+
+    /// Indicates whether [`Self::page_zero_reset`] is supported and guarantees
+    /// zero-on-refault semantics (for example, Linux `MADV_DONTNEED`, never `MADV_FREE`).
+    const SUPPORTS_ZEROING_RESET: bool = false;
+
+    /// Indicates whether a [`Self::decommit`] followed by [`Self::commit`]
+    /// guarantees zero-initialized pages (for example, Windows `MEM_DECOMMIT`/`MEM_COMMIT`).
+    const DECOMMIT_ZEROES_ON_RECOMMIT: bool = false;
+
+    /// Indicates whether explicit large/huge OS page mappings are supported via
+    /// [`Self::allocate_huge_os_pages`].
+    const SUPPORTS_LARGE_OS_PAGES: bool = false;
 
     /// Indicates whether the backend supports page protection guard installation.
     const SUPPORTS_MAKE_GUARD: bool = false;
@@ -177,6 +196,36 @@ pub unsafe trait MemoryBackend: Send + Sync + 'static {
     #[expect(unused_variables)]
     unsafe fn page_reset(ptr: *mut u8, size: usize) -> bool {
         false
+    }
+
+    /// Asks the OS to drop the physical backing of a mapped page range **and**
+    /// guarantees subsequent reads observe zero bytes until written again
+    /// (for example, Linux `madvise(MADV_DONTNEED)`, never `MADV_FREE`).
+    ///
+    /// Returns `true` only when the OS confirmed a zero-on-refault reset.
+    ///
+    /// # Safety
+    ///
+    /// Same requirements as [`Self::page_reset`].
+    #[expect(unused_variables)]
+    unsafe fn page_zero_reset(ptr: *mut u8, size: usize) -> bool {
+        false
+    }
+
+    /// Maps explicit large/huge OS pages (for example, Linux `MAP_HUGETLB` or
+    /// Windows `MEM_LARGE_PAGES`), returning null when unavailable or unprivileged
+    /// so callers fall back gracefully to standard pages.
+    ///
+    /// When `prefer_1gib` is `true` and `size` is a multiple of 1 GiB, backends
+    /// may attempt 1 GiB huge pages before falling back to 2 MiB huge pages.
+    /// Returned mappings are released through [`Self::deallocate(ptr, size)`].
+    ///
+    /// # Safety
+    ///
+    /// `size` must be greater than zero and page-aligned.
+    #[expect(unused_variables)]
+    unsafe fn allocate_huge_os_pages(size: usize, prefer_1gib: bool) -> *mut u8 {
+        core::ptr::null_mut()
     }
 
     /// Marks a page-aligned range as an inaccessible guard region.

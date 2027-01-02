@@ -78,6 +78,37 @@ impl Segment {
         unsafe { field.write(value) };
     }
 
+    /// Reads whether this segment is backed by a pinned huge OS page.
+    ///
+    /// # Safety
+    ///
+    /// `segment` must point to a live, initialized segment header with no
+    /// concurrent write to `pinned_huge_os_page`.
+    #[inline(always)]
+    #[must_use]
+    pub unsafe fn is_pinned_huge_os_page(segment: *const Segment) -> bool {
+        // SAFETY: caller guarantees a live, initialized header; the projection
+        // reads only the `pinned_huge_os_page` byte.
+        let field = unsafe { &raw const (*segment).pinned_huge_os_page };
+        // SAFETY: `field` addresses the initialized flag.
+        unsafe { field.read() }
+    }
+
+    /// Marks whether this segment is backed by a pinned huge OS page.
+    ///
+    /// # Safety
+    ///
+    /// `segment` must point to a live, initialized segment header owned
+    /// exclusively by the caller for the duration of the write.
+    #[inline(always)]
+    pub unsafe fn set_pinned_huge_os_page(segment: *mut Segment, pinned: bool) {
+        // SAFETY: caller guarantees exclusive ownership of a live header; the
+        // projection writes only the `pinned_huge_os_page` byte.
+        let field = unsafe { &raw mut (*segment).pinned_huge_os_page };
+        // SAFETY: `field` addresses the initialized flag.
+        unsafe { field.write(pinned) };
+    }
+
     /// Reads the segment's owner identity.
     ///
     /// Takes a raw pointer rather than `&self` on purpose: a reference retags

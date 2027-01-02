@@ -274,8 +274,6 @@ mod tests {
         let drops = AtomicUsize::new(0);
         let layout = Layout::from_size_align(64, 8).expect("valid layout");
 
-        let previous_hook = std::panic::take_hook();
-        std::panic::set_hook(std::boxed::Box::new(|_| {}));
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             scope_bulk::<StandardPolicy, MemoryBackendWrapper, _, _>(|heap, token| {
                 let _boxed =
@@ -286,7 +284,6 @@ mod tests {
                 std::panic!("deliberate unwind inside scope_bulk");
             });
         }));
-        std::panic::set_hook(previous_hook);
 
         assert!(result.is_err());
         assert_eq!(drops.load(Ordering::SeqCst), 1);

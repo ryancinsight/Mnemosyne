@@ -9,6 +9,7 @@ extern crate std;
 extern crate alloc;
 
 pub mod arena;
+pub mod huge_os_arena;
 mod mapping;
 pub mod numa;
 pub mod scratch;
@@ -19,6 +20,7 @@ pub use arena::{
     allocate_large_or_huge_request, allocate_large_or_huge_with_freshness,
     deallocate_large_or_huge,
 };
+pub use huge_os_arena::{HUGE_PAGE_1G_BYTES, HugeOsPageArena};
 pub use numa::{bind_segment_to_numa_node, current_numa_node};
 pub use scratch::{
     AlignedAllocError, AlignedBuf, AlignedVec, DEFAULT_SCRATCH_ALIGN, Drain, IntoIter, ScratchBank,
@@ -28,9 +30,10 @@ pub use segment::{
     AcquiredSegment, ArenaMemoryStats, GlobalHugePool, GlobalSegmentPool, HasSegmentPool,
     HugePoolStats, MAX_RETAINED_SEGMENTS, SEGMENT_MAPPING_SIZE, SegmentPoolStats, acquire_segment,
     allocate_segment, arena_memory_stats, deallocate_segment, deallocate_segment_counted,
-    decay_two_tier_segment_pool, purge_segment_pool, purge_segment_pool_counted,
-    purge_segment_pool_with_warm, purge_segment_pool_with_warm_counted, reset_segment_pool,
-    try_deallocate_segment,
+    decay_two_tier_segment_pool, fork_prepare_all_pools, fork_release_all_pools,
+    purge_segment_pool, purge_segment_pool_counted, purge_segment_pool_with_warm,
+    purge_segment_pool_with_warm_counted, release_segment_mapping, reset_empty_pages_in_segment,
+    reset_segment_pool, try_deallocate_segment,
 };
 // The item is deprecated, so every path to it warns its callers; re-exporting
 // it is what keeps the old path alive until Mnemosyne 0.19.0.

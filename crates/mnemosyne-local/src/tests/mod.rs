@@ -20,5 +20,6 @@ mod corruption;
 mod double_free;
 mod large_zero_init;
 mod provenance;
+mod small_zero_init;
 mod usable_size;
 mod validation;

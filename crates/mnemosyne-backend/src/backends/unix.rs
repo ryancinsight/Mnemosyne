@@ -20,7 +20,14 @@ use libc::{mmap, mprotect, munmap};
 ))]
 use libc::madvise;
 #[cfg(all(target_os = "linux", not(miri)))]
-use libc::{EINVAL, MADV_DONTNEED, MADV_HUGEPAGE};
+use libc::{EINVAL, MADV_DONTNEED, MADV_HUGEPAGE, MAP_HUGETLB};
+
+#[cfg(all(target_os = "linux", not(miri)))]
+const MAP_HUGE_2MB: c_int = 21 << 26;
+#[cfg(all(target_os = "linux", not(miri)))]
+const MAP_HUGE_1GB: c_int = 30 << 26;
+#[cfg(all(target_os = "linux", not(miri)))]
+const HUGE_PAGE_1GB_BYTES: usize = 1 << 30;
 
 /// `MADV_FREE` (Linux 4.5+, macOS and FreeBSD): the kernel may reclaim the
 /// pages lazily and a later read may see the old contents or zeros. On
@@ -103,6 +110,7 @@ unsafe fn hint_hugepage(ptr: *mut u8, length: usize) -> bool {
     #[cfg(all(target_os = "linux", not(miri)))]
     {
         if length >= SEGMENT_SIZE
+            && mnemosyne_core::options::load_allow_thp() != mnemosyne_core::ThpMode::Never
             && mnemosyne_core::options::ENABLE_HUGEPAGE_HINT
                 .load(core::sync::atomic::Ordering::Relaxed)
         {
@@ -169,6 +177,8 @@ unsafe impl mnemosyne_core::MemoryBackend for DefaultBackend {
         target_os = "macos",
         target_os = "freebsd"
     ));
+    const SUPPORTS_ZEROING_RESET: bool = cfg!(all(target_os = "linux", not(miri)));
+    const SUPPORTS_LARGE_OS_PAGES: bool = cfg!(all(target_os = "linux", not(miri)));
     const SUPPORTS_MAKE_GUARD: bool = true;
     const SUPPORTS_DECOMMIT: bool = cfg!(any(
         target_os = "linux",
@@ -191,6 +201,64 @@ unsafe impl mnemosyne_core::MemoryBackend for DefaultBackend {
             let _hinted = unsafe { hint_hugepage(ptr, size) };
         }
         ptr
+    }
+
+    /// Maps explicit `MAP_HUGETLB` pages on Linux (trying 1 GiB when requested
+    /// and aligned, then 2 MiB, then default `MAP_HUGETLB`), returning null on
+    /// unavailability or non-Linux targets.
+    ///
+    /// # Safety
+    ///
+    /// `size` must be greater than zero and page-aligned.
+    unsafe fn allocate_huge_os_pages(size: usize, prefer_1gib: bool) -> *mut u8 {
+        #[cfg(all(target_os = "linux", not(miri)))]
+        {
+            if size == 0 {
+                return core::ptr::null_mut();
+            }
+            let _errno = mnemosyne_core::os::ErrnoGuard::save();
+            let try_map = |extra_flags: c_int| -> *mut u8 {
+                // SAFETY: anonymous private `MAP_HUGETLB` mapping; `MAP_FAILED`
+                // is converted to null below.
+                let ptr = unsafe {
+                    mmap(
+                        core::ptr::null_mut(),
+                        size,
+                        PROT_READ | PROT_WRITE,
+                        MAP_PRIVATE | MAP_ANON | MAP_HUGETLB | extra_flags,
+                        -1,
+                        0,
+                    )
+                };
+                if ptr == MAP_FAILED {
+                    core::ptr::null_mut()
+                } else {
+                    ptr.cast::<u8>()
+                }
+            };
+            if prefer_1gib
+                && size >= HUGE_PAGE_1GB_BYTES
+                && size.is_multiple_of(HUGE_PAGE_1GB_BYTES)
+            {
+                let ptr = try_map(MAP_HUGE_1GB);
+                if !ptr.is_null() {
+                    return ptr;
+                }
+            }
+            if size >= SEGMENT_SIZE && size.is_multiple_of(SEGMENT_SIZE) {
+                let ptr = try_map(MAP_HUGE_2MB);
+                if !ptr.is_null() {
+                    return ptr;
+                }
+            }
+            core::ptr::null_mut()
+        }
+        #[cfg(not(all(target_os = "linux", not(miri))))]
+        {
+            let _ = size;
+            let _ = prefer_1gib;
+            core::ptr::null_mut()
+        }
     }
 
     /// Maps pages of the given size without `MADV_HUGEPAGE`.
@@ -240,16 +308,9 @@ unsafe impl mnemosyne_core::MemoryBackend for DefaultBackend {
     ///
     /// On Linux, calling `MADV_DONTNEED` on a sub-2MB range inside a 2MB-aligned
     /// region forces the kernel to split a Transparent Huge Page (THP), incurring
-    /// significant TLB overhead on multi-core systems.  This path applies the
-    /// following guard:
-    ///
-    /// - If `size >= SEGMENT_SIZE` AND `ptr` is 2MB-aligned: the range covers a
-    ///   complete THP unit; `MADV_DONTNEED` is safe and zeroes pages.
-    /// - Otherwise (sub-segment range, e.g. pool recycling skipping page-0):
-    ///   prefer `MADV_FREE` when available to avoid THP splitting.  The pool
-    ///   recycle path (`purge_segment_pool`) only needs the physical pages
-    ///   returned, not guaranteed zeroing; `MADV_FREE` satisfies this without
-    ///   splitting the THP.
+    /// significant TLB overhead on multi-core systems.  When THP is enabled,
+    /// ranges smaller than `effective_minimal_purge_size()` or not aligned to
+    /// `SEGMENT_SIZE` prefer `MADV_FREE` to avoid splitting the THP.
     unsafe fn page_reset(ptr: *mut u8, size: usize) -> bool {
         if ptr.is_null() || size == 0 {
             return false;
@@ -263,16 +324,14 @@ unsafe impl mnemosyne_core::MemoryBackend for DefaultBackend {
         #[cfg(all(target_os = "linux", not(miri)))]
         {
             let _errno = mnemosyne_core::os::ErrnoGuard::save();
-            // THP guard: prefer MADV_FREE for sub-THP-unit ranges so the kernel
-            // does not need to split a 2MB huge page.  Full-segment resets
-            // (size >= SEGMENT_SIZE, SEGMENT_ALIGN-aligned base) are always
-            // THP-safe and use MADV_DONTNEED for guaranteed zeroing.
-            let is_full_segment = size >= SEGMENT_SIZE && ptr.addr().is_multiple_of(SEGMENT_SIZE);
-            // Sub-THP range: lazy purge avoids THP splitting when supported.
+            let allow_thp = mnemosyne_core::options::load_allow_thp();
+            let min_purge = mnemosyne_core::options::effective_minimal_purge_size();
+            let prefer_lazy = allow_thp != mnemosyne_core::ThpMode::Never
+                && (size < min_purge || !ptr.addr().is_multiple_of(SEGMENT_SIZE));
             // SAFETY: caller guarantees `ptr` is page-aligned inside an
             // active mapping and `size` is a non-zero multiple of the
             // system page size.
-            if !is_full_segment && unsafe { try_linux_madv_free(ptr, size) } {
+            if prefer_lazy && unsafe { try_linux_madv_free(ptr, size) } {
                 return true;
             }
             // SAFETY: caller guarantees `ptr` is page-aligned inside an
@@ -293,6 +352,27 @@ unsafe impl mnemosyne_core::MemoryBackend for DefaultBackend {
             miri,
             not(any(target_os = "linux", target_os = "macos", target_os = "freebsd"))
         ))]
+        {
+            let _ = ptr;
+            let _ = size;
+            false
+        }
+    }
+
+    /// Drops the physical backing with guaranteed zero-on-refault semantics via
+    /// Linux `madvise(MADV_DONTNEED)`. Never uses `MADV_FREE`.
+    unsafe fn page_zero_reset(ptr: *mut u8, size: usize) -> bool {
+        if ptr.is_null() || size == 0 {
+            return false;
+        }
+        #[cfg(all(target_os = "linux", not(miri)))]
+        {
+            let _errno = mnemosyne_core::os::ErrnoGuard::save();
+            // SAFETY: caller guarantees `ptr` is page-aligned inside an active
+            // mapping and `size` is a non-zero multiple of the OS page size.
+            unsafe { madvise(ptr.cast::<c_void>(), size, MADV_DONTNEED) == 0 }
+        }
+        #[cfg(not(all(target_os = "linux", not(miri))))]
         {
             let _ = ptr;
             let _ = size;

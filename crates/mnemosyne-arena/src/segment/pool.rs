@@ -12,7 +12,10 @@ mod tagged_stack;
 
 #[doc(hidden)]
 pub use backend::private;
-pub use backend::{BackendPools, HasSegmentPool, HugePoolStats, SegmentPoolStats};
+pub use backend::{
+    BackendPools, HasSegmentPool, HugePoolStats, SegmentPoolStats, fork_prepare_all_pools,
+    fork_release_all_pools,
+};
 pub use huge_pool::GlobalHugePool;
 pub use list::NodeSegmentPool;
 pub use segment_pool::GlobalSegmentPool;

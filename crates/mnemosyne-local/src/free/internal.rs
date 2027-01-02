@@ -207,12 +207,20 @@ unsafe fn do_local_free_internal_raw<B: HasSegmentPool>(
     let becomes_empty = unsafe {
         let count = (*page).alloc_count - 1;
         (*page).alloc_count = count;
+        if page_index > 0 {
+            // Every freed block may hold dirty bytes; because `StandardPolicy`
+            // and `SecurePolicy` share the `!ENABLE_FREE_LIST_ENCRYPTION` TLS
+            // slot, clear `page_zeroed_mask` unconditionally.
+            (*segment).page_zeroed_mask &= !(1_u32 << page_index);
+        }
+        let _ = enable_poisoning;
         if count == 0 && !Segment::is_current(segment) {
             (*segment).page_occupied_mask &= !(1 << page_index);
         }
         count == 0
     };
 
+    // SAFETY: `page` is live, initialized, and non-null per caller contract.
     let class = unsafe { (*page).size_class }.index();
     let page_ptr = unsafe { NonNull::new_unchecked(page) };
 

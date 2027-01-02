@@ -312,4 +312,18 @@ impl NodeSegmentPool {
             self.oom_retry_successes.fetch_add(1, Ordering::Relaxed);
         }
     }
+
+    #[inline]
+    pub(crate) fn lock_for_fork(&self) {
+        self.stack.lock_for_fork();
+    }
+
+    /// # Safety
+    ///
+    /// Caller must hold this node's stack lock via [`Self::lock_for_fork`].
+    #[inline]
+    pub(crate) unsafe fn unlock_for_fork(&self) {
+        // SAFETY: forwarded from caller.
+        unsafe { self.stack.unlock_for_fork() };
+    }
 }

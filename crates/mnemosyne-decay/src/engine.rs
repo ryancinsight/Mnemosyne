@@ -131,7 +131,12 @@ pub(super) fn decay_thread_loop(initial_cadence: Duration, worker_generation: us
             continue;
         }
 
-        let freed = ReclaimedBytes::new(run_decay_step());
+        let warm = mnemosyne_core::options::load_decay_warm_segments();
+        let freed = ReclaimedBytes::new(if warm > 0 {
+            crate::control::run_decay_step_with_warm(warm)
+        } else {
+            run_decay_step()
+        });
 
         current_interval = next_decay_interval(
             DecayInterval {

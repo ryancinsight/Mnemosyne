@@ -21,6 +21,7 @@ use crate::state::{
 /// `MNEMOSYNE_PURGE_CADENCE_MS` is non-zero. Notifies a running worker of
 /// a cadence change, including shutdown.
 pub fn init_decay_engine() {
+    crate::fork::register_fork_handlers();
     notify_decay_configuration();
     let cadence = load_purge_cadence();
     if cadence.is_zero() {
@@ -155,45 +156,67 @@ pub fn decay_step_if_signaled<P: AllocPolicy>(wake: &ShardWakeMask) -> Option<Re
 }
 
 pub(super) fn run_decay_step() -> usize {
-    run_decay_sweep::<false>(0)
+    run_decay_sweep::<false, true>(0).0
 }
 
 pub(super) fn run_decay_step_with_warm(warm_threshold: usize) -> usize {
-    run_decay_sweep::<true>(warm_threshold)
+    run_decay_sweep::<true, true>(warm_threshold).0
 }
 
-fn run_decay_sweep<const TWO_TIER: bool>(warm_threshold: usize) -> usize {
-    let released =
-        decay_step_for_backend::<mnemosyne_backend::MemoryBackendWrapper, TWO_TIER>(warm_threshold);
+pub(super) fn run_full_maintenance(warm_threshold: usize) -> (usize, usize) {
+    run_decay_sweep::<true, true>(warm_threshold)
+}
+
+pub(super) fn run_orphan_sweep() -> (usize, usize) {
+    run_decay_sweep::<false, false>(0)
+}
+
+fn run_decay_sweep<const TWO_TIER: bool, const SWEEP_POOLS: bool>(
+    warm_threshold: usize,
+) -> (usize, usize) {
+    // Lock hierarchy level 1 (`DECAY_SWEEP_LOCK`) acquired strictly before
+    // `DECAY_EVENT` (level 3) and pool locks (level 4).
+    let _sweep_guard = crate::state::DECAY_SWEEP_LOCK.lock();
+    let total =
+        decay_step_for_backend::<mnemosyne_backend::MemoryBackendWrapper, TWO_TIER, SWEEP_POOLS>(
+            warm_threshold,
+        );
     #[cfg(feature = "cuda")]
-    let released = released
-        .saturating_add(decay_step_for_backend::<
-            mnemosyne_backend::CudaUnifiedBackend,
-            TWO_TIER,
-        >(warm_threshold))
-        .saturating_add(decay_step_for_backend::<
-            mnemosyne_backend::CudaDeviceBackend,
-            TWO_TIER,
-        >(warm_threshold))
-        .saturating_add(decay_step_for_backend::<
-            mnemosyne_backend::CudaHbmBackend,
-            TWO_TIER,
-        >(warm_threshold))
-        .saturating_add(decay_step_for_backend::<
-            mnemosyne_backend::CudaGddrBackend,
-            TWO_TIER,
-        >(warm_threshold))
-        .saturating_add(decay_step_for_backend::<
-            mnemosyne_backend::CudaHostPinnedBackend,
-            TWO_TIER,
-        >(warm_threshold));
+    let total = {
+        let mut total = total;
+        for step in [
+            decay_step_for_backend::<mnemosyne_backend::CudaUnifiedBackend, TWO_TIER, SWEEP_POOLS>(
+                warm_threshold,
+            ),
+            decay_step_for_backend::<mnemosyne_backend::CudaDeviceBackend, TWO_TIER, SWEEP_POOLS>(
+                warm_threshold,
+            ),
+            decay_step_for_backend::<mnemosyne_backend::CudaHbmBackend, TWO_TIER, SWEEP_POOLS>(
+                warm_threshold,
+            ),
+            decay_step_for_backend::<mnemosyne_backend::CudaGddrBackend, TWO_TIER, SWEEP_POOLS>(
+                warm_threshold,
+            ),
+            decay_step_for_backend::<mnemosyne_backend::CudaHostPinnedBackend, TWO_TIER, SWEEP_POOLS>(
+                warm_threshold,
+            ),
+        ] {
+            total.0 = total.0.saturating_add(step.0);
+            total.1 = total.1.saturating_add(step.1);
+        }
+        total
+    };
     publish_decay_step();
-    released
+    total
 }
 
-fn decay_step_for_backend<B: HasSegmentPool, const TWO_TIER: bool>(warm_threshold: usize) -> usize {
-    let released = crate::orphan::drain_orphan_pool::<B>();
-    let reclaimed = if TWO_TIER {
+fn decay_step_for_backend<B: HasSegmentPool, const TWO_TIER: bool, const SWEEP_POOLS: bool>(
+    warm_threshold: usize,
+) -> (usize, usize) {
+    let orphan = crate::orphan::drain_orphan_pool_detailed::<B>();
+    let reclaimed = if !SWEEP_POOLS {
+        0
+    } else if TWO_TIER {
         // SAFETY: maintenance step only touches backend-owned retained segments
         // for B. No caller-provided pointers are involved.
         unsafe { mnemosyne_arena::decay_two_tier_segment_pool::<B>(warm_threshold) }
@@ -202,7 +225,10 @@ fn decay_step_for_backend<B: HasSegmentPool, const TWO_TIER: bool>(warm_threshol
         // for B. No caller-provided pointers are involved.
         unsafe { mnemosyne_arena::purge_segment_pool_counted::<B>() }
     };
-    released.saturating_add(reclaimed)
+    (
+        orphan.released_bytes.saturating_add(reclaimed),
+        orphan.reset_pages,
+    )
 }
 
 #[cfg(test)]

@@ -1,5 +1,5 @@
 use crate::local_alloc::ThreadAllocator;
-use crate::local_alloc::page::{push_page_front_raw, unlink_page_from_list_raw};
+use crate::local_alloc::page::unlink_page_from_list_raw;
 use core::ptr::NonNull;
 use mnemosyne_arena::{HasSegmentPool, deallocate_segment, try_deallocate_segment};
 use mnemosyne_core::constants::NUM_SIZE_CLASSES;
@@ -161,7 +161,6 @@ impl<B: HasSegmentPool> ThreadAllocator<B> {
                 (*curr).prev_owned_segment = core::ptr::null_mut();
                 (*curr).page_occupied_mask = 0;
                 (*curr).page_linked_mask = 0;
-                (*curr).page_reset_mask = 0;
                 (*curr).page_zeroed_mask = 0;
 
                 deallocate_segment::<B>(curr);
@@ -305,7 +304,8 @@ impl<B: HasSegmentPool> ThreadAllocator<B> {
                                     self.full_pages.get_unchecked_mut(class),
                                 );
                             }
-                            push_page_front_raw(pg_ptr, &mut self.empty_pages, 3);
+                            self.push_empty_page(pg_ptr);
+                            (*segment).page_occupied_mask &= !(1_u32 << i);
                         }
                     }
                 }
@@ -325,6 +325,87 @@ impl<B: HasSegmentPool> ThreadAllocator<B> {
                 }
             }
         }
+
+        // SAFETY: `&mut self` proves exclusive ownership over all owned
+        // segments and their empty-page lists.
+        let _ = unsafe { self.reset_idle_empty_pages() };
+    }
+
+    /// Resets or decommits idle empty 64 KiB pages inside every segment owned
+    /// by this allocator (including `MIN_RETAINED_OWNED_SEGMENTS` retained
+    /// segments and the current segment), coalescing contiguous empty runs per
+    /// segment.
+    ///
+    /// Returns the total number of pages reset.
+    ///
+    /// # Safety
+    ///
+    /// Caller must hold exclusive access to `self` in a non-reentrant state.
+    pub unsafe fn reset_idle_empty_pages(&mut self) -> usize {
+        let mut total_reset = 0usize;
+        let mut curr = self.owned_segments_head;
+        while !curr.is_null() {
+            // SAFETY: `curr` walks this allocator's owned chain exclusively.
+            let (next, linked_mask) =
+                unsafe { ((*curr).next_owned_segment, (*curr).page_linked_mask) };
+            let mut empty_mask = 0_u32;
+            for i in OccupiedPageBits::new(linked_mask) {
+                // SAFETY: `curr` is exclusively owned and `i` is a set bit of
+                // `linked_mask`, indexing a live page in `1..PAGES_PER_SEGMENT`.
+                unsafe {
+                    let pg = Page::page_in_segment(curr, i);
+                    if (*pg).alloc_count != 0 || !(*pg).thread_free.is_empty() {
+                        continue;
+                    }
+                    let list_state = (*pg).list_state;
+                    if list_state == 1 || list_state == 2 {
+                        let class = (*pg).size_class.index();
+                        let Some(active) = self.active_pages.get(class) else {
+                            mnemosyne_core::abort::abort_on_corruption(
+                                "reset_idle_empty_pages: page size class out of range",
+                            )
+                        };
+                        let is_only_active = list_state == 1
+                            && crate::free_helpers::is_sole_active_page(*active, pg);
+                        if !is_only_active {
+                            let pg_ptr = NonNull::new_unchecked(pg);
+                            if list_state == 1 {
+                                unlink_page_from_list_raw(
+                                    pg_ptr,
+                                    self.active_pages.get_unchecked_mut(class),
+                                );
+                            } else {
+                                unlink_page_from_list_raw(
+                                    pg_ptr,
+                                    self.full_pages.get_unchecked_mut(class),
+                                );
+                            }
+                            self.push_empty_page(pg_ptr);
+                            (*curr).page_occupied_mask &= !(1_u32 << i);
+                        }
+                    }
+                    if (*pg).list_state == 3
+                        && (*pg).alloc_count == 0
+                        && (*pg).thread_free.is_empty()
+                    {
+                        empty_mask |= 1_u32 << i;
+                    }
+                }
+            }
+            if empty_mask != 0 {
+                // SAFETY: `curr` is exclusively owned and every bit in
+                // `empty_mask` indexes a linked empty page with zero live blocks.
+                total_reset += unsafe {
+                    mnemosyne_arena::reset_empty_pages_in_segment::<B>(
+                        curr,
+                        Some(empty_mask),
+                        false,
+                    )
+                };
+            }
+            curr = next;
+        }
+        total_reset
     }
 }
 

@@ -369,6 +369,22 @@ impl GlobalSegmentPool {
             oom_retry_successes,
         }
     }
+
+    pub(crate) fn lock_all_for_fork(&self) {
+        for node in &self.nodes {
+            node.lock_for_fork();
+        }
+    }
+
+    /// # Safety
+    ///
+    /// Caller must hold all node locks via [`Self::lock_all_for_fork`].
+    pub(crate) unsafe fn unlock_all_for_fork(&self) {
+        for node in self.nodes.iter().rev() {
+            // SAFETY: unlocked in exact reverse order of `lock_all_for_fork`.
+            unsafe { node.unlock_for_fork() };
+        }
+    }
 }
 
 impl Default for GlobalSegmentPool {
