@@ -175,7 +175,7 @@ version = "0.2.1"
 
 [[package]]
 name = "mnemosyne-c-shim"
-version = "0.8.2"
+version = "0.8.3"
 dependencies = [
  "libc",
  "mnemosyne-backend",
