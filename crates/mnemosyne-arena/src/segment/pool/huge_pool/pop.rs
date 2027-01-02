@@ -84,6 +84,27 @@ impl GlobalHugePool {
         })
     }
 
+    /// Pops a cached huge segment strictly from `numa_node`'s bucket without
+    /// stealing from remote nodes.
+    ///
+    /// # Safety
+    ///
+    /// Same ownership contract as [`Self::pop_fitting`].
+    #[inline]
+    pub(crate) unsafe fn pop_fitting_on_node(
+        &self,
+        size: usize,
+        numa_node: NumaNodeId,
+        fits: &impl Fn(*mut Segment) -> bool,
+    ) -> Option<*mut Segment> {
+        if size > Self::MAX_CACHED_HUGE_SIZE + SEGMENT_ALIGN {
+            return None;
+        }
+        // SAFETY: `pop_from_node` returns an exclusively-owned segment on
+        // success, matching this function's ownership contract.
+        unsafe { self.pop_from_node(size, numa_bucket(numa_node), huge_bucket_index(size), fits) }
+    }
+
     #[inline]
     unsafe fn pop_from_node(
         &self,
