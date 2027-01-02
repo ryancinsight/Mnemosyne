@@ -16,9 +16,11 @@ use mnemosyne_core::policy::StandardPolicy;
 use mnemosyne_core::types::{Block, Segment};
 
 mod allocation;
+mod const_and_per_cpu;
 mod corruption;
 mod double_free;
 mod large_zero_init;
+mod medium_slabs;
 mod provenance;
 mod small_zero_init;
 mod usable_size;

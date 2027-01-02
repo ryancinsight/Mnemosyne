@@ -191,7 +191,24 @@ pub unsafe fn thread_alloc_sized<
 >() -> *mut u8 {
     // SAFETY: forwarded — `SIZE` and `ALIGN` are validated inside
     // `thread_alloc_const_validated`, which shares this safety contract.
-    unsafe { thread_alloc_const_validated::<P, B>(SIZE, ALIGN) }
+    unsafe { thread_alloc_const_validated::<P, B, false>(SIZE, ALIGN) }
+}
+
+/// Zero-initialized counterpart to [`thread_alloc_sized`].
+///
+/// # Safety
+///
+/// Same contract as [`thread_alloc_sized`].
+#[inline(always)]
+pub unsafe fn thread_alloc_zeroed_sized<
+    P: AllocPolicy + crate::selector_traits::PolicySlotSelection<B>,
+    B: HasSegmentPool + LocalAllocatorSelector<B>,
+    const SIZE: usize,
+    const ALIGN: usize,
+>() -> *mut u8 {
+    // SAFETY: forwarded — `SIZE` and `ALIGN` are validated inside
+    // `thread_alloc_const_validated`.
+    unsafe { thread_alloc_const_validated::<P, B, true>(SIZE, ALIGN) }
 }
 
 /// Allocates uninitialized storage for one value of type `T`, using
@@ -216,8 +233,33 @@ pub unsafe fn thread_alloc_typed<
     // `thread_alloc_const_validated`; any non-null return is aligned to
     // `align_of::<T>()` and valid for `size_of::<T>()` bytes.
     unsafe {
-        thread_alloc_const_validated::<P, B>(core::mem::size_of::<T>(), core::mem::align_of::<T>())
-            .cast::<T>()
+        thread_alloc_const_validated::<P, B, false>(
+            core::mem::size_of::<T>(),
+            core::mem::align_of::<T>(),
+        )
+        .cast::<T>()
+    }
+}
+
+/// Zero-initialized counterpart to [`thread_alloc_typed`].
+///
+/// # Safety
+///
+/// Same contract as [`thread_alloc_typed`]; returned bytes are zeroed.
+#[inline(always)]
+pub unsafe fn thread_alloc_zeroed_typed<
+    P: AllocPolicy + crate::selector_traits::PolicySlotSelection<B>,
+    B: HasSegmentPool + LocalAllocatorSelector<B>,
+    T,
+>() -> *mut T {
+    // SAFETY: `size_of::<T>()` and `align_of::<T>()` are validated inside
+    // `thread_alloc_const_validated`.
+    unsafe {
+        thread_alloc_const_validated::<P, B, true>(
+            core::mem::size_of::<T>(),
+            core::mem::align_of::<T>(),
+        )
+        .cast::<T>()
     }
 }
 
@@ -264,7 +306,7 @@ const fn const_max(a: usize, b: usize) -> usize {
 }
 
 #[inline(always)]
-const fn const_route_small_class(size: usize, align: usize) -> Option<usize> {
+pub(crate) const fn const_route_small_class(size: usize, align: usize) -> Option<usize> {
     let Some(typed_align) = mnemosyne_core::Align::new(align) else {
         return None;
     };
@@ -278,6 +320,7 @@ const fn const_route_small_class(size: usize, align: usize) -> Option<usize> {
 unsafe fn thread_alloc_const_validated<
     P: AllocPolicy + crate::selector_traits::PolicySlotSelection<B>,
     B: HasSegmentPool + LocalAllocatorSelector<B>,
+    const ZEROED: bool,
 >(
     size: usize,
     align: usize,
@@ -294,12 +337,17 @@ unsafe fn thread_alloc_const_validated<
             // SAFETY: `size` and `align` were validated by
             // `is_valid_alloc_request` above, and `class` came from
             // `route_parts`.
-            unsafe { thread_alloc_small_class::<P, B, false>(class, size, adjusted_size, align) }
+            unsafe { thread_alloc_small_class::<P, B, ZEROED>(class, size, adjusted_size, align) }
         }
         None => {
-            // SAFETY: `adjusted_size` is non-zero and `align` is a power of two,
-            // validated by `is_valid_alloc_request` above.
-            unsafe { fallback_large_or_huge::<P, B, false>(adjusted_size, align) }
+            if let Some(span_pages) = mnemosyne_core::medium_run_pages(size, align) {
+                // SAFETY: `size`/`align` validated above and fit a medium slab run.
+                unsafe { alloc_medium_slab::<P, B, ZEROED>(span_pages, adjusted_size, align) }
+            } else {
+                // SAFETY: `adjusted_size` is non-zero and `align` is a power of two,
+                // validated by `is_valid_alloc_request` above.
+                unsafe { fallback_large_or_huge::<P, B, ZEROED>(adjusted_size, align) }
+            }
         }
     };
     if !ptr.is_null() {
@@ -348,6 +396,12 @@ unsafe fn thread_alloc_checked<
     let class = match small_path_class(size, align) {
         Some(c) => c,
         None => {
+            if let Some(span_pages) = mnemosyne_core::medium_run_pages(size, align) {
+                // SAFETY: `size`/`align` validated upstream and fit a medium slab run.
+                return unsafe {
+                    alloc_medium_slab::<P, B, ZEROED>(span_pages, adjusted_size, align)
+                };
+            }
             // SAFETY: `adjusted_size` is non-zero and `align` is a power of two
             // — validated by `is_valid_alloc_request` upstream.
             return unsafe { fallback_large_or_huge::<P, B, ZEROED>(adjusted_size, align) };
@@ -357,6 +411,37 @@ unsafe fn thread_alloc_checked<
     // SAFETY: `size` and `align` were validated upstream, and `class` came from
     // `small_path_class(size, align)`.
     unsafe { thread_alloc_small_class::<P, B, ZEROED>(class, size, adjusted_size, align) }
+}
+
+#[cold]
+#[inline(never)]
+unsafe fn alloc_medium_slab<
+    P: AllocPolicy + crate::selector_traits::PolicySlotSelection<B>,
+    B: HasSegmentPool + LocalAllocatorSelector<B>,
+    const ZEROED: bool,
+>(
+    span_pages: usize,
+    adjusted_size: usize,
+    align: usize,
+) -> *mut u8 {
+    let slot_ptr = B::get_allocator_ptr_for_policy::<P>();
+    if slot_ptr.is_null()
+        // SAFETY: `slot_ptr` is non-null and points to this thread's initialized TLS slot.
+        || unsafe { crate::tls_slot::LocalAllocatorSlot::<B>::is_allocating(slot_ptr) }
+    {
+        // SAFETY: `adjusted_size != 0` and `align` is a power of two.
+        return unsafe { fallback_large_or_huge::<P, B, ZEROED>(adjusted_size, align) };
+    }
+    // SAFETY: thread-affine live TLS slot with re-entrancy gate clear.
+    unsafe { crate::tls_slot::LocalAllocatorSlot::<B>::set_allocating(slot_ptr, true) };
+    let alloc = unsafe { &mut *(slot_ptr as *mut ThreadAllocator<B>) };
+    let ptr = unsafe { alloc.alloc_medium_run::<P, ZEROED>(span_pages, slot_ptr) };
+    unsafe { crate::tls_slot::LocalAllocatorSlot::<B>::set_allocating(slot_ptr, false) };
+    if ptr.is_null() {
+        // SAFETY: fallback on medium slab OOM/recommit refusal.
+        return unsafe { fallback_large_or_huge::<P, B, ZEROED>(adjusted_size, align) };
+    }
+    ptr
 }
 
 /// Shared small-class fast path for `thread_alloc_checked` and
@@ -469,7 +554,7 @@ unsafe fn thread_alloc_cold<
     alloc_opt: Option<core::ptr::NonNull<core::ffi::c_void>>,
 ) -> *mut u8 {
     if B::ENABLE_CPU_CACHE {
-        let cpu_ptr = per_cpu::try_alloc_cpu::<P>(class);
+        let cpu_ptr = per_cpu::try_alloc_cpu_in::<P>(B::cpu_cache(), class);
         if !cpu_ptr.is_null() {
             // SAFETY: `cpu_ptr` is a freshly reserved block for `class`; the
             // initialization and accounting happen exactly once here.

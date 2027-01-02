@@ -94,6 +94,22 @@ impl<P: AllocPolicy, B: HasSegmentPool + LocalAllocatorSelector<B>> RawHeap<P, B
         reclaimed
     }
 
+    /// Runs a single cold-path defragmentation sweep if not re-entering.
+    ///
+    /// Returns `true` when the sweep executed.
+    #[inline]
+    pub(crate) fn sweep(&self) -> bool {
+        if self.is_allocating.get() {
+            return false;
+        }
+        self.is_allocating.set(true);
+        // SAFETY: `is_allocating` guards against re-entrant borrows and callers
+        // hold exclusive access (thread confinement or shard lease).
+        unsafe { (*self.allocator.get()).periodic_defragmentation_sweep() };
+        self.is_allocating.set(false);
+        true
+    }
+
     #[cfg(test)]
     #[inline(always)]
     pub(crate) fn stats(&self) -> mnemosyne_local::ThreadAllocatorStats {

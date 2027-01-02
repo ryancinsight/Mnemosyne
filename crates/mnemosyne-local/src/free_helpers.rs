@@ -82,8 +82,12 @@ pub unsafe fn commit_in_place_free<P: mnemosyne_core::policy::AllocPolicy>(
         if idx > 0 {
             // Every freed block may hold dirty bytes; because `StandardPolicy`
             // and `SecurePolicy` share the `!ENABLE_FREE_LIST_ENCRYPTION` TLS
-            // slot, clear `page_zeroed_mask` unconditionally.
-            (*seg).page_zeroed_mask &= !(1_u32 << idx);
+            // slot, clear `page_zeroed_mask` unconditionally (skipping the
+            // write when the bit is already clear).
+            let bit = 1_u32 << idx;
+            if ((*seg).page_zeroed_mask & bit) != 0 {
+                (*seg).page_zeroed_mask &= !bit;
+            }
         }
         if !randomized {
             (*block).set_next_dynamic((*page).free, encrypted, cookie);

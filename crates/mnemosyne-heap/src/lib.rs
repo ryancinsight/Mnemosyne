@@ -34,6 +34,8 @@ pub mod heap;
 /// NUMA-node binding, interleave allocation, and first-touch execution.
 pub mod numa;
 pub(crate) mod raw_heap;
+/// Multiplexed M:N worker shard pool over `RawHeap`.
+pub mod shard_pool;
 pub mod staging;
 pub mod tier;
 pub mod tiered_backend;
@@ -54,6 +56,7 @@ pub use branded_box::BrandedBox;
 pub use branded_vec::BrandedVec;
 pub use heap::{Heap, ReallocError, ReallocFailure};
 pub use numa::{NumaBuffer, NumaError, allocate_interleaved, bind_to_node, first_touch};
+pub use shard_pool::{ShardLease, ShardPoolStats, WorkerShardPool};
 pub use staging::{CachedDomainReservation, NumaStagingPolicy, UnifiedDomainReservation};
 pub use tier::{MemoryTier, PlacementHint};
 pub use tiered_backend::TieredBackend;

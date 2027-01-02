@@ -124,6 +124,19 @@ pub fn flush_tls_stats() {
     batch::flush_current_thread();
 }
 
+/// Enables or disables hot-path per-size-class bin statistics recording.
+#[inline]
+pub fn set_bin_stats_enabled(enabled: bool) {
+    mnemosyne_core::options::store_bin_stats_enabled(enabled);
+}
+
+/// Returns whether hot-path per-size-class bin statistics recording is enabled.
+#[inline]
+#[must_use]
+pub fn bin_stats_enabled() -> bool {
+    mnemosyne_core::options::load_bin_stats_enabled()
+}
+
 /// One-line human-readable summary of process-wide bin stats.
 #[must_use]
 pub fn summary_line() -> std::string::String {

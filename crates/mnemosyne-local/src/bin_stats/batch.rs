@@ -343,6 +343,9 @@ fn record_dealloc_cold(class: usize, class_u16: u16) {
 /// performs zero global atomic RMWs until the slot flushes or collides.
 #[inline(always)]
 pub(crate) fn record_alloc_with_size(class: usize, adjusted_size: usize) {
+    if !mnemosyne_core::options::load_bin_stats_enabled() {
+        return;
+    }
     if class < NUM_SIZE_CLASSES
         && let Ok(class_u16) = u16::try_from(class)
     {
@@ -356,6 +359,9 @@ pub(crate) fn record_alloc_with_size(class: usize, adjusted_size: usize) {
 /// Records one deallocation into `class`.
 #[inline(always)]
 pub(crate) fn record_dealloc(class: usize) {
+    if !mnemosyne_core::options::load_bin_stats_enabled() {
+        return;
+    }
     if class < NUM_SIZE_CLASSES
         && let Ok(class_u16) = u16::try_from(class)
         && !with_thread_stats_ready(|stats| stats.record_dealloc(class_u16))

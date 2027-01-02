@@ -23,7 +23,8 @@ pub(super) unsafe fn thread_free_cold<B: HasSegmentPool + LocalAllocatorSelector
     // encryption flag is an initialization-time field.
     let encrypted = unsafe { Segment::free_list_encrypted(segment) };
     if B::ENABLE_CPU_CACHE
-        && per_cpu::try_free_cpu(
+        && per_cpu::try_free_cpu_in(
+            B::cpu_cache(),
             block.cast::<u8>(),
             unsafe { (*page).size_class }.index(),
             encrypted,

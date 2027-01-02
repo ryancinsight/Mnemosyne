@@ -32,8 +32,9 @@ pub(super) fn drain_orphan_pool_detailed<B: HasSegmentPool>() -> OrphanDrainResu
     let mut retained_len = 0usize;
 
     while let Some(segment) = pool.pop() {
-        // SAFETY: segment was exclusively obtained by popping from the pool.
-        let dynamic_encrypted = unsafe { (*segment).free_list_encrypted };
+        // SAFETY: `segment` was exclusively obtained by popping from the pool.
+        let (dynamic_encrypted, medium_mask) =
+            unsafe { ((*segment).free_list_encrypted, (*segment).medium_page_mask) };
         let mut total_allocations = 0;
 
         // SAFETY: `OccupiedPageBits` skips bit 0; each `i` indexes a valid page.
@@ -44,7 +45,11 @@ pub(super) fn drain_orphan_pool_detailed<B: HasSegmentPool>() -> OrphanDrainResu
             // provenance root.
             // SAFETY: `segment` is exclusively owned; `i` is a valid index.
             let page = unsafe { &raw mut (*segment).pages[i] };
+            let is_medium = (medium_mask & (1_u32 << i)) != 0;
             unsafe {
+                if is_medium && (*page).list_state != 4 {
+                    continue;
+                }
                 let randomized = (*page).secondary_free.is_some();
                 Page::reclaim_thread_free_if_present_in_segment_with_randomized(
                     segment,
@@ -68,11 +73,56 @@ pub(super) fn drain_orphan_pool_detailed<B: HasSegmentPool>() -> OrphanDrainResu
                     .saturating_add(mnemosyne_arena::deallocate_segment_counted::<B>(segment));
             }
         } else {
-            // Partially-live orphan: reset idle empty 64 KiB pages so one
-            // surviving block does not pin up to 30 empty pages resident.
-            // SAFETY: `segment` was popped exclusively from the orphan pool.
+            // Partially-live orphan: reset drained medium runs in one syscall
+            // each and reset remaining idle empty 64 KiB pages.
+            let mut remaining_medium = medium_mask;
+            while remaining_medium != 0 {
+                let i = remaining_medium.trailing_zeros() as usize;
+                remaining_medium &= remaining_medium - 1;
+                if i == 0 {
+                    continue;
+                }
+                // SAFETY: `segment` is exclusively owned; `i` is in `1..32`.
+                let (state, span, count, empty_remote) = unsafe {
+                    let page = &raw mut (*segment).pages[i];
+                    (
+                        (*page).list_state,
+                        (*page).page_span as usize,
+                        (*page).alloc_count,
+                        (*page).thread_free.is_empty(),
+                    )
+                };
+                if (state == 4 || state == 5)
+                    && span > 0
+                    && count == 0
+                    && empty_remote
+                    && unsafe {
+                        mnemosyne_arena::reset_page_run_in_segment::<B>(segment, i, span, false)
+                    }
+                {
+                    let mut run_mask = 0_u32;
+                    for idx in i..(i + span) {
+                        run_mask |= 1_u32 << idx;
+                    }
+                    // SAFETY: run pages were just reset and hold zero live blocks.
+                    unsafe {
+                        (*segment).medium_page_mask &= !run_mask;
+                        (*segment).page_occupied_mask &= !run_mask;
+                        (*segment).page_linked_mask &= !(1_u32 << i);
+                        (*segment).pages[i].list_state = 0;
+                    }
+                    reset_pages = reset_pages.saturating_add(span);
+                }
+            }
+            // SAFETY: `segment` was popped exclusively from the orphan pool;
+            // exclude `medium_page_mask` so live/cached medium runs stay intact.
+            let non_medium_mask = unsafe { !(*segment).medium_page_mask };
             reset_pages = reset_pages.saturating_add(unsafe {
-                mnemosyne_arena::reset_empty_pages_in_segment::<B>(segment, None, false)
+                mnemosyne_arena::reset_empty_pages_in_segment::<B>(
+                    segment,
+                    Some(non_medium_mask),
+                    false,
+                )
             });
             // Live allocations remain — link into the local retain chain.
             // SAFETY: `segment` is exclusively owned; `store` links it into

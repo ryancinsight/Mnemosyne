@@ -229,7 +229,10 @@ pub unsafe fn thread_realloc<
     let page = unsafe { mnemosyne_core::types::Page::page_in_segment(segment, page_index) };
     // SAFETY: `page` is the live page recovered from the allocator-owned
     // segment and `block_size` is initialized for every allocated small block.
-    let is_old_small = page_index > 0 && !unsafe { (*page).block_size }.is_zero();
+    let is_old_small = page_index > 0 && {
+        let bs = unsafe { (*page).block_size }.as_usize();
+        bs > 0 && bs <= mnemosyne_core::constants::MAX_SMALL_ALLOC_SIZE
+    };
 
     let mut new_ptr = core::ptr::null_mut();
     let mut local_free_done = false;

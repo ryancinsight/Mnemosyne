@@ -51,14 +51,15 @@ mod tests;
 
 pub use alloc::{
     thread_alloc, thread_alloc_layout, thread_alloc_layout_zeroed, thread_alloc_request,
-    thread_alloc_sized, thread_alloc_typed,
+    thread_alloc_sized, thread_alloc_typed, thread_alloc_zeroed_sized, thread_alloc_zeroed_typed,
 };
 pub use bin_stats::{
-    BinSnapshot, all_bin_snapshots, alloc_distribution, bin_snapshot, flush_tls_stats,
-    hottest_class, reset_bin_stats, reset_generation_count, summary_line, total_alloc_count,
-    total_internal_fragmentation, total_live_bytes, total_requested_bytes,
+    BinSnapshot, all_bin_snapshots, alloc_distribution, bin_snapshot, bin_stats_enabled,
+    flush_tls_stats, hottest_class, reset_bin_stats, reset_generation_count, set_bin_stats_enabled,
+    summary_line, total_alloc_count, total_internal_fragmentation, total_live_bytes,
+    total_requested_bytes,
 };
-pub use free::{thread_free, thread_free_layout};
+pub use free::{thread_free, thread_free_layout, thread_free_sized, thread_free_typed};
 pub use local_alloc::{SizeClassOccupancy, ThreadAllocator, ThreadAllocatorStats};
 pub use realloc::thread_realloc;
 pub use selector_traits::{LocalAllocatorSelector, PolicySlotSelection};

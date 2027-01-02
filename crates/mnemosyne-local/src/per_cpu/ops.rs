@@ -5,35 +5,43 @@ use super::state::{
     DISABLE_CPU_CACHE, MAX_CACHED_BLOCKS, PER_CPU_CACHE, PER_CPU_CACHE_ENABLED, get_current_cpu_id,
     refresh_current_cpu_id,
 };
-use super::types::CpuCacheSlot;
+use super::types::{CpuCacheSlot, PerCpuCacheHandle};
 
-/// Tries to allocate a block from the per-CPU cache.
+/// Tries to allocate a block from the provided backend-keyed per-CPU cache.
 ///
 /// Returns null when the policy uses free-list encryption (HardenedPolicy):
 /// the cache stores raw unencoded pointers that are incompatible with
-/// per-page XOR keys. Otherwise delegates to `try_alloc_cpu_raw` which
-/// compiles once regardless of how many non-encrypting policies call this.
+/// per-page XOR keys.
 #[inline(always)]
-pub fn try_alloc_cpu<P: AllocPolicy>(class: usize) -> *mut u8 {
+pub fn try_alloc_cpu_in<P: AllocPolicy>(cache_handle: &PerCpuCacheHandle, class: usize) -> *mut u8 {
     if P::ENABLE_FREE_LIST_ENCRYPTION {
         return core::ptr::null_mut();
     }
-    try_alloc_cpu_raw(class)
+    try_alloc_cpu_raw_in(cache_handle, class)
+}
+
+/// Tries to allocate a block from the global per-CPU cache.
+///
+/// Kept for SemVer compatibility; backend-keyed callers should use
+/// [`try_alloc_cpu_in`].
+#[inline(always)]
+pub fn try_alloc_cpu<P: AllocPolicy>(class: usize) -> *mut u8 {
+    try_alloc_cpu_in::<P>(&PER_CPU_CACHE, class)
 }
 
 /// Non-generic SSOT for the CPU-cache allocation path.
 ///
-/// Extracted from `try_alloc_cpu<P>` so StandardPolicy and SecurePolicy — both
+/// Extracted from `try_alloc_cpu_in<P>` so StandardPolicy and SecurePolicy — both
 /// non-encrypting — share one instantiation of the ~60-line body.
 #[inline(always)]
-fn try_alloc_cpu_raw(class: usize) -> *mut u8 {
+fn try_alloc_cpu_raw_in(cache_handle: &PerCpuCacheHandle, class: usize) -> *mut u8 {
     if DISABLE_CPU_CACHE.load(Ordering::Relaxed) || !PER_CPU_CACHE_ENABLED.load(Ordering::Relaxed) {
         return core::ptr::null_mut();
     }
 
     // Avoid eagerly allocating the per-CPU table before any block has
     // ever been freed into it.
-    let Some(cache) = PER_CPU_CACHE.try_get() else {
+    let Some(cache) = cache_handle.try_get() else {
         return core::ptr::null_mut();
     };
 
@@ -68,7 +76,7 @@ fn try_alloc_cpu_raw(class: usize) -> *mut u8 {
         };
 
         // Strong, for the reason given on the matching exchange in
-        // `try_free_cpu`: the retry budget here is for CPU migration, and a
+        // `try_free_cpu_in`: the retry budget here is for CPU migration, and a
         // spurious failure would spend it while reporting an empty cache.
         match slot.blocks[class][idx].compare_exchange(
             block_ptr,
@@ -96,12 +104,26 @@ fn try_alloc_cpu_raw(class: usize) -> *mut u8 {
     core::ptr::null_mut()
 }
 
-/// Tries to free a block back to the per-CPU cache.
+/// Tries to free a block back to the global per-CPU cache.
+///
+/// Kept for SemVer compatibility; backend-keyed callers should use
+/// [`try_free_cpu_in`].
+#[inline(always)]
+pub fn try_free_cpu(ptr: *mut u8, class: usize, encrypted: bool) -> bool {
+    try_free_cpu_in(&PER_CPU_CACHE, ptr, class, encrypted)
+}
+
+/// Tries to free a block back to the provided backend-keyed per-CPU cache.
 ///
 /// The cache stores raw unencoded links, so an encrypted segment block must
 /// never enter it even when the freeing call uses a standard policy.
 #[inline(always)]
-pub fn try_free_cpu(ptr: *mut u8, class: usize, encrypted: bool) -> bool {
+pub fn try_free_cpu_in(
+    cache_handle: &PerCpuCacheHandle,
+    ptr: *mut u8,
+    class: usize,
+    encrypted: bool,
+) -> bool {
     if ptr.is_null() {
         return false;
     }
@@ -117,7 +139,7 @@ pub fn try_free_cpu(ptr: *mut u8, class: usize, encrypted: bool) -> bool {
     let mut cpu_id = get_current_cpu_id();
     // On allocation failure the caller still owns the block and routes it
     // to the page-local free list. Never invoke the infallible Deref here.
-    let Some(cache) = PER_CPU_CACHE.try_get_or_init() else {
+    let Some(cache) = cache_handle.try_get_or_init() else {
         return false;
     };
 

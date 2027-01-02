@@ -320,6 +320,13 @@ macro_rules! impl_local_allocator_selector {
                         <SelectedTls as $crate::tls::TlsProvider<$backend>>::get_allocator_ptr_raw()
                     }
                 }
+
+                #[inline(always)]
+                fn cpu_cache() -> &'static $crate::per_cpu::PerCpuCacheHandle {
+                    static BACKEND_CPU_CACHE: $crate::per_cpu::PerCpuCacheHandle =
+                        $crate::per_cpu::PerCpuCacheHandle::new();
+                    &BACKEND_CPU_CACHE
+                }
             }
         };
     };

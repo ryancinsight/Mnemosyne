@@ -123,4 +123,14 @@ pub trait LocalAllocatorSelector<B: HasSegmentPool>: HasSegmentPool {
     /// Returns the raw pointer for a statically selected free-list encoding
     /// mode without creating its slot.
     fn get_allocator_ptr_raw_for_encryption<const ENCRYPTED: bool>() -> *mut core::ffi::c_void;
+
+    /// Returns this backend's isolated per-CPU L1 block cache handle.
+    ///
+    /// Defaults to the legacy shared [`crate::per_cpu::PER_CPU_CACHE`] for
+    /// backwards compatibility; `impl_local_allocator_selector!` overrides this
+    /// with a dedicated per-backend static.
+    #[inline(always)]
+    fn cpu_cache() -> &'static crate::per_cpu::PerCpuCacheHandle {
+        &crate::per_cpu::PER_CPU_CACHE
+    }
 }

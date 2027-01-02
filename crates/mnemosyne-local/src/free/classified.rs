@@ -82,7 +82,14 @@ unsafe fn thread_free_located<
     // the address `locate_segment` masked to is payload rather than a header.
     // Reading `block_size` from it would interpret user bytes as page metadata.
     // See `usable_size` for the full argument.
-    if (!LAYOUT_PROVES_SMALL && page_index == 0) || unsafe { (*page_ptr).block_size }.is_zero() {
+    let block_size = if !LAYOUT_PROVES_SMALL && page_index == 0 {
+        0
+    } else {
+        // SAFETY: `page_index != 0` (or layout proves small), so `page_ptr`
+        // points to initialized page metadata inside a live segment header.
+        unsafe { (*page_ptr).block_size }.as_usize()
+    };
+    if block_size == 0 {
         // SAFETY: huge-allocation metadata layout — `segment` carries the full
         // mapping donor provenance for the slot preceding `ptr`.
         unsafe {
@@ -95,6 +102,15 @@ unsafe fn thread_free_located<
         }
         #[cfg(feature = "dealloc-probe")]
         crate::dealloc_counters::record(crate::dealloc_counters::DeallocPath::HugeClassifier);
+        return;
+    }
+    if !LAYOUT_PROVES_SMALL && block_size > mnemosyne_core::constants::MAX_SMALL_ALLOC_SIZE {
+        // SAFETY: `page_ptr` is the head page of a live medium slab run.
+        unsafe {
+            crate::local_alloc::medium::free_medium_run::<P, B>(
+                ptr, segment, page_ptr, page_index, block_size,
+            );
+        }
         return;
     }
 
