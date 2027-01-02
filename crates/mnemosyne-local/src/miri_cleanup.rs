@@ -15,8 +15,10 @@
 #[doc(hidden)]
 pub unsafe fn miri_cleanup_pools<B: mnemosyne_arena::HasSegmentPool>() {
     let mut orphaned = std::vec::Vec::new();
-    while let Some(segment) = B::global_orphan_pool().pop() {
-        orphaned.push(segment);
+    for encrypted_partition in [false, true] {
+        while let Some(segment) = B::global_orphan_pool_for(encrypted_partition).pop() {
+            orphaned.push(segment);
+        }
     }
 
     for segment in orphaned {
@@ -46,8 +48,9 @@ pub unsafe fn miri_cleanup_pools<B: mnemosyne_arena::HasSegmentPool>() {
                 .any(|page| page.alloc_count != 0)
         } {
             // SAFETY: `segment` remains live because its allocation count is
-            // non-zero, so the detached ownership returns to the orphan pool.
-            unsafe { B::global_orphan_pool().push_unbounded(segment) };
+            // non-zero, so the detached ownership returns to the matching
+            // orphan partition.
+            unsafe { B::global_orphan_pool_for(encrypted).push_unbounded(segment) };
         } else {
             // SAFETY: the segment has no live allocations and ownership was
             // transferred from the detached orphan chain to this cleanup.

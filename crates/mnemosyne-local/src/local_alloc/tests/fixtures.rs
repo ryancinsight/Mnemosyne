@@ -58,13 +58,20 @@ pub(crate) unsafe fn drain_all_pools() {
     use mnemosyne_arena::HasSegmentPool;
     // SAFETY: forwarded to the caller — the test lock excludes other threads.
     unsafe {
-        while let Some(seg) = <DefaultBackend as HasSegmentPool>::global_orphan_pool().pop() {
-            mnemosyne_arena::deallocate_segment::<DefaultBackend>(seg);
-        }
-        while let Some(seg) =
-            <mnemosyne_backend::MemoryBackendWrapper as HasSegmentPool>::global_orphan_pool().pop()
-        {
-            mnemosyne_arena::deallocate_segment::<mnemosyne_backend::MemoryBackendWrapper>(seg);
+        for encrypted in [false, true] {
+            while let Some(seg) =
+                <DefaultBackend as HasSegmentPool>::global_orphan_pool_for(encrypted).pop()
+            {
+                mnemosyne_arena::deallocate_segment::<DefaultBackend>(seg);
+            }
+            while let Some(seg) =
+                <mnemosyne_backend::MemoryBackendWrapper as HasSegmentPool>::global_orphan_pool_for(
+                    encrypted,
+                )
+                .pop()
+            {
+                mnemosyne_arena::deallocate_segment::<mnemosyne_backend::MemoryBackendWrapper>(seg);
+            }
         }
         mnemosyne_arena::purge_segment_pool::<DefaultBackend>();
         mnemosyne_arena::purge_segment_pool::<mnemosyne_backend::MemoryBackendWrapper>();
