@@ -15,7 +15,7 @@ use mnemosyne_arena::{AcquiredSegment, HasSegmentPool};
 use mnemosyne_core::constants::PAGES_PER_SEGMENT;
 use mnemosyne_core::policy::AllocPolicy;
 use mnemosyne_core::size_class::class_to_size;
-use mnemosyne_core::types::Page;
+use mnemosyne_core::types::{Page, Segment};
 
 use super::super::page::{try_allocate_page_local_dynamic, try_reclaim_and_allocate_dynamic};
 use super::segment_acquisition::acquire_policy_compatible_segment;
@@ -153,7 +153,7 @@ impl<B: HasSegmentPool> ThreadAllocator<B> {
                 // that raced between `pop_all` and `take_remote_free_page`.
                 unsafe {
                     let seg = Page::parent_segment_of(page);
-                    let page_idx = (*page).page_index as usize;
+                    let page_idx = (*page).index_in_segment();
                     let _ = Segment::take_remote_free_page(seg, page_idx);
                     if !(*page).thread_free.is_empty() {
                         let _ = Segment::mark_remote_free_page(seg, page_idx);

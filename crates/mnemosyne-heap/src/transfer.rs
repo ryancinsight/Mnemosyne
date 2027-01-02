@@ -178,10 +178,12 @@ where
 /// Exclusively owned, zero-copy transfer allocation gated by a [`FenceState`].
 ///
 /// The destructor function pointer is monomorphized per `(T, P, B)` with no
-/// trait-object dispatch. Dropping a lease whose fence has not yet reached
-/// [`Self::retire_epoch`] intentionally skips deallocation to prevent premature
-/// reuse of an in-flight buffer; callers should either release explicitly via
-/// [`Self::try_release`] or enqueue the lease into [`FenceQuarantine::retire`].
+/// trait-object dispatch. Dropping a lease whose fence has not yet reached [`Self::retire_epoch`]
+/// intentionally skips both `T::drop` and deallocation to prevent premature
+/// reuse of an in-flight buffer (which also triggers leak checks such as
+/// Miri); callers should either release explicitly via [`Self::try_release`] or
+/// enqueue the lease into [`FenceQuarantine::retire`].
+#[must_use = "dropping a pending TransferLease skips both T::drop and deallocation; call try_release or FenceQuarantine::retire"]
 pub struct TransferLease<'fence, T> {
     ptr: NonNull<T>,
     domain: MemoryDomainId,

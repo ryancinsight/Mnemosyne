@@ -9,7 +9,7 @@
 Mnemosyne currently coordinates cross-thread frees, orphan handoff, pool
 reclamation, and memory-domain accounting through separate, mostly one-way
 primitives: atomic free-list pushes per page, global segment/orphan stacks,
-bounded linear scans over `full_pages` (capped at 8 entries in `alloc_cold`),
+bounded linear scans over `full_pages` (capped at 16 entries in `alloc_cold_raw`),
 periodic decay timers, and direct reads of `AtomicDomainBudget`. Meanwhile,
 Moirai has converged on a small set of reusable concurrency contracts:
 
@@ -138,7 +138,7 @@ allocator or spawning dedicated per-device decay threads:
 
 Modeled on Moirai ADR 0075's isolated per-stream receive windows over a shared
 connection, multiple logical heaps or runtime components may share an
-underlying `MemoryDomainId::HOST_UNIFIED` pool or discrete `ReservationArena`s
+underlying `MemoryDomainId::HOST_UNIFIED` pool or planned discrete `ReservationArena`s (#514)
 through isolated byte windows enforced by `AtomicDomainBudget`:
 
 - Each logical component holds a bounded reservation window against the shared

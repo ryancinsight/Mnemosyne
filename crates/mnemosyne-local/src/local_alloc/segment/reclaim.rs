@@ -112,12 +112,22 @@ impl<B: HasSegmentPool> ThreadAllocator<B> {
     /// walks or orphaning.
     ///
     /// Intended exclusively for branded scopes whose static contract guarantees
-    /// zero live handles escape. When `scrub` is `true` (e.g.
-    /// `P::ENABLE_POISONING`), occupied user pages are overwritten with
-    /// `POISON_FREE_BYTE` before the segment returns to the pool.
-    pub fn reclaim_owned_segments_bulk_with_scrub(&mut self, scrub: bool) -> usize {
-        use mnemosyne_core::policy::{AllocPolicy, StandardPolicy};
-
+    /// zero live handles escape. When `scrub_byte` is `Some(byte)` (e.g.
+    /// `P::ENABLE_POISONING.then_some(P::POISON_FREE_BYTE)`), occupied user
+    /// pages are overwritten with `byte` before the segment returns to the
+    /// pool.
+    ///
+    /// # Safety
+    ///
+    /// The caller must guarantee that:
+    /// - zero live allocations remain in any segment owned by `self`,
+    /// - no concurrent remote frees or foreign references target any page of
+    ///   any segment owned by `self`, and
+    /// - `self` is exclusively borrowed with no active re-entrant borrow.
+    pub unsafe fn reclaim_owned_segments_bulk_with_scrub(
+        &mut self,
+        scrub_byte: Option<u8>,
+    ) -> usize {
         // SAFETY: `set_current_segment(None)` only clears this allocator's own
         // `current_segment`/`is_current` state; no segment pointer is read.
         unsafe { self.set_current_segment(None) };
@@ -132,13 +142,13 @@ impl<B: HasSegmentPool> ThreadAllocator<B> {
             unsafe {
                 let next = (*curr).next_owned_segment;
 
-                if scrub {
+                if let Some(byte) = scrub_byte {
                     // `OccupiedPageBits` skips bit 0, so every `i` lies in
                     // `1..PAGES_PER_SEGMENT`.
                     for i in OccupiedPageBits::new((*curr).page_occupied_mask) {
                         core::ptr::write_bytes(
                             Page::page_start_in_segment(curr, i),
-                            StandardPolicy::POISON_FREE_BYTE,
+                            byte,
                             mnemosyne_core::constants::ALLOC_PAGE_BYTES,
                         );
                     }
@@ -151,6 +161,8 @@ impl<B: HasSegmentPool> ThreadAllocator<B> {
                 (*curr).prev_owned_segment = core::ptr::null_mut();
                 (*curr).page_occupied_mask = 0;
                 (*curr).page_linked_mask = 0;
+                (*curr).page_reset_mask = 0;
+                (*curr).page_zeroed_mask = 0;
 
                 deallocate_segment::<B>(curr);
                 reclaimed += 1;

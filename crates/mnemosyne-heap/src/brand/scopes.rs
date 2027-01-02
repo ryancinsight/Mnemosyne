@@ -201,7 +201,11 @@ where
 /// Because `f` borrows `&Heap<'brand, P, B>` rather than owning it, safe
 /// owning handles such as [`crate::BrandedBox`] and [`crate::BrandedVec`]
 /// borrowing that heap must run their `Drop` impls before `f` returns and
-/// before bulk reclamation executes.
+/// before bulk reclamation executes. Calling `core::mem::forget` on such a
+/// handle skips `T::drop` (still memory-safe because no `'brand` reference can
+/// escape `f`). Any `unsafe` code that copies a raw pointer out via
+/// [`crate::BrandedBlock::as_ptr`] must complete all accesses (and join any
+/// threads reading it) before `f` returns.
 pub fn scope_bulk<P: AllocPolicy, B: HasSegmentPool + LocalAllocatorSelector<B>, F, R>(f: F) -> R
 where
     F: for<'brand> FnOnce(&Heap<'brand, P, B>, ThreadLocalToken<'brand>) -> R,

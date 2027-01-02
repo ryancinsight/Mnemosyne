@@ -82,11 +82,13 @@ impl<P: AllocPolicy, B: HasSegmentPool + LocalAllocatorSelector<B>> RawHeap<P, B
         }
         self.is_allocating.set(true);
         // SAFETY: `is_allocating` was `false` and is now armed against
-        // re-entrant borrows, and brand-based thread confinement precludes
-        // concurrent access from another thread, so forming `&mut` to the
-        // `UnsafeCell<ThreadAllocator>` is exclusive.
+        // re-entrant borrows, and `scope_bulk`'s brand-based thread confinement
+        // guarantees zero live branded handles escape and no concurrent remote
+        // frees or foreign references target any segment owned by `self`.
         let reclaimed = unsafe {
-            (*self.allocator.get()).reclaim_owned_segments_bulk_with_scrub(P::ENABLE_POISONING)
+            (*self.allocator.get()).reclaim_owned_segments_bulk_with_scrub(
+                P::ENABLE_POISONING.then_some(P::POISON_FREE_BYTE),
+            )
         };
         self.is_allocating.set(false);
         reclaimed
