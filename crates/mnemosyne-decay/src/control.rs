@@ -259,11 +259,28 @@ mod tests {
         }
     }
 
+    struct RestoreReservationArena(bool);
+
+    impl RestoreReservationArena {
+        fn set(enabled: bool) -> Self {
+            let prev = mnemosyne_core::options::load_use_reservation_arena();
+            mnemosyne_core::options::store_use_reservation_arena(enabled);
+            Self(prev)
+        }
+    }
+
+    impl Drop for RestoreReservationArena {
+        fn drop(&mut self) {
+            mnemosyne_core::options::store_use_reservation_arena(self.0);
+        }
+    }
+
     #[test]
     fn counts_only_successful_releases_from_the_sweep() {
         let _guard = TEST_POOL_LOCK
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
+        let _arena = RestoreReservationArena::set(false);
         assert_eq!(run_decay_step(), 0);
         // Seed the pool directly so the sweep has work even when retention
         // defaults to zero under Miri.
@@ -277,6 +294,7 @@ mod tests {
         let _guard = TEST_POOL_LOCK
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
+        let _arena = RestoreReservationArena::set(false);
         let _ = run_decay_step();
         let pool = MemoryBackendWrapper::global_segment_pool();
         let resets_before = pool.reset_segments_count();
@@ -296,10 +314,36 @@ mod tests {
     }
 
     #[test]
+    fn decay_step_with_reservation_arena_reclaims_full_chunk_when_empty() {
+        if !MemoryBackendWrapper::SUPPORTS_RESERVATION_ARENA || cfg!(miri) {
+            return;
+        }
+        let _guard = TEST_POOL_LOCK
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let _arena = RestoreReservationArena::set(true);
+        let _ = run_decay_step();
+        let pool = MemoryBackendWrapper::global_segment_pool();
+        let purged_before = pool.purged_count();
+
+        seed_segments(2);
+        let expected_chunk_bytes = (mnemosyne_arena::DEFAULT_RESERVATION_SLOTS + 1)
+            * mnemosyne_core::constants::SEGMENT_SIZE;
+        let reclaimed = run_decay_step();
+        assert_eq!(pool.retained_count(), 0);
+        assert!(
+            reclaimed >= expected_chunk_bytes,
+            "expected full chunk reclaim >= {expected_chunk_bytes}, got {reclaimed}"
+        );
+        assert!(pool.purged_count() >= purged_before + 2);
+    }
+
+    #[test]
     fn decay_step_if_signaled_respects_events_and_preserves_class_bits() {
         let _guard = TEST_POOL_LOCK
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
+        let _arena = RestoreReservationArena::set(false);
         let _ = run_decay_step();
         let pool = MemoryBackendWrapper::global_segment_pool();
         let wake = ShardWakeMask::new();

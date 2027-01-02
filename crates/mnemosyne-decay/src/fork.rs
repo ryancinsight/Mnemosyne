@@ -102,9 +102,9 @@ mod unix {
     extern "C" fn fork_child() {
         // Async-signal-safe only: no allocation, no parent pthread_mutex_unlock,
         // no `MutexGuard::drop`.
-        // SAFETY: matching release in child for spinlocks acquired by `prepare`.
+        // SAFETY: matching reset and release in child for pools prepared by `prepare`.
         unsafe {
-            mnemosyne_arena::fork_release_all_pools();
+            mnemosyne_arena::fork_child_release_all_pools();
         }
 
         // Forget parent `MutexGuard`s without unlocking parent pthread mutexes.

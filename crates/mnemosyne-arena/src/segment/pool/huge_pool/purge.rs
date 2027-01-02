@@ -47,7 +47,13 @@ impl GlobalHugePool {
                 let bit = 1usize << abs_band;
                 let bucket = &pool_node.buckets[bucket_idx];
                 let (mut head, count, _bytes) = bucket.take_band_with(band, || {
-                    pool_node.mark_band_empty(bit, &self.non_empty_nodes, node_bit);
+                    pool_node.mark_band_empty(
+                        bucket_idx,
+                        band,
+                        bit,
+                        &self.non_empty_nodes,
+                        node_bit,
+                    );
                 });
                 if count == 0 {
                     continue;
@@ -78,7 +84,13 @@ impl GlobalHugePool {
                                 core::sync::atomic::Ordering::Relaxed,
                             );
                             bucket.push_with(head, band, || {
-                                pool_node.mark_band_non_empty(bit, &self.non_empty_nodes, node_bit);
+                                pool_node.mark_band_non_empty(
+                                    bucket_idx,
+                                    band,
+                                    bit,
+                                    &self.non_empty_nodes,
+                                    node_bit,
+                                );
                             });
                         }
                         next
@@ -110,7 +122,7 @@ impl GlobalHugePool {
         for band in HugeBucketBand::ALL {
             let bit = band_bit(bucket_idx, band);
             let (mut head, _count, bytes) = bucket.take_band_with(band, || {
-                pool_node.mark_band_empty(bit, &self.non_empty_nodes, node_bit);
+                pool_node.mark_band_empty(bucket_idx, band, bit, &self.non_empty_nodes, node_bit);
             });
             assert!(bytes <= max_bytes, "detached bytes drifted: {bytes}");
             while !head.is_null() {
@@ -127,7 +139,13 @@ impl GlobalHugePool {
                 // SAFETY: re-pushing detached segment into its original band.
                 unsafe {
                     bucket.push_with(head, band, || {
-                        pool_node.mark_band_non_empty(bit, &self.non_empty_nodes, node_bit);
+                        pool_node.mark_band_non_empty(
+                            bucket_idx,
+                            band,
+                            bit,
+                            &self.non_empty_nodes,
+                            node_bit,
+                        );
                     });
                 }
                 head = next;

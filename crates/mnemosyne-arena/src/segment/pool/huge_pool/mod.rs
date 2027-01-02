@@ -111,4 +111,15 @@ impl GlobalHugePool {
             unsafe { node.unlock_all_for_fork() };
         }
     }
+
+    /// # Safety
+    ///
+    /// Caller must be executing in the single-threaded `pthread_atfork` child
+    /// handler after [`Self::lock_all_for_fork`].
+    pub(crate) unsafe fn reset_all_for_fork_child(&self) {
+        for node in self.nodes.iter().rev() {
+            // SAFETY: exact reverse order of `lock_all_for_fork`.
+            unsafe { node.reset_all_for_fork_child() };
+        }
+    }
 }

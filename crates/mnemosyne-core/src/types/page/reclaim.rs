@@ -114,12 +114,22 @@ impl Page {
         // Any reclaimed remote-freed block may hold dirty bytes, and a page
         // later moved to `empty_pages` cannot rely on bump-count heuristics to
         // prove cleanliness across shared TLS policies or non-resetting backends.
+        // Multi-page medium slabs span `(*page).page_span` contiguous pages.
         // SAFETY: `segment` and `page` are exclusively reconciled by the owner
-        // per contract; `page_index` is in `1..PAGES_PER_SEGMENT`.
-        let _ = randomized;
+        // per contract; `page_index` is in `0..PAGES_PER_SEGMENT`.
+        let span = usize::from(unsafe { (*page).page_span }).max(1);
+        let span_end = page_index
+            .saturating_add(span)
+            .min(crate::constants::PAGES_PER_SEGMENT);
         if page_index > 0 {
+            let mut clear_mask = 0_u32;
+            let mut idx = page_index;
+            while idx < span_end {
+                clear_mask |= 1_u32 << idx;
+                idx += 1;
+            }
             unsafe {
-                (*segment).page_zeroed_mask &= !(1_u32 << page_index);
+                (*segment).page_zeroed_mask &= !clear_mask;
             }
         }
 
@@ -152,7 +162,7 @@ impl Page {
         // SAFETY: as above.
         let block_size = unsafe { (*page).block_size }.as_usize();
         let page_start = (segment as usize) + (page_index << crate::constants::PAGE_SHIFT);
-        let page_end = page_start + crate::constants::ALLOC_PAGE_BYTES;
+        let page_end = page_start + (span_end - page_index) * crate::constants::ALLOC_PAGE_BYTES;
 
         let mut last = block;
         let first_addr = last.as_ptr() as usize;

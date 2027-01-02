@@ -179,6 +179,7 @@ unsafe impl mnemosyne_core::MemoryBackend for DefaultBackend {
     ));
     const SUPPORTS_ZEROING_RESET: bool = cfg!(all(target_os = "linux", not(miri)));
     const SUPPORTS_LARGE_OS_PAGES: bool = cfg!(all(target_os = "linux", not(miri)));
+    const SUPPORTS_RESERVATION_ARENA: bool = !cfg!(miri);
     const SUPPORTS_MAKE_GUARD: bool = true;
     const SUPPORTS_DECOMMIT: bool = cfg!(any(
         target_os = "linux",

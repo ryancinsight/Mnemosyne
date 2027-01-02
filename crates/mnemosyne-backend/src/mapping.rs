@@ -87,6 +87,7 @@ unsafe impl MemoryBackend for MemoryBackendWrapper {
     const SUPPORTS_ZEROING_RESET: bool = DefaultBackend::SUPPORTS_ZEROING_RESET;
     const DECOMMIT_ZEROES_ON_RECOMMIT: bool = DefaultBackend::DECOMMIT_ZEROES_ON_RECOMMIT;
     const SUPPORTS_LARGE_OS_PAGES: bool = DefaultBackend::SUPPORTS_LARGE_OS_PAGES;
+    const SUPPORTS_RESERVATION_ARENA: bool = DefaultBackend::SUPPORTS_RESERVATION_ARENA;
     const SUPPORTS_MAKE_GUARD: bool = DefaultBackend::SUPPORTS_MAKE_GUARD;
     const SUPPORTS_DECOMMIT: bool = DefaultBackend::SUPPORTS_DECOMMIT;
     const ENABLE_CPU_CACHE: bool = DefaultBackend::ENABLE_CPU_CACHE;

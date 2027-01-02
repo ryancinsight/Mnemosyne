@@ -417,10 +417,15 @@ fn alternating_size_classes_converge_with_pinned_survivors() {
             let mapped_delta = mapped
                 .checked_sub(baseline_mapped)
                 .expect("invariant: this workload cannot unmap the pre-test baseline");
-            assert!(
-                mapped_delta <= mnemosyne_arena::SEGMENT_MAPPING_SIZE,
-                "round {round} retains {mapped_delta} mapped bytes for {PINNED_LIVE_BYTES} pinned bytes; bound is one {}-byte segment mapping",
+            let max_initial_mapping = if mnemosyne_core::options::load_use_reservation_arena() {
+                (mnemosyne_arena::DEFAULT_RESERVATION_SLOTS + 1)
+                    * mnemosyne_core::constants::SEGMENT_SIZE
+            } else {
                 mnemosyne_arena::SEGMENT_MAPPING_SIZE
+            };
+            assert!(
+                mapped_delta <= max_initial_mapping,
+                "round {round} retains {mapped_delta} mapped bytes for {PINNED_LIVE_BYTES} pinned bytes; bound is one {max_initial_mapping}-byte initial mapping"
             );
 
             for &(ptr, size, pattern) in &pinned {

@@ -13,13 +13,11 @@ pub(crate) struct TaggedHead {
     value: AtomicPtr<Segment>,
 }
 
-/// Cache-line-packed head and advisory count for one segment-pool stack.
+/// Cache-line-packed head and advisory counts for one segment-pool stack.
 ///
-/// Stack mutation already holds [`CacheAlignedSegmentLock`], so isolating the
-/// two fields from each other cannot prevent concurrent head/count writes. The
-/// count remains atomic because `len` is an intentionally lock-free advisory
-/// read. Keeping both values in one cache line removes one alignment padding
-/// block per stack while preserving that synchronization contract.
+/// The count and byte fields are updated atomically with `SeqCst` ordering
+/// before publishing a new head and decremented after detachment, so lock-free
+/// pushes/pops and locked `take_all` reclamation never underflow.
 #[repr(C, align(64))]
 pub(crate) struct TaggedStackState {
     pub(crate) head: TaggedHead,
@@ -41,72 +39,137 @@ impl TaggedStackState {
 
     #[inline(always)]
     pub(crate) fn len(&self) -> usize {
-        self.count.load(core::sync::atomic::Ordering::Relaxed)
+        self.count.load(Ordering::Relaxed)
+    }
+
+    #[inline(always)]
+    pub(crate) fn len_seqcst(&self) -> usize {
+        self.count.load(Ordering::SeqCst)
     }
 
     #[inline(always)]
     pub(crate) fn bytes(&self) -> usize {
-        self.bytes.load(core::sync::atomic::Ordering::Relaxed)
+        self.bytes.load(Ordering::Relaxed)
     }
 }
 
-/// Cache-line-isolated lock protecting intrusive segment-head lifetimes.
+/// Cache-line-isolated 2-epoch quiescent reclamation state.
 ///
-/// A tagged pointer prevents stale compare-exchange success, but it cannot keep
-/// a removed mapping alive while another thread dereferences an observed head.
-/// Pool operations therefore hold this lock from head observation through link
-/// access; detach releases it only after the old head is unreachable.
+/// Readers pin one of the two epoch counters before observing `head` and
+/// reading `(*node).next_free_segment`, releasing the pin before returning or
+/// waiting. Reclaimers (`take_all*`, and contended `pop*` when another reader
+/// is active) hold `reclaim_lock`, flip `epoch`, and wait for readers in the
+/// old epoch to drain so no detached node is reused or unmapped while still
+/// dereferenceable by a concurrent popper.
+#[repr(C, align(64))]
+pub(crate) struct ReclaimEpochState {
+    epoch: AtomicUsize,
+    readers: [AtomicUsize; 2],
+}
+
+const _: () = assert!(core::mem::size_of::<ReclaimEpochState>() == 64);
+
+impl ReclaimEpochState {
+    const SPINS_BEFORE_YIELD: usize = 64;
+
+    #[inline(always)]
+    pub(crate) const fn new() -> Self {
+        Self {
+            epoch: AtomicUsize::new(0),
+            readers: [AtomicUsize::new(0), AtomicUsize::new(0)],
+        }
+    }
+
+    #[inline]
+    pub(crate) fn pin_reader(&self) -> ReaderPinGuard<'_> {
+        loop {
+            let slot = self.epoch.load(Ordering::Acquire) & 1;
+            self.readers[slot].fetch_add(1, Ordering::SeqCst);
+            if (self.epoch.load(Ordering::SeqCst) & 1) == slot {
+                return ReaderPinGuard {
+                    reclaim: self,
+                    slot,
+                };
+            }
+            self.readers[slot].fetch_sub(1, Ordering::Release);
+            core::hint::spin_loop();
+        }
+    }
+
+    #[inline(always)]
+    pub(crate) fn has_active_readers(&self) -> bool {
+        self.readers[0].load(Ordering::SeqCst) != 0 || self.readers[1].load(Ordering::SeqCst) != 0
+    }
+
+    /// Waits for every reader that could have entered before the caller's
+    /// `SeqCst` head detachment to drop its [`ReaderPinGuard`].
+    ///
+    /// Caller must hold the owning stack's `reclaim_lock` and must NOT hold a
+    /// [`ReaderPinGuard`] on this state.
+    #[inline]
+    pub(crate) fn quiesce_locked(&self) {
+        let first = self.epoch.load(Ordering::Relaxed) & 1;
+        let second = first ^ 1;
+        self.epoch.store(second, Ordering::SeqCst);
+        Self::wait_zero(&self.readers[first]);
+        if self.readers[second].load(Ordering::SeqCst) != 0 {
+            self.epoch.store(first, Ordering::SeqCst);
+            Self::wait_zero(&self.readers[second]);
+        }
+    }
+
+    #[inline]
+    fn wait_zero(counter: &AtomicUsize) {
+        let mut spins = 0usize;
+        while counter.load(Ordering::SeqCst) != 0 {
+            core::hint::spin_loop();
+            spins += 1;
+            if spins == Self::SPINS_BEFORE_YIELD {
+                #[cfg(any(feature = "std", test))]
+                std::thread::yield_now();
+                spins = 0;
+            }
+        }
+    }
+
+    /// Resets reader counts in a forked child process (single-threaded after
+    /// `fork()`, async-signal-safe atomic stores only).
+    #[inline(always)]
+    pub(crate) fn reset_for_fork_child(&self) {
+        self.readers[0].store(0, Ordering::Release);
+        self.readers[1].store(0, Ordering::Release);
+    }
+}
+
+/// RAII guard pinning one reader slot in [`ReclaimEpochState`].
+pub(crate) struct ReaderPinGuard<'a> {
+    reclaim: &'a ReclaimEpochState,
+    slot: usize,
+}
+
+impl Drop for ReaderPinGuard<'_> {
+    #[inline(always)]
+    fn drop(&mut self) {
+        self.reclaim.readers[self.slot].fetch_sub(1, Ordering::Release);
+    }
+}
+
+/// Cache-line-isolated lock serializing reclamation (`take_all*`, contended
+/// quiescent waits, and `pthread_atfork` preparation).
 #[repr(align(64))]
 pub(crate) struct CacheAlignedSegmentLock {
     held: AtomicBool,
 }
 
 impl CacheAlignedSegmentLock {
-    /// Pause attempts before yielding the hardware thread. Pool critical
-    /// sections contain only a head/link mutation, so 64 attempts cover the
-    /// expected handoff without monopolizing a preempted core.
+    /// Pause attempts before yielding the hardware thread.
     const SPINS_BEFORE_YIELD: usize = 64;
-
-    /// Acquisition attempts [`Self::try_lock`] makes before giving up.
-    ///
-    /// Derived from the pause window `lock` uses before it yields, so the two
-    /// cannot drift: a holder still in its critical section after one window is
-    /// doing more than the head/link mutation the section is sized for, and a
-    /// caller that has a non-blocking alternative should take it rather than
-    /// keep waiting.
-    const TRY_ATTEMPTS: usize = Self::SPINS_BEFORE_YIELD;
 
     #[inline(always)]
     pub(crate) const fn new() -> Self {
         Self {
             held: AtomicBool::new(false),
         }
-    }
-
-    /// Acquires the lock within a bounded window, or returns `None`.
-    ///
-    /// [`Self::lock`] waits for however long the holder needs. A destructor
-    /// cannot: blocking there stalls thread teardown behind unrelated pool
-    /// traffic, and the standard's rule is that destructors do not block. This
-    /// variant caps the attempt so such a caller can fall back to a sink that
-    /// needs no lock at all.
-    #[inline]
-    pub(crate) fn try_lock(&self) -> Option<SegmentLockGuard<'_>> {
-        for _ in 0..Self::TRY_ATTEMPTS {
-            // Test-and-test-and-set, as in `lock`: reading the line shared
-            // before attempting the exchange keeps a busy lock from being
-            // hammered with failing read-for-ownership traffic.
-            if !self.held.load(Ordering::Relaxed)
-                && self
-                    .held
-                    .compare_exchange_weak(false, true, Ordering::Acquire, Ordering::Relaxed)
-                    .is_ok()
-            {
-                return Some(SegmentLockGuard { lock: self });
-            }
-            core::hint::spin_loop();
-        }
-        None
     }
 
     #[inline]
@@ -165,7 +228,7 @@ pub(crate) struct SegmentLockGuard<'a> {
 impl Drop for SegmentLockGuard<'_> {
     #[inline(always)]
     fn drop(&mut self) {
-        // Release publishes every protected head/link mutation to the next
+        // Release publishes every protected reclamation update to the next
         // successful Acquire lock operation.
         self.lock.held.store(false, Ordering::Release);
     }
@@ -181,13 +244,20 @@ impl TaggedHead {
     }
 
     #[inline(always)]
-    pub(crate) fn load(&self, order: core::sync::atomic::Ordering) -> *mut Segment {
+    pub(crate) fn load(&self, order: Ordering) -> *mut Segment {
         self.value.load(order)
     }
 
     #[inline(always)]
-    pub(crate) fn store(&self, next: *mut Segment, order: core::sync::atomic::Ordering) {
-        self.value.store(next, order);
+    pub(crate) fn compare_exchange_weak(
+        &self,
+        current: *mut Segment,
+        new: *mut Segment,
+        success: Ordering,
+        failure: Ordering,
+    ) -> Result<*mut Segment, *mut Segment> {
+        self.value
+            .compare_exchange_weak(current, new, success, failure)
     }
 
     #[inline(always)]
@@ -208,7 +278,7 @@ impl TaggedHead {
     }
 
     #[inline(always)]
-    pub(crate) fn swap_null(&self, order: core::sync::atomic::Ordering) -> *mut Segment {
+    pub(crate) fn swap_null(&self, order: Ordering) -> *mut Segment {
         self.value.swap(core::ptr::null_mut(), order)
     }
 }

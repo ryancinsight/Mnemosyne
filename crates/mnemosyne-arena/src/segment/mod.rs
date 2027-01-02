@@ -23,10 +23,10 @@ pub use alloc::{
     allocate_segment, deallocate_segment, deallocate_segment_counted, decay_two_tier_segment_pool,
     purge_segment_pool, purge_segment_pool_counted, purge_segment_pool_with_warm,
     purge_segment_pool_with_warm_counted, release_segment_mapping, reset_empty_pages_in_segment,
-    reset_segment_pool, try_deallocate_segment,
+    reset_page_run_in_segment, reset_segment_pool, try_deallocate_segment,
 };
 pub use pool::{
     GlobalHugePool, GlobalSegmentPool, HasSegmentPool, HugePoolStats, SegmentPoolStats,
-    fork_prepare_all_pools, fork_release_all_pools,
+    fork_child_release_all_pools, fork_prepare_all_pools, fork_release_all_pools,
 };
 pub use stats::{ArenaMemoryStats, SegmentRelease, arena_memory_stats};

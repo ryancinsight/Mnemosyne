@@ -9,7 +9,9 @@
 //! them as the same class index.
 
 use crate::align::Align;
-use crate::constants::{MIN_BLOCK_SIZE, NUM_SIZE_CLASSES, SEGMENT_SIZE};
+use crate::constants::{
+    ALLOC_PAGE_BYTES, MAX_MEDIUM_ALLOC_SIZE, MIN_BLOCK_SIZE, NUM_SIZE_CLASSES, SEGMENT_SIZE,
+};
 use crate::quantity::RequestedBytes;
 use crate::size_class::{class_to_size, size_to_class_nonzero};
 use core::alloc::Layout;
@@ -107,6 +109,31 @@ impl Route {
             Self::Small(class) => Some(class),
             Self::Large | Self::Huge => None,
         }
+    }
+
+    /// Number of contiguous 64 KiB pages when `layout` routes to the medium
+    /// multi-page slab tier (`1..=MAX_MEDIUM_RUN_PAGES`), or `None`.
+    #[inline(always)]
+    #[must_use]
+    pub const fn medium_run_pages(layout: Layout) -> Option<usize> {
+        medium_run_pages(layout.size(), layout.align())
+    }
+}
+
+/// Returns the contiguous 64 KiB page count (`1..=MAX_MEDIUM_RUN_PAGES`) when
+/// `(size, align)` falls in the medium multi-page slab tier (above small
+/// classes, `<= MAX_MEDIUM_ALLOC_SIZE`, and `align <= ALLOC_PAGE_BYTES`).
+#[inline(always)]
+#[must_use]
+pub const fn medium_run_pages(size: usize, align: usize) -> Option<usize> {
+    if size == 0 || !align.is_power_of_two() || align > ALLOC_PAGE_BYTES {
+        return None;
+    }
+    let adjusted = if size > align { size } else { align };
+    if matches!(classify(size, align), Route::Large) && adjusted <= MAX_MEDIUM_ALLOC_SIZE {
+        Some(adjusted.div_ceil(ALLOC_PAGE_BYTES))
+    } else {
+        None
     }
 }
 
@@ -273,5 +300,34 @@ mod tests {
             super::route_parts(RequestedBytes::new(usize::MAX), align),
             super::Route::Huge
         ));
+    }
+
+    #[test]
+    fn medium_run_pages_covers_tier_boundaries() {
+        use crate::constants::{ALLOC_PAGE_BYTES, MAX_MEDIUM_ALLOC_SIZE, MAX_MEDIUM_RUN_PAGES};
+        assert_eq!(super::medium_run_pages(0, 16), None);
+        assert_eq!(super::medium_run_pages(MAX_SMALL_ALLOC_SIZE, 16), None);
+        assert_eq!(
+            super::medium_run_pages(MAX_SMALL_ALLOC_SIZE + 1, 16),
+            Some(1)
+        );
+        assert_eq!(super::medium_run_pages(ALLOC_PAGE_BYTES, 16), Some(1));
+        assert_eq!(super::medium_run_pages(ALLOC_PAGE_BYTES + 1, 16), Some(2));
+        assert_eq!(
+            super::medium_run_pages(MAX_MEDIUM_ALLOC_SIZE, ALLOC_PAGE_BYTES),
+            Some(MAX_MEDIUM_RUN_PAGES)
+        );
+        assert_eq!(super::medium_run_pages(MAX_MEDIUM_ALLOC_SIZE + 1, 16), None);
+        assert_eq!(
+            super::medium_run_pages(1024, ALLOC_PAGE_BYTES * 2),
+            None,
+            "alignment above ALLOC_PAGE_BYTES bypasses medium slabs"
+        );
+        assert_eq!(
+            super::Route::medium_run_pages(
+                Layout::from_size_align(ALLOC_PAGE_BYTES * 3, 64).expect("layout")
+            ),
+            Some(3)
+        );
     }
 }

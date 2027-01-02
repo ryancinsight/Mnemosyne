@@ -62,7 +62,13 @@ impl GlobalHugePool {
         // transfers to the pool on a successful cache insertion.
         unsafe {
             bucket.push_with(segment, band, || {
-                pool_node.mark_band_non_empty(bit, &self.non_empty_nodes, node_bit);
+                pool_node.mark_band_non_empty(
+                    bucket_idx,
+                    band,
+                    bit,
+                    &self.non_empty_nodes,
+                    node_bit,
+                );
             });
         }
         true

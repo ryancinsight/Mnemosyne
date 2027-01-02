@@ -245,30 +245,25 @@ fn concurrent_push_pop_conserves_every_segment() {
     }
 }
 
-/// The bounded push exists so a destructor never waits on a peer's critical
-/// section. It must therefore return — not block — while the lock is held,
-/// leave the stack untouched, and leave the segment with its caller.
+/// Lock-free pushes must succeed immediately even while `reclaim_lock` or a
+/// reader epoch pin is held.
 #[test]
-fn try_push_declines_a_held_lock_without_waiting() {
+fn try_push_succeeds_while_reclaim_lock_and_reader_pin_are_held() {
     let stack = TaggedSegmentStack::new();
     let resident = boxed(0x1000);
     let offered = boxed(0x2000);
     unsafe { stack.push(resident) };
 
-    let held = stack.mutation_lock.lock();
-    // Reaching the assertion at all is half the property: an unbounded
-    // acquisition would hang here, which the runner's budget reports as the
-    // deadlock it is.
+    let held = stack.reclaim_lock.lock();
+    let pin = stack.pin_reader();
     assert!(
-        !unsafe { stack.try_push(offered) },
-        "a bounded push must decline a held lock rather than wait for it"
+        unsafe { stack.try_push(offered) },
+        "lock-free push must succeed while reclaim_lock and a reader pin are held"
     );
-    assert_eq!(stack.len(), 1, "a declined push must not touch the stack");
+    assert_eq!(stack.len(), 2);
+    drop(pin);
     drop(held);
 
-    // Ownership stayed with the caller, so the segment is still placeable.
-    assert!(unsafe { stack.try_push(offered) });
-    assert_eq!(stack.len(), 2);
     assert_eq!(stack.pop(), offered);
     assert_eq!(stack.pop(), resident);
 
@@ -279,11 +274,10 @@ fn try_push_declines_a_held_lock_without_waiting() {
     }
 }
 
-/// The chain form carries the same decline-rather-than-wait contract, and
-/// on success splices exactly as the blocking `push_chain` does — both now
-/// route through one `splice_locked`.
+/// Lock-free chain push splices in order even while `reclaim_lock` and a
+/// reader epoch pin are held.
 #[test]
-fn try_push_chain_declines_a_held_lock_then_splices_in_order() {
+fn try_push_chain_succeeds_while_reclaim_lock_and_reader_pin_are_held() {
     let stack = TaggedSegmentStack::new();
     let below = boxed(0x0500);
     unsafe { stack.push(below) };
@@ -298,29 +292,16 @@ fn try_push_chain_declines_a_held_lock_then_splices_in_order() {
             .store(c, core::sync::atomic::Ordering::Relaxed);
     }
 
-    let held = stack.mutation_lock.lock();
+    let held = stack.reclaim_lock.lock();
+    let pin = stack.pin_reader();
     assert!(
-        !unsafe { stack.try_push_chain(a, c, 3) },
-        "a bounded chain push must decline a held lock"
+        unsafe { stack.try_push_chain(a, c, 3) },
+        "lock-free chain push must succeed while reclaim_lock and a reader pin are held"
     );
-    assert_eq!(stack.len(), 1, "a declined push must not touch the stack");
-    // The private chain is intact, so the caller can retry it whole.
-    unsafe {
-        assert_eq!(
-            (*a).next_free_segment
-                .load(core::sync::atomic::Ordering::Relaxed),
-            b
-        );
-        assert_eq!(
-            (*b).next_free_segment
-                .load(core::sync::atomic::Ordering::Relaxed),
-            c
-        );
-    }
+    assert_eq!(stack.len(), 4);
+    drop(pin);
     drop(held);
 
-    assert!(unsafe { stack.try_push_chain(a, c, 3) });
-    assert_eq!(stack.len(), 4);
     for expected in [a, b, c, below] {
         let popped = stack.pop();
         assert_eq!(popped, expected);
@@ -356,10 +337,10 @@ fn detach_waits_for_active_head_observer() {
         stack.push(top);
     }
 
-    // Model a pop that has entered the head-observation critical section.
-    // A concurrent decay detach must not return the chain until that
-    // observer releases its guard; only then may its caller unmap nodes.
-    let observer = stack.mutation_lock.lock();
+    // Model a pop that holds a 2-epoch reader pin while reading
+    // `next_free_segment`. A concurrent `take_all` must wait until the pin
+    // drops before returning the detached chain for unmapping.
+    let observer = stack.pin_reader();
     let rendezvous = Arc::new(Barrier::new(2));
     let detached_head = Arc::new(AtomicPtr::new(core::ptr::null_mut()));
     let (result_tx, result_rx) = mpsc::channel();
@@ -377,7 +358,7 @@ fn detach_waits_for_active_head_observer() {
     assert_eq!(
         result_rx.try_recv(),
         Err(mpsc::TryRecvError::Empty),
-        "detach returned while a head observer still held the lifetime lock"
+        "detach returned while a head observer still held a reader pin"
     );
     assert_eq!(stack.len(), 2);
     drop(observer);

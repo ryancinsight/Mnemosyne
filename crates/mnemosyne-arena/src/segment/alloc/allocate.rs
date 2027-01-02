@@ -37,10 +37,12 @@ unsafe fn pop_free_segment<B: HasSegmentPool>() -> Option<*mut Segment> {
         let raw_ptr = (*segment).raw_alloc_ptr;
         let node = (*segment).numa_node;
         let pinned = Segment::is_pinned_huge_os_page(segment);
+        let chunk_slot = Segment::arena_chunk_slot(segment);
         let saved_reset_mask = (*segment).page_reset_mask;
         let saved_zeroed_mask = (*segment).page_zeroed_mask;
         Segment::initialize(segment, raw_ptr, node);
         Segment::set_pinned_huge_os_page(segment, pinned);
+        Segment::set_arena_chunk_slot(segment, chunk_slot);
         (*segment).page_reset_mask = saved_reset_mask;
         (*segment).page_zeroed_mask = saved_zeroed_mask;
     }
@@ -262,6 +264,27 @@ unsafe fn map_fresh_segment<B: HasSegmentPool>() -> Option<*mut Segment> {
             // SAFETY: `huge_ptr` was just returned by `map_huge_os_pages`.
             let _released = unsafe { crate::mapping::unmap::<B>(huge_ptr, SEGMENT_SIZE) };
         }
+    }
+
+    if !cfg!(any(
+        feature = "segment-tail-guards",
+        feature = "segment-header-guards"
+    )) && B::SUPPORTS_RESERVATION_ARENA
+        && mnemosyne_core::options::load_use_reservation_arena()
+        // SAFETY: segments returned by `reservation_arena` are routed back via
+        // `deallocate_segment` / `try_deallocate_segment` / `purge_segment_pool`.
+        && let Some(aligned_ptr) = unsafe { B::pools().reservation_arena.try_acquire_or_grow::<B>() }
+    {
+        let numa_node = current_numa_node();
+        // SAFETY: `aligned_ptr` is an exclusively owned `SEGMENT_SIZE` slot.
+        unsafe {
+            crate::numa::bind_segment_to_numa_node(
+                aligned_ptr.cast::<u8>(),
+                SEGMENT_SIZE,
+                numa_node,
+            );
+        }
+        return Some(aligned_ptr);
     }
 
     // We allocate twice the segment size to ensure we can find an aligned boundary.

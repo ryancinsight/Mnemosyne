@@ -59,10 +59,13 @@ pub struct Page {
     pub initialized_blocks: u32,
     /// The size class of this page.
     pub size_class: SizeClass,
-    /// Current list state of this page (0=None, 1=Active, 2=Full, 3=Empty).
+    /// Current list state of this page (0=None, 1=Active, 2=Full, 3=Empty,
+    /// 4=MediumLive, 5=MediumFree).
     pub list_state: u8,
     /// Index of this page in its parent segment.
     pub page_index: u8,
+    /// Span length in 64 KiB pages for medium-run head pages (`0` for small pages).
+    pub page_span: u8,
 }
 
 #[cfg(not(mnemosyne_loom))]
@@ -105,6 +108,7 @@ impl Page {
             size_class: SizeClass::ZERO,
             list_state: 0,
             page_index: 0,
+            page_span: 0,
         }
     }
 
@@ -123,6 +127,7 @@ impl Page {
             size_class: SizeClass::ZERO,
             list_state: 0,
             page_index: 0,
+            page_span: 0,
         }
     }
 }
