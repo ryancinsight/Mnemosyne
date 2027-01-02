@@ -1,9 +1,8 @@
 //! The classified free path: block, page, and segment bookkeeping.
 
 use super::cold::thread_free_cold;
-use super::internal::do_local_free_internal_policy;
 use crate::LocalAllocatorSelector;
-use crate::free_helpers::{commit_in_place_free, resolve_owner_slot};
+use crate::free_helpers::resolve_owner_slot;
 use crate::validation::poison_freed_bytes;
 use core::ptr::NonNull;
 use mnemosyne_arena::HasSegmentPool;
@@ -203,7 +202,7 @@ unsafe fn thread_free_located<
                     // live count (`>= 1`); the shared commit stays inside this
                     // owned page.
                     unsafe {
-                        commit_in_place_free::<P>(
+                        crate::free_helpers::commit_in_place_free_for_segment::<P>(
                             block,
                             page_ptr,
                             cookie,
@@ -237,10 +236,10 @@ unsafe fn thread_free_located<
                     };
                     // SAFETY: `block`/`page`/`segment`/`page_index` are the validated
                     // free-path inputs (guards above) with `alloc` the owning
-                    // allocator — exactly `do_local_free_internal`'s contract.
+                    // allocator — dispatch on the owning segment's mode.
                     let _became_empty = unsafe {
-                        do_local_free_internal_policy::<P, B>(
-                            alloc, block, page_ptr, segment, page_index,
+                        crate::free::do_local_free_for_segment::<P, B>(
+                            alloc, block, page_ptr, segment, page_index, encrypted,
                         )
                     };
                     // SAFETY: `alloc` is the exclusively-borrowed owning allocator
@@ -274,10 +273,10 @@ unsafe fn thread_free_located<
                     crate::tls_slot::LocalAllocatorSlot::<B>::allocator_mut(owner_allocator)
                 };
                 // SAFETY: as above — validated free-path inputs and the owning
-                // `alloc`, satisfying `do_local_free_internal_policy`'s contract.
+                // `alloc`, dispatching on the owning segment's mode.
                 let _became_empty = unsafe {
-                    do_local_free_internal_policy::<P, B>(
-                        alloc, block, page_ptr, segment, page_index,
+                    crate::free::do_local_free_for_segment::<P, B>(
+                        alloc, block, page_ptr, segment, page_index, encrypted,
                     )
                 };
                 // SAFETY: matching clear for the same-thread re-entrancy gate raised
@@ -314,6 +313,16 @@ unsafe fn thread_free_located<
         // path; poisoning `block_size` bytes stays inside the block before it
         // is published to the per-CPU cache or atomic `thread_free` stack.
         unsafe { poison_freed_bytes::<P>(ptr, (*page_ptr).block_size.as_usize()) };
+    } else if encrypted {
+        // SAFETY: owning segment is encrypted (`HardenedPolicy`); poison the
+        // freed payload bytes before handing off to the cold/remote path even
+        // when freed through a non-poisoning caller policy.
+        unsafe {
+            poison_freed_bytes::<mnemosyne_core::policy::HardenedPolicy>(
+                ptr,
+                (*page_ptr).block_size.as_usize(),
+            )
+        };
     }
     if encrypted {
         // SAFETY: written after poisoning and before `thread_free_cold`

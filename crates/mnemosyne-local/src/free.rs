@@ -8,4 +8,5 @@ mod internal;
 
 pub use classified::thread_free_with_donor;
 pub use entry::{thread_free, thread_free_layout};
+pub(crate) use internal::do_local_free_for_segment;
 pub use internal::{do_local_free_internal, do_local_free_internal_policy};

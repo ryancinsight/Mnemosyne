@@ -94,6 +94,55 @@ pub unsafe fn commit_in_place_free<P: mnemosyne_core::policy::AllocPolicy>(
     }
 }
 
+/// Dispatches [`commit_in_place_free`] using the owning segment's encryption
+/// mode so cross-policy frees preserve `HardenedPolicy` poisoning and encoding.
+///
+/// # Safety
+///
+/// Same contract as [`commit_in_place_free`].
+#[inline(always)]
+pub(crate) unsafe fn commit_in_place_free_for_segment<P: mnemosyne_core::policy::AllocPolicy>(
+    block: *mut Block,
+    page: *mut Page,
+    cookie: usize,
+    encrypted: bool,
+    page_alloc_count: u32,
+    randomized: bool,
+) {
+    if encrypted == P::ENABLE_FREE_LIST_ENCRYPTION {
+        // SAFETY: caller satisfies `commit_in_place_free`, and `P` matches the
+        // owning segment's free-list encryption mode.
+        unsafe {
+            commit_in_place_free::<P>(block, page, cookie, encrypted, page_alloc_count, randomized)
+        };
+    } else if encrypted {
+        // SAFETY: owning segment is encrypted (`HardenedPolicy`); forward the
+        // segment's cookie and encryption flag.
+        unsafe {
+            commit_in_place_free::<mnemosyne_core::policy::HardenedPolicy>(
+                block,
+                page,
+                cookie,
+                true,
+                page_alloc_count,
+                randomized,
+            )
+        };
+    } else {
+        // SAFETY: owning segment is unencrypted (`StandardPolicy`); cookie is 0.
+        unsafe {
+            commit_in_place_free::<mnemosyne_core::policy::StandardPolicy>(
+                block,
+                page,
+                0,
+                false,
+                page_alloc_count,
+                randomized,
+            )
+        };
+    }
+}
+
 /// Resolves the owning allocator slot for a segment, applying platform-specific
 /// thread-identity detection. This is the **SSOT** for the ownership-resolution
 /// pattern shared by the free and realloc paths.

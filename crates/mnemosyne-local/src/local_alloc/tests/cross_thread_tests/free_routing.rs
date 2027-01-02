@@ -346,3 +346,121 @@ fn hardened_chain_contains(block: *mut u8) -> bool {
     }
     false
 }
+
+#[test]
+fn cross_policy_free_poisons_hardened_block_bytes() {
+    use mnemosyne_core::policy::{AllocPolicy, HardenedPolicy};
+
+    struct SendPtr(*mut u8);
+    // SAFETY: ownership of the allocated block transfers exclusively to the
+    // spawned thread for a single `thread_free` call; this thread only reads
+    // the still-mapped block after `join()`.
+    unsafe impl Send for SendPtr {}
+
+    let _guard = TEST_LOCK.acquire();
+    // SAFETY: TEST_LOCK is held; no concurrent allocator activity.
+    unsafe { super::super::fixtures::drain_all_pools() };
+
+    let sentinel = unsafe { crate::thread_alloc::<HardenedPolicy, DefaultBackend>(32, 8) };
+    let block_a = unsafe { crate::thread_alloc::<HardenedPolicy, DefaultBackend>(32, 8) };
+    let block_b = unsafe { crate::thread_alloc::<HardenedPolicy, DefaultBackend>(32, 8) };
+    assert!(!sentinel.is_null() && !block_a.is_null() && !block_b.is_null());
+
+    // SAFETY: both blocks are live 32-byte allocations owned by this test.
+    unsafe {
+        core::ptr::write_bytes(block_a, 0xAA, 32);
+        core::ptr::write_bytes(block_b, 0xAA, 32);
+        crate::thread_free::<StandardPolicy, DefaultBackend>(block_a);
+    }
+
+    let remote_ptr = SendPtr(block_b);
+    std::thread::spawn(move || {
+        let ptr = remote_ptr;
+        // SAFETY: `ptr.0` is a live hardened block transferred exclusively to
+        // this thread and freed once through `StandardPolicy`.
+        unsafe { crate::thread_free::<StandardPolicy, DefaultBackend>(ptr.0) };
+    })
+    .join()
+    .expect("remote cross-policy free thread must not panic");
+
+    let expected = [HardenedPolicy::POISON_FREE_BYTE; 16];
+    // SAFETY: `sentinel` keeps the page mapped; bytes [16..32] sit past the
+    // free-list link and backward-edge canary.
+    let tail_a = unsafe { core::slice::from_raw_parts(block_a.add(16), 16) };
+    let tail_b = unsafe { core::slice::from_raw_parts(block_b.add(16), 16) };
+    assert_eq!(
+        tail_a, expected,
+        "same-thread cross-policy free must poison"
+    );
+    assert_eq!(tail_b, expected, "remote cross-policy free must poison");
+
+    // SAFETY: `sentinel` is still live and freed once.
+    unsafe { crate::thread_free::<HardenedPolicy, DefaultBackend>(sentinel) };
+}
+
+#[test]
+fn cross_policy_local_free_preserves_hardened_poison_and_delay_page_wake() {
+    use mnemosyne_core::policy::{AllocPolicy, HardenedPolicy};
+
+    let _guard = TEST_LOCK.acquire();
+    // SAFETY: TEST_LOCK is held; no concurrent allocator activity.
+    unsafe { super::super::fixtures::drain_all_pools() };
+
+    let block_size = 512usize;
+    let hardened_slot =
+        <DefaultBackend as LocalAllocatorSelector<DefaultBackend>>::get_allocator_ptr_for_policy::<
+            HardenedPolicy,
+        >();
+    assert!(!hardened_slot.is_null());
+
+    let first = unsafe { crate::thread_alloc::<HardenedPolicy, DefaultBackend>(block_size, 8) };
+    assert!(!first.is_null());
+    // SAFETY: `first` is a live small allocation; locate its segment and page
+    // while preserving full provenance.
+    let (segment, page_index) = unsafe { mnemosyne_core::types::locate_segment(first) };
+    let page = unsafe { mnemosyne_core::types::locate_page(segment, page_index) };
+    let limit = unsafe { (*page).max_blocks() } + 64;
+
+    let mut live = std::vec![first];
+    while unsafe { (*page).list_state } != 2 && live.len() < limit {
+        let ptr = unsafe { crate::thread_alloc::<HardenedPolicy, DefaultBackend>(block_size, 8) };
+        assert!(!ptr.is_null());
+        live.push(ptr);
+    }
+    assert_eq!(unsafe { (*page).list_state }, 2, "target page must be full");
+    assert!(unsafe { (*page).alloc_count } >= 8);
+
+    // SAFETY: `first` is a live allocation on `page`, and `hardened_slot` is
+    // this thread's exclusive owning allocator slot.
+    unsafe {
+        core::ptr::write_bytes(first, 0xAA, block_size);
+        crate::tls_slot::LocalAllocatorSlot::<DefaultBackend>::set_allocating(hardened_slot, true);
+        let alloc =
+            crate::tls_slot::LocalAllocatorSlot::<DefaultBackend>::allocator_mut(hardened_slot);
+        let _became_empty = crate::free::do_local_free_for_segment::<StandardPolicy, DefaultBackend>(
+            alloc,
+            first.cast(),
+            page,
+            segment,
+            page_index,
+            true,
+        );
+        crate::tls_slot::LocalAllocatorSlot::<DefaultBackend>::set_allocating(hardened_slot, false);
+    }
+
+    let expected = [HardenedPolicy::POISON_FREE_BYTE; 16];
+    // SAFETY: remaining blocks keep `page` mapped; bytes [16..32] sit past the
+    // free-list link and backward-edge canary.
+    let tail = unsafe { core::slice::from_raw_parts(first.add(16), 16) };
+    assert_eq!(tail, expected, "local cross-policy free must poison");
+    assert_eq!(
+        unsafe { (*page).list_state },
+        2,
+        "local cross-policy free must preserve DELAY_PAGE_WAKE"
+    );
+
+    for ptr in live.into_iter().skip(1) {
+        // SAFETY: each remaining pointer is live and freed exactly once.
+        unsafe { crate::thread_free::<HardenedPolicy, DefaultBackend>(ptr) };
+    }
+}

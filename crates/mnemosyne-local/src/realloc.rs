@@ -336,52 +336,22 @@ pub unsafe fn thread_realloc<
                             // `page_alloc_count` is its live count (`>= 1`);
                             // dispatch on the segment's owning policy so
                             // cross-policy Windows calls match `alloc_class`.
-                            if encrypted == P::ENABLE_FREE_LIST_ENCRYPTION {
-                                crate::free_helpers::commit_in_place_free::<P>(
-                                    block,
-                                    page,
-                                    cookie,
-                                    encrypted,
-                                    page_alloc_count,
-                                    randomized,
-                                );
-                            } else if encrypted {
-                                crate::free_helpers::commit_in_place_free::<
-                                    mnemosyne_core::policy::HardenedPolicy,
-                                >(
-                                    block, page, cookie, true, page_alloc_count, randomized
-                                );
-                            } else {
-                                crate::free_helpers::commit_in_place_free::<
-                                    mnemosyne_core::policy::StandardPolicy,
-                                >(
-                                    block, page, 0, false, page_alloc_count, randomized
-                                );
-                            }
+                            crate::free_helpers::commit_in_place_free_for_segment::<P>(
+                                block,
+                                page,
+                                cookie,
+                                encrypted,
+                                page_alloc_count,
+                                randomized,
+                            );
                         } else {
                             // SAFETY: `block` belongs to `page` in `segment`
                             // at `page_index`, and `alloc` owns them —
                             // dispatch on the segment's owning policy. `page`
                             // retains full segment provenance.
-                            let _became_empty = if encrypted == P::ENABLE_FREE_LIST_ENCRYPTION {
-                                crate::free::do_local_free_internal_policy::<P, B>(
-                                    alloc, block, page, segment, page_index,
-                                )
-                            } else if encrypted {
-                                crate::free::do_local_free_internal_policy::<
-                                    mnemosyne_core::policy::HardenedPolicy,
-                                    B,
-                                >(
-                                    alloc, block, page, segment, page_index
-                                )
-                            } else {
-                                crate::free::do_local_free_internal_policy::<
-                                    mnemosyne_core::policy::StandardPolicy,
-                                    B,
-                                >(
-                                    alloc, block, page, segment, page_index
-                                )
-                            };
+                            let _became_empty = crate::free::do_local_free_for_segment::<P, B>(
+                                alloc, block, page, segment, page_index, encrypted,
+                            );
                         }
                     }
                     crate::bin_stats::record_dealloc(old_class);

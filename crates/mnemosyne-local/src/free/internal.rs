@@ -70,6 +70,46 @@ pub unsafe fn do_local_free_internal_policy<
     }
 }
 
+/// Dispatches [`do_local_free_internal_policy`] using the owning segment's
+/// encryption mode so cross-policy frees preserve `HardenedPolicy` poisoning
+/// and `DELAY_PAGE_WAKE` hysteresis.
+///
+/// # Safety
+///
+/// Same contract as [`do_local_free_internal_policy`], with `encrypted` equal
+/// to `Segment::free_list_encrypted(segment)`.
+#[inline(always)]
+pub(crate) unsafe fn do_local_free_for_segment<
+    P: mnemosyne_core::policy::AllocPolicy,
+    B: HasSegmentPool,
+>(
+    alloc: &mut ThreadAllocator<B>,
+    block: *mut Block,
+    page: *mut Page,
+    segment: *mut Segment,
+    page_index: usize,
+    encrypted: bool,
+) -> bool {
+    if encrypted == P::ENABLE_FREE_LIST_ENCRYPTION {
+        // SAFETY: forwarded unchanged; `P` matches the owning segment's mode.
+        unsafe { do_local_free_internal_policy::<P, B>(alloc, block, page, segment, page_index) }
+    } else if encrypted {
+        // SAFETY: owning segment is encrypted (`HardenedPolicy`).
+        unsafe {
+            do_local_free_internal_policy::<mnemosyne_core::policy::HardenedPolicy, B>(
+                alloc, block, page, segment, page_index,
+            )
+        }
+    } else {
+        // SAFETY: owning segment is unencrypted (`StandardPolicy`).
+        unsafe {
+            do_local_free_internal_policy::<mnemosyne_core::policy::StandardPolicy, B>(
+                alloc, block, page, segment, page_index,
+            )
+        }
+    }
+}
+
 /// Non-generic SSOT for the local free path.
 ///
 /// All `P::` constants are passed as plain scalars so the body compiles once
