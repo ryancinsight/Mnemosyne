@@ -22,6 +22,20 @@ impl<B: HasSegmentPool> ThreadAllocator<B> {
 
     #[inline(always)]
     pub(crate) unsafe fn push_empty_page(&mut self, page_ptr: NonNull<Page>) {
+        // SAFETY: `page_ptr` is exclusively owned and projected from its parent
+        // segment mapping. An emptied page holds dirty blocks until an explicit
+        // OS zero-reset proves it clean again; preserve the bit if the page is
+        // already reset (e.g., recommit failure recovery or zero-reset orphan).
+        unsafe {
+            let page_index = (*page_ptr.as_ptr()).page_index as usize;
+            if page_index > 0 {
+                let seg = Page::parent_segment_of(page_ptr.as_ptr());
+                let page_bit = 1_u32 << page_index;
+                if ((*seg).page_reset_mask & page_bit) == 0 {
+                    (*seg).page_zeroed_mask &= !page_bit;
+                }
+            }
+        }
         // SAFETY: `&mut self` proves exclusive access to `empty_pages`.
         unsafe { push_page_front_raw(page_ptr, &mut self.empty_pages, 3) };
     }

@@ -16,7 +16,7 @@ pub mod scratch;
 mod stats;
 
 pub use allocator::{Mnemosyne, MnemosyneAllocator, warm_current_thread};
-pub use mnemosyne_arena::aligned_vec;
+pub use mnemosyne_arena::{HUGE_PAGE_1G_BYTES, HugeOsPageArena, aligned_vec};
 pub use mnemosyne_backend::MemoryBackendWrapper;
 #[cfg(feature = "cuda")]
 pub use mnemosyne_backend::{
@@ -35,7 +35,7 @@ pub use deprecated_cuda::{
     is_cuda_available,
 };
 pub use mnemosyne_core::{
-    AllocPolicy, HardenedPolicy, PolicyMarker, SecurePolicy, StandardPolicy,
+    AllocPolicy, HardenedPolicy, PolicyMarker, SecurePolicy, StandardPolicy, ThpMode,
     constants::NUM_SIZE_CLASSES,
     mitigations,
     options::MnemosyneOptions,
@@ -43,6 +43,10 @@ pub use mnemosyne_core::{
         SizeClassInfo, all_class_info, block_index_in_page, class_to_max_blocks, class_to_size,
         round_up_size_saturating, size_class_fragmentation, size_to_class, size_to_class_nonzero,
     },
+};
+pub use mnemosyne_decay::{
+    FullMaintenanceClass, MaintenanceClass, MaintenanceReport, OrphanSweepClass, PoolDecayClass,
+    register_fork_handlers, run_multiplexed_maintenance,
 };
 
 /// Right shift of the size-class division trick (`offset * div_mult >> SHIFT`).
@@ -83,5 +87,6 @@ pub use scratch::{
 pub use stats::{
     BinStatsWindow, MemoryStats, decay, decay_for_policy, decay_if_signaled, memory_stats,
     memory_stats_generic, memory_stats_json, memory_stats_json_generic, policy_summary, purge,
-    purge_generic, purge_lazy, purge_standard, reset, reset_generic, top_n_classes,
+    purge_generic, purge_lazy, purge_standard, reset, reset_generic,
+    run_idle_maintenance_if_signaled, top_n_classes,
 };

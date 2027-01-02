@@ -30,6 +30,18 @@ pub(crate) unsafe fn map_unadvised<B: MemoryBackend>(len: usize) -> *mut u8 {
     unsafe { register_fresh::<B>(B::allocate_unadvised(len), len) }
 }
 
+/// Maps `len` bytes of explicit large/huge OS pages from `B` and registers
+/// them in the chunk registry; returns null when unavailable or registration fails.
+///
+/// # Safety
+///
+/// `len` must be greater than zero and page-aligned; the result must be
+/// released only through [`unmap`].
+pub(crate) unsafe fn map_huge_os_pages<B: MemoryBackend>(len: usize, prefer_1gib: bool) -> *mut u8 {
+    // SAFETY: forwarded — caller upholds `B::allocate_huge_os_pages`'s contract.
+    unsafe { register_fresh::<B>(B::allocate_huge_os_pages(len, prefer_1gib), len) }
+}
+
 /// Registers a fresh mapping, releasing it again when registration fails.
 ///
 /// # Safety

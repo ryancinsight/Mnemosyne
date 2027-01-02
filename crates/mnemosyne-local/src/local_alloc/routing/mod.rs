@@ -102,6 +102,7 @@ impl<B: HasSegmentPool> ThreadAllocator<B> {
                 false,
                 owner_slot_ptr,
             )
+            .0
         }
     }
 

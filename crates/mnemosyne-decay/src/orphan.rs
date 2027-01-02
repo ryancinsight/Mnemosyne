@@ -11,16 +11,21 @@ use core::sync::atomic::Ordering;
 use mnemosyne_arena::HasSegmentPool;
 use mnemosyne_core::types::{OccupiedPageBits, Page, Segment};
 
-/// Drains the orphan pool for backend `B`.
-///
-/// Pops every segment, reclaims cross-thread frees into each page's local
-/// list, and either returns the segment to the OS (if empty) or re-enqueues
-/// it in the orphan pool (if live allocations remain).
-pub(super) fn drain_orphan_pool<B: HasSegmentPool>() -> usize {
+/// Summary returned by [`drain_orphan_pool_detailed`].
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(super) struct OrphanDrainResult {
+    pub(super) released_bytes: usize,
+    pub(super) reset_pages: usize,
+}
+
+/// Drains the orphan pool for backend `B`, returning both unmapped bytes and
+/// empty pages reset inside partially-live orphan segments.
+pub(super) fn drain_orphan_pool_detailed<B: HasSegmentPool>() -> OrphanDrainResult {
     let mut released_bytes = 0usize;
+    let mut reset_pages = 0usize;
     let pool = B::global_orphan_pool();
     if pool.retained_count() == 0 {
-        return 0;
+        return OrphanDrainResult::default();
     }
     let mut retained_head = core::ptr::null_mut::<Segment>();
     let mut retained_tail = core::ptr::null_mut::<Segment>();
@@ -63,6 +68,12 @@ pub(super) fn drain_orphan_pool<B: HasSegmentPool>() -> usize {
                     .saturating_add(mnemosyne_arena::deallocate_segment_counted::<B>(segment));
             }
         } else {
+            // Partially-live orphan: reset idle empty 64 KiB pages so one
+            // surviving block does not pin up to 30 empty pages resident.
+            // SAFETY: `segment` was popped exclusively from the orphan pool.
+            reset_pages = reset_pages.saturating_add(unsafe {
+                mnemosyne_arena::reset_empty_pages_in_segment::<B>(segment, None, false)
+            });
             // Live allocations remain — link into the local retain chain.
             // SAFETY: `segment` is exclusively owned; `store` links it into
             // the private retain chain for a single batch re-push below.
@@ -87,5 +98,8 @@ pub(super) fn drain_orphan_pool<B: HasSegmentPool>() -> usize {
             pool.push_chain_unbounded(retained_head, retained_tail, retained_len);
         }
     }
-    released_bytes
+    OrphanDrainResult {
+        released_bytes,
+        reset_pages,
+    }
 }

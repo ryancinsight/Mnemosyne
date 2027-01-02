@@ -124,7 +124,33 @@ fn init_options_from_env() {
     if let Some(parsed) = parse_env_bool("MNEMOSYNE_ENABLE_HUGEPAGE_HINT") {
         mnemosyne_core::options::ENABLE_HUGEPAGE_HINT
             .store(parsed, core::sync::atomic::Ordering::Release);
+        if !parsed {
+            mnemosyne_core::options::store_allow_thp(mnemosyne_core::ThpMode::Never);
+        }
     }
+
+    if let Some(mode) = parse_env_thp_mode("MNEMOSYNE_ALLOW_THP") {
+        mnemosyne_core::options::store_allow_thp(mode);
+    }
+
+    if let Some(parsed) = parse_env_usize("MNEMOSYNE_MINIMAL_PURGE_SIZE") {
+        mnemosyne_core::options::store_minimal_purge_size(parsed);
+    }
+
+    if let Some(parsed) = parse_env_bool("MNEMOSYNE_ALLOW_LARGE_OS_PAGES") {
+        mnemosyne_core::options::store_allow_large_os_pages(parsed);
+    }
+
+    if let Some(parsed) = parse_env_usize("MNEMOSYNE_RESERVE_HUGE_OS_PAGES") {
+        mnemosyne_core::options::store_reserve_huge_os_pages(parsed);
+    }
+
+    if let Some(parsed) = parse_env_usize("MNEMOSYNE_DECAY_WARM_SEGMENTS") {
+        mnemosyne_core::options::store_decay_warm_segments(parsed);
+    }
+
+    #[cfg(all(unix, not(miri)))]
+    mnemosyne_decay::register_fork_handlers();
 
     if let Some(parsed) = parse_env_usize("MNEMOSYNE_PURGE_CADENCE_MS") {
         mnemosyne_core::options::store_purge_cadence(core::time::Duration::from_millis(
@@ -145,6 +171,21 @@ fn init_options_from_env() {
     }
 }
 
+fn parse_env_thp_mode(name: &str) -> Option<mnemosyne_core::ThpMode> {
+    let mut buf = [0u8; 32];
+    let len = get_env_var_stack(name, &mut buf)?;
+    let s = core::str::from_utf8(&buf[..len]).ok()?.trim();
+    if s == "0" || s.eq_ignore_ascii_case("never") {
+        Some(mnemosyne_core::ThpMode::Never)
+    } else if s == "1" || s.eq_ignore_ascii_case("always") {
+        Some(mnemosyne_core::ThpMode::Always)
+    } else if s == "2" || s.eq_ignore_ascii_case("auto") {
+        Some(mnemosyne_core::ThpMode::Auto)
+    } else {
+        None
+    }
+}
+
 /// Resets the options flag and every tuning value to its default, and the
 /// profiler with them.
 ///
@@ -158,8 +199,11 @@ pub(crate) fn reset_options_state() {
         mnemosyne_core::constants::MAX_RETAINED_SEGMENTS_LIMIT,
         core::sync::atomic::Ordering::Release,
     );
-    mnemosyne_core::options::ENABLE_HUGEPAGE_HINT
-        .store(true, core::sync::atomic::Ordering::Release);
+    mnemosyne_core::options::store_allow_thp(mnemosyne_core::ThpMode::Auto);
+    mnemosyne_core::options::store_minimal_purge_size(0);
+    mnemosyne_core::options::store_allow_large_os_pages(false);
+    mnemosyne_core::options::store_reserve_huge_os_pages(0);
+    mnemosyne_core::options::store_decay_warm_segments(0);
     mnemosyne_core::options::store_purge_cadence(core::time::Duration::ZERO);
     reset_profiler();
 }

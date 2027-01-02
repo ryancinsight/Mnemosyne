@@ -92,3 +92,44 @@ pub fn decay_if_signaled<P: mnemosyne_core::AllocPolicy>(
 ) -> Option<mnemosyne_core::ReclaimedBytes> {
     mnemosyne_decay::decay_step_if_signaled::<P>(wake)
 }
+
+/// Runs event-driven idle maintenance for scheduler idle hooks (ADR 0015).
+///
+/// Fast-paths with a single relaxed load when `wake` is empty. Consumes only
+/// maintenance event bits (`DecayDue`, `OrphanAvailable`, `DomainPressureHigh`),
+/// leaving all size-class bits and unrelated events (such as
+/// `DeviceFenceReady`) intact. When triggered, sweeps the calling thread's
+/// already-initialized allocator (including resetting idle empty pages) without
+/// lazily creating TLS state, then executes
+/// [`mnemosyne_decay::FullMaintenanceClass`].
+#[must_use]
+pub fn run_idle_maintenance_if_signaled<P: mnemosyne_core::AllocPolicy>(
+    wake: &mnemosyne_core::ShardWakeMask,
+) -> Option<mnemosyne_decay::MaintenanceReport> {
+    use mnemosyne_backend::MemoryBackendWrapper;
+    use mnemosyne_decay::{FullMaintenanceClass, MaintenanceClass};
+    use mnemosyne_local::LocalAllocatorSelector;
+
+    if !wake.has_pending() {
+        return None;
+    }
+    let batch = wake.take_events_matching(FullMaintenanceClass::TRIGGER_EVENTS);
+    if batch.is_empty() {
+        return None;
+    }
+
+    if !P::ENABLE_FREE_LIST_ENCRYPTION
+        && !<MemoryBackendWrapper as LocalAllocatorSelector<MemoryBackendWrapper>>::get_allocator_ptr_raw()
+            .is_null()
+    {
+        let _ = <MemoryBackendWrapper as LocalAllocatorSelector<MemoryBackendWrapper>>::with_allocator(
+            // SAFETY: `with_allocator` grants exclusive access to this thread's
+            // already-initialized allocator slot while guarded against re-entrancy.
+            |alloc| unsafe {
+                alloc.periodic_defragmentation_sweep();
+            },
+        );
+    }
+
+    Some(FullMaintenanceClass::execute::<P>(batch))
+}

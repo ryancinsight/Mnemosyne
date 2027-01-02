@@ -28,6 +28,8 @@
 mod control;
 mod engine;
 mod events;
+mod fork;
+mod multiplex;
 mod orphan;
 mod state;
 
@@ -37,3 +39,8 @@ pub use control::{
     wait_for_decay_step,
 };
 pub use engine::{DecayInterval, next_decay_interval};
+pub use fork::register_fork_handlers;
+pub use multiplex::{
+    FullMaintenanceClass, MaintenanceClass, MaintenanceReport, OrphanSweepClass, PoolDecayClass,
+    run_multiplexed_maintenance,
+};

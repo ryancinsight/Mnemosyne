@@ -127,23 +127,34 @@ fn test_hardened_orphan_adoption_preserves_encoded_chains() {
     );
     assert_eq!(stats.orphan_segments_adopted, 1);
 
-    // Allocate until the adopted page's producer-encoded free chain is popped:
-    // the freshly initialized page the adoption returned holds
-    // ALLOC_PAGE_BYTES / BLOCK blocks, after which the producer's active page (whose
-    // `free` chain carries the two freed blocks) becomes the allocation
-    // source. Reusing one of the freed addresses is the value-semantic proof
-    // that the preserved keys decode the chain correctly.
-    // Both freed blocks must come back: the first pop returns the chain head
-    // and stores its decoded next-link as the new `page.free`; only the
-    // second pop dereference-validates that decoded link, so requiring both
-    // addresses is what proves the chain decodes correctly end-to-end (under
-    // the re-keying bug the second pop aborts on the bounds check or yields a
-    // garbage address outside the freed set).
+    // Allocate until the adopted page's producer-encoded free chain is popped.
+    // Adoption can directly return the producer's warm active page for `BLOCK`,
+    // so `first` itself may pop the encoded chain head; otherwise the loop
+    // exhausts the newly activated page first. Both freed blocks must come
+    // back: the first pop returns the chain head and stores its decoded
+    // next-link as the new `page.free`; only the second pop
+    // dereference-validates that decoded link, so requiring both addresses is
+    // what proves the chain decodes correctly end-to-end (under the re-keying
+    // bug the second pop aborts on the bounds check or yields a garbage
+    // address outside the freed set).
     let cap = 3 * (mnemosyne_core::constants::ALLOC_PAGE_BYTES / BLOCK);
     let mut reused = 0usize;
     let mut consumer_ptrs = Vec::with_capacity(cap + 1);
+    if freed.contains(&(first as usize)) {
+        // SAFETY: `first` was just returned by the allocator; BLOCK bytes are
+        // writable block payload.
+        unsafe {
+            core::ptr::write_bytes(first, 0xAB, BLOCK);
+            assert_eq!(*first, 0xAB);
+            assert_eq!(*first.add(BLOCK - 1), 0xAB);
+        }
+        reused += 1;
+    }
     consumer_ptrs.push(first);
     for _ in 0..cap {
+        if reused == freed.len() {
+            break;
+        }
         // SAFETY: alloc_b is valid; BLOCK is a small size class.
         let p = unsafe { alloc_b.alloc::<HardenedPolicy>(BLOCK) };
         assert!(
@@ -152,7 +163,7 @@ fn test_hardened_orphan_adoption_preserves_encoded_chains() {
         );
         consumer_ptrs.push(p);
         if freed.contains(&(p as usize)) {
-            // SAFETY: `p` was just returned by the allocator; 32 bytes are
+            // SAFETY: `p` was just returned by the allocator; BLOCK bytes are
             // writable block payload.
             unsafe {
                 core::ptr::write_bytes(p, 0xAB, BLOCK);

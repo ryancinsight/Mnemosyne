@@ -136,6 +136,25 @@ impl CacheAlignedSegmentLock {
             }
         }
     }
+
+    /// Acquires the lock without returning a guard, for `pthread_atfork`
+    /// prepare handlers. Must be paired with [`Self::unlock_raw`].
+    #[inline]
+    pub(crate) fn lock_raw(&self) {
+        let guard = self.lock();
+        core::mem::forget(guard);
+    }
+
+    /// Releases a lock acquired via [`Self::lock_raw`].
+    ///
+    /// # Safety
+    ///
+    /// The caller must hold this lock (from `lock_raw` in the parent or across
+    /// `fork` in the child).
+    #[inline(always)]
+    pub(crate) unsafe fn unlock_raw(&self) {
+        self.held.store(false, Ordering::Release);
+    }
 }
 
 /// RAII release for [`CacheAlignedSegmentLock`].

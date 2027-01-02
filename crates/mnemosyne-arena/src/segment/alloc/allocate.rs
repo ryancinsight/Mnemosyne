@@ -36,7 +36,13 @@ unsafe fn pop_free_segment<B: HasSegmentPool>() -> Option<*mut Segment> {
     unsafe {
         let raw_ptr = (*segment).raw_alloc_ptr;
         let node = (*segment).numa_node;
+        let pinned = Segment::is_pinned_huge_os_page(segment);
+        let saved_reset_mask = (*segment).page_reset_mask;
+        let saved_zeroed_mask = (*segment).page_zeroed_mask;
         Segment::initialize(segment, raw_ptr, node);
+        Segment::set_pinned_huge_os_page(segment, pinned);
+        (*segment).page_reset_mask = saved_reset_mask;
+        (*segment).page_zeroed_mask = saved_zeroed_mask;
     }
     Some(segment)
 }
@@ -230,6 +236,34 @@ pub unsafe fn acquire_segment<B: HasSegmentPool>() -> Option<AcquiredSegment> {
 /// As [`allocate_segment`].
 #[inline(never)]
 unsafe fn map_fresh_segment<B: HasSegmentPool>() -> Option<*mut Segment> {
+    if mnemosyne_core::options::load_allow_large_os_pages() && B::SUPPORTS_LARGE_OS_PAGES {
+        // SAFETY: `SEGMENT_SIZE` is non-zero and `SEGMENT_ALIGN`-aligned.
+        let huge_ptr = unsafe { crate::mapping::map_huge_os_pages::<B>(SEGMENT_SIZE, false) };
+        if !huge_ptr.is_null() {
+            if huge_ptr.addr().is_multiple_of(SEGMENT_ALIGN) {
+                let aligned_ptr = huge_ptr.cast::<Segment>();
+                let numa_node = current_numa_node();
+                // SAFETY: `huge_ptr` is an exclusive, `SEGMENT_ALIGN`-aligned
+                // mapping of `SEGMENT_SIZE` bytes backed by huge OS pages.
+                // Pinned huge-OS-page segments skip guard installation and
+                // alignment-slack decommit.
+                unsafe {
+                    Segment::initialize(aligned_ptr, huge_ptr, numa_node);
+                    Segment::set_pinned_huge_os_page(aligned_ptr, true);
+                    if B::FRESH_MAPPINGS_ZEROED {
+                        (*aligned_ptr).page_zeroed_mask = !1_u32;
+                    }
+                    crate::numa::bind_segment_to_numa_node(huge_ptr, SEGMENT_SIZE, numa_node);
+                }
+                return Some(aligned_ptr);
+            }
+            // Unaligned huge-page mapping cannot host a segment header directly;
+            // release it and fall back cleanly to standard segment mapping.
+            // SAFETY: `huge_ptr` was just returned by `map_huge_os_pages`.
+            let _released = unsafe { crate::mapping::unmap::<B>(huge_ptr, SEGMENT_SIZE) };
+        }
+    }
+
     // We allocate twice the segment size to ensure we can find an aligned boundary.
     // SAFETY: SEGMENT_MAPPING_SIZE is non-zero and aligned. We call B::allocate.
     let mut raw_ptr = unsafe { crate::mapping::map::<B>(SEGMENT_MAPPING_SIZE) };
@@ -271,6 +305,13 @@ unsafe fn map_fresh_segment<B: HasSegmentPool>() -> Option<*mut Segment> {
             return None;
         }
     };
+    if B::FRESH_MAPPINGS_ZEROED {
+        // SAFETY: `aligned_ptr` is exclusively owned and freshly mapped by a
+        // backend guaranteeing zero-initialized anonymous pages.
+        unsafe {
+            (*aligned_ptr).page_zeroed_mask = !1_u32;
+        }
+    }
 
     // Bind the aligned segment mapping to the allocating thread's NUMA node.
     // `mbind(MPOL_BIND)` enforces first-touch locality so pages are allocated

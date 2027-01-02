@@ -17,7 +17,10 @@ use mnemosyne_core::policy::AllocPolicy;
 use mnemosyne_core::size_class::class_to_size;
 use mnemosyne_core::types::{Page, Segment};
 
-use super::super::page::{try_allocate_page_local_dynamic, try_reclaim_and_allocate_dynamic};
+use super::super::page::{
+    BlockZeroState, try_allocate_page_local_dynamic_with_zero_state,
+    try_reclaim_and_allocate_dynamic,
+};
 use super::segment_acquisition::acquire_policy_compatible_segment;
 
 impl<B: HasSegmentPool> ThreadAllocator<B> {
@@ -41,6 +44,7 @@ impl<B: HasSegmentPool> ThreadAllocator<B> {
                 false,
                 core::ptr::null_mut(),
             )
+            .0
         }
     }
 
@@ -51,6 +55,7 @@ impl<B: HasSegmentPool> ThreadAllocator<B> {
     ///
     /// Same contract as [`Self::alloc_cold`]. `owner_slot_ptr`, when non-null,
     /// must carry full `LocalAllocatorSlot` provenance for `self`.
+    #[cfg(test)]
     #[inline(never)]
     pub(crate) unsafe fn alloc_cold_skip_head_reclaim<P: AllocPolicy>(
         &mut self,
@@ -58,6 +63,31 @@ impl<B: HasSegmentPool> ThreadAllocator<B> {
         skip_head_reclaim: bool,
         owner_slot_ptr: *mut c_void,
     ) -> *mut u8 {
+        // SAFETY: forwarded — same contract.
+        unsafe {
+            self.alloc_cold_skip_head_reclaim_with_zero_state::<P>(
+                class,
+                skip_head_reclaim,
+                owner_slot_ptr,
+            )
+            .0
+        }
+    }
+
+    /// Like [`Self::alloc_cold_skip_head_reclaim`], also returning the
+    /// allocated block's proven [`BlockZeroState`].
+    ///
+    /// # Safety
+    ///
+    /// Same contract as [`Self::alloc_cold`]. `owner_slot_ptr`, when non-null,
+    /// must carry full `LocalAllocatorSlot` provenance for `self`.
+    #[inline(never)]
+    pub(crate) unsafe fn alloc_cold_skip_head_reclaim_with_zero_state<P: AllocPolicy>(
+        &mut self,
+        class: usize,
+        skip_head_reclaim: bool,
+        owner_slot_ptr: *mut c_void,
+    ) -> (*mut u8, BlockZeroState) {
         // SAFETY: forwarded — same contract.
         unsafe {
             self.alloc_cold_raw(
@@ -87,7 +117,7 @@ impl<B: HasSegmentPool> ThreadAllocator<B> {
         randomize: bool,
         mut skip_first_reclaim: bool,
         owner_slot_ptr: *mut c_void,
-    ) -> *mut u8 {
+    ) -> (*mut u8, BlockZeroState) {
         // SAFETY: this is an `unsafe fn`; the caller upholds the allocator
         // invariants, and `record_defrag_operation` only modifies bookkeeping.
         unsafe { self.record_defrag_operation(true) };
@@ -96,10 +126,14 @@ impl<B: HasSegmentPool> ThreadAllocator<B> {
         while let Some(active_ptr) = unsafe { *self.active_pages.get_unchecked(class) } {
             let active_page = active_ptr.as_ptr();
             if !skip_first_reclaim {
-                if let Some(block) = unsafe {
-                    try_allocate_page_local_dynamic(active_page, enable_encryption, randomize)
+                if let Some((block, zero_state)) = unsafe {
+                    try_allocate_page_local_dynamic_with_zero_state(
+                        active_page,
+                        enable_encryption,
+                        randomize,
+                    )
                 } {
-                    return block.as_ptr() as *mut u8;
+                    return (block.as_ptr().cast::<u8>(), zero_state);
                 }
                 if let Some(block) = unsafe {
                     try_reclaim_and_allocate_dynamic(
@@ -109,7 +143,7 @@ impl<B: HasSegmentPool> ThreadAllocator<B> {
                         randomize,
                     )
                 } {
-                    return block.as_ptr() as *mut u8;
+                    return (block.as_ptr().cast::<u8>(), BlockZeroState::Dirty);
                 }
             }
             skip_first_reclaim = false;
@@ -123,6 +157,8 @@ impl<B: HasSegmentPool> ThreadAllocator<B> {
 
         // 2. Check if any page in full_pages has reclaimed cross-thread frees.
         // Bounded to 16 pages to avoid cache-missing 128 headers per refill.
+        // `Page::reclaim_thread_free_in_segment` clears the segment wake bit
+        // before draining `thread_free` (zero lost wakes, zero stale bits).
         // SAFETY: `class` is a caller-validated size-class index.
         let mut curr_opt = unsafe { *self.full_pages.get_unchecked(class) };
         let mut checked = 0;
@@ -146,19 +182,6 @@ impl<B: HasSegmentPool> ThreadAllocator<B> {
                 )
             };
             if let Some(block) = block_opt {
-                // SAFETY: `page` is a live page linked in `full_pages[class]`;
-                // `parent_segment_of` retains complete segment provenance, and
-                // `page_index` is its segment-local index. Re-arming when
-                // `thread_free` is still non-empty avoids losing a remote free
-                // that raced between `pop_all` and `take_remote_free_page`.
-                unsafe {
-                    let seg = Page::parent_segment_of(page);
-                    let page_idx = (*page).index_in_segment();
-                    let _ = Segment::take_remote_free_page(seg, page_idx);
-                    if !(*page).thread_free.is_empty() {
-                        let _ = Segment::mark_remote_free_page(seg, page_idx);
-                    }
-                }
                 if unsafe { ((*page).alloc_count as usize) < (*page).max_blocks() } {
                     // Page is no longer full! Move it back to active list.
                     // SAFETY: `page_ptr` is a live `Page` owned by this
@@ -169,7 +192,7 @@ impl<B: HasSegmentPool> ThreadAllocator<B> {
                         let _ = self.move_full_page_to_active(page_ptr, class);
                     }
                 }
-                return block.as_ptr() as *mut u8;
+                return (block.as_ptr().cast::<u8>(), BlockZeroState::Dirty);
             }
             curr_opt = unsafe { (*page).next_page };
         }
@@ -194,11 +217,6 @@ impl<B: HasSegmentPool> ThreadAllocator<B> {
                 // `list_state == 2` ensures it is linked in `full_pages[class]`
                 // before `move_full_page_to_active`.
                 if unsafe { (*page).list_state == 2 && (*page).size_class.index() == class } {
-                    // SAFETY: clearing the wake bit before `pop_all` guarantees
-                    // zero lost wakes: frees before `take_remote_free_page` are
-                    // observed by `pop_all`, and frees after `pop_all` observe
-                    // an empty queue and re-mark the bit.
-                    let _ = unsafe { Segment::take_remote_free_page(seg, page_idx) };
                     if let Some(block) = unsafe {
                         try_reclaim_and_allocate_dynamic(
                             page,
@@ -215,8 +233,11 @@ impl<B: HasSegmentPool> ThreadAllocator<B> {
                                     .move_full_page_to_active(NonNull::new_unchecked(page), class);
                             }
                         }
-                        return block.as_ptr() as *mut u8;
+                        return (block.as_ptr().cast::<u8>(), BlockZeroState::Dirty);
                     }
+                    // Clear stale wake bit if `thread_free` was already empty.
+                    // SAFETY: `seg` is live and `page_idx` is bounded above.
+                    let _ = unsafe { Segment::take_remote_free_page(seg, page_idx) };
                 }
             }
             // SAFETY: `seg` is a live node in this allocator's owned chain.
@@ -231,20 +252,34 @@ impl<B: HasSegmentPool> ThreadAllocator<B> {
             self.get_new_page_dynamic(class, enable_encryption, randomize, owner_slot_ptr)
         };
         if new_page_ptr.is_null() {
-            return core::ptr::null_mut();
+            return (core::ptr::null_mut(), BlockZeroState::Dirty);
         }
         self.page_refills += 1;
 
         // SAFETY: `new_page_ptr` is the non-null pointer just returned by
-        // `get_new_page`, pointing to a freshly initialized `Page` inside a
-        // segment owned exclusively by this thread, so the `&mut` is unaliased.
+        // `get_new_page`, pointing to an initialized `Page` inside a segment
+        // owned exclusively by this thread.
         let page = new_page_ptr;
-        // SAFETY: `get_new_page` guarantees a freshly initialized page whose
-        // free list holds at least one block.
+        let zero_state = unsafe {
+            let page_index = (*page).index_in_segment();
+            let seg = Page::parent_segment_of(page);
+            let is_zeroed = ((*seg).page_zeroed_mask & (1_u32 << page_index)) != 0;
+            if !is_zeroed {
+                BlockZeroState::Dirty
+            } else if randomize {
+                BlockZeroState::CleanExceptFreeHeader
+            } else if (*page).free.is_none() && (*page).secondary_free.is_none() {
+                BlockZeroState::CleanAll
+            } else {
+                BlockZeroState::Dirty
+            }
+        };
+        // SAFETY: `get_new_page` guarantees an active page whose free list or
+        // bump range holds at least one block.
         let block = unsafe { Page::pop_block_dynamic(page, enable_encryption, randomize) };
 
-        // SAFETY: `page` is the freshly allocated page above with one block
-        // just popped; `increment_alloc_count` derives segment/index internally.
+        // SAFETY: `page` is the active page above with one block just popped;
+        // `increment_alloc_count` derives segment/index internally.
         unsafe { Page::increment_alloc_count(page) };
 
         // If it becomes full immediately, move to full list
@@ -259,7 +294,7 @@ impl<B: HasSegmentPool> ThreadAllocator<B> {
                 self.push_full_page(ptr, class);
             }
         }
-        block.as_ptr() as *mut u8
+        (block.as_ptr().cast::<u8>(), zero_state)
     }
 
     /// Non-generic body of `get_new_page`.
@@ -285,7 +320,7 @@ impl<B: HasSegmentPool> ThreadAllocator<B> {
                 let page = page_ptr.as_ptr();
                 let segment = Page::parent_segment_of(page);
                 let page_index = (*page).page_index as usize;
-                self.setup_and_activate_page_dynamic(
+                if !self.setup_and_activate_page_dynamic(
                     page,
                     segment,
                     page_index,
@@ -293,7 +328,10 @@ impl<B: HasSegmentPool> ThreadAllocator<B> {
                     block_size,
                     enable_encryption,
                     randomize,
-                );
+                ) {
+                    self.push_empty_page(page_ptr);
+                    return core::ptr::null_mut();
+                }
                 self.recycled_pages += 1;
                 return page;
             }
@@ -313,6 +351,7 @@ impl<B: HasSegmentPool> ThreadAllocator<B> {
                     self.orphan_segments_adopted += 1;
                     let mut found_page: *mut Page = core::ptr::null_mut();
                     let mut found_page_index = 0;
+                    let mut adopted_active_for_class: *mut Page = core::ptr::null_mut();
                     // SAFETY: `seg_ptr` is a live, mapped orphan segment from
                     // `acquire_segment` and is now claimed exclusively by this
                     // thread; `push_owned_segment` stamps ownership before any
@@ -336,6 +375,9 @@ impl<B: HasSegmentPool> ThreadAllocator<B> {
                             // Reclaim cross-thread frees for pages that were
                             // previously allocated from; skip fresh pages.
                             if has_content {
+                                // Prior owner may have freed dirty blocks while
+                                // leaving bump pages untouched; clear zeroed bit.
+                                (*seg_ptr).page_zeroed_mask &= !(1_u32 << i);
                                 let encrypted = (*seg_ptr).free_list_encrypted;
                                 debug_assert_eq!(
                                     encrypted, enable_encryption,
@@ -356,6 +398,9 @@ impl<B: HasSegmentPool> ThreadAllocator<B> {
                                 let ptr = NonNull::new_unchecked(page_ptr);
                                 if ((*page_ptr).alloc_count as usize) < (*page_ptr).max_blocks() {
                                     self.push_active_page(ptr, pg_class);
+                                    if pg_class == class && adopted_active_for_class.is_null() {
+                                        adopted_active_for_class = page_ptr;
+                                    }
                                 } else {
                                     self.push_full_page(ptr, pg_class);
                                 }
@@ -368,12 +413,23 @@ impl<B: HasSegmentPool> ThreadAllocator<B> {
                         }
                     }
 
+                    if !adopted_active_for_class.is_null() {
+                        if !found_page.is_null() {
+                            // SAFETY: `found_page` is a live unlinked empty page
+                            // inside the adopted segment.
+                            unsafe {
+                                self.push_empty_page(NonNull::new_unchecked(found_page));
+                            }
+                        }
+                        return adopted_active_for_class;
+                    }
+
                     if !found_page.is_null() {
                         // SAFETY: `found_page` is a live page in `seg_ptr`'s
                         // array at `found_page_index`, exclusively owned by
                         // this allocator after the adoption above.
                         unsafe {
-                            self.setup_and_activate_page_dynamic(
+                            if !self.setup_and_activate_page_dynamic(
                                 found_page,
                                 seg_ptr,
                                 found_page_index,
@@ -381,7 +437,10 @@ impl<B: HasSegmentPool> ThreadAllocator<B> {
                                 block_size,
                                 enable_encryption,
                                 randomize,
-                            );
+                            ) {
+                                self.push_empty_page(NonNull::new_unchecked(found_page));
+                                return core::ptr::null_mut();
+                            }
                         }
                         return found_page;
                     }
@@ -416,7 +475,7 @@ impl<B: HasSegmentPool> ThreadAllocator<B> {
         // SAFETY: `seg` is the current live segment; `page_index` was validated
         // against `PAGES_PER_SEGMENT` by the refill condition above.
         unsafe {
-            self.setup_and_activate_page_dynamic(
+            if !self.setup_and_activate_page_dynamic(
                 page_ptr,
                 seg,
                 page_index,
@@ -424,7 +483,10 @@ impl<B: HasSegmentPool> ThreadAllocator<B> {
                 block_size,
                 enable_encryption,
                 randomize,
-            );
+            ) {
+                self.next_page_index -= 1;
+                return core::ptr::null_mut();
+            }
         }
 
         self.fresh_pages += 1;
@@ -436,6 +498,7 @@ impl<B: HasSegmentPool> ThreadAllocator<B> {
 mod tests {
     use super::ThreadAllocator;
     use mnemosyne_backend::MemoryBackendWrapper as Backend;
+    use mnemosyne_core::MemoryBackend;
     use mnemosyne_core::constants::{
         ALLOC_PAGE_BYTES, MAX_SMALL_ALLOC_SIZE, PAGE_SHIFT, PAGES_PER_SEGMENT,
     };
@@ -451,6 +514,12 @@ mod tests {
 
     #[test]
     fn alloc_cold_reclaims_deep_full_page_via_wake_bit_fallback() {
+        const {
+            assert!(
+                !Backend::ENABLE_CPU_CACHE,
+                "wake-bit fallback test expects per-CPU cache disabled on Backend"
+            );
+        }
         let _guard = crate::local_alloc::TEST_LOCK.acquire();
         let class = size_to_class(MAX_SMALL_ALLOC_SIZE).expect("max small size has a class");
         let max_blocks = class_to_max_blocks(class);

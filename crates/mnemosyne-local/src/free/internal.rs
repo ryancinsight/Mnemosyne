@@ -207,6 +207,9 @@ unsafe fn do_local_free_internal_raw<B: HasSegmentPool>(
     let becomes_empty = unsafe {
         let count = (*page).alloc_count - 1;
         (*page).alloc_count = count;
+        if count == 0 || enable_poisoning || (*page).secondary_free.is_some() {
+            (*segment).page_zeroed_mask &= !(1_u32 << page_index);
+        }
         if count == 0 && !Segment::is_current(segment) {
             (*segment).page_occupied_mask &= !(1 << page_index);
         }

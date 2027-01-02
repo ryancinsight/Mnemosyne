@@ -28,10 +28,13 @@ impl<B: HasSegmentPool> ThreadAllocator<B> {
     /// Called from `alloc_cold_raw<B>` which passes runtime bool values for
     /// `enable_encryption` and `randomize`.
     ///
+    /// Returns `false` if re-committing a previously decommitted page fails.
+    ///
     /// # Safety
     ///
     /// Same contract as `setup_and_activate_page`.
     #[inline(always)]
+    #[must_use]
     #[expect(
         clippy::too_many_arguments,
         reason = "the dynamic page setup keeps the segment metadata inputs explicit"
@@ -45,7 +48,29 @@ impl<B: HasSegmentPool> ThreadAllocator<B> {
         block_size: usize,
         enable_encryption: bool,
         randomize: bool,
-    ) {
+    ) -> bool {
+        let page_bit = 1_u32 << page_index;
+        // SAFETY: `segment` is exclusively owned and `page_index` is in
+        // `1..PAGES_PER_SEGMENT`.
+        let page_start = unsafe { Page::page_start_in_segment(segment, page_index) };
+        if (unsafe { (*segment).page_reset_mask } & page_bit) != 0 {
+            if B::SUPPORTS_DECOMMIT
+                && !unsafe { B::commit(page_start, mnemosyne_core::constants::ALLOC_PAGE_BYTES) }
+            {
+                return false;
+            }
+            // SAFETY: exclusive ownership of `segment`.
+            unsafe {
+                (*segment).page_reset_mask &= !page_bit;
+                if B::DECOMMIT_ZEROES_ON_RECOMMIT {
+                    (*segment).page_zeroed_mask |= page_bit;
+                }
+            }
+        }
+        // Clear any stale wake bit left over from a prior lifecycle of this page.
+        // SAFETY: `segment` is live and exclusively owned.
+        let _ = unsafe { Segment::take_remote_free_page(segment, page_index) };
+
         let random_value = self.page_init_random(randomize, page as u64, class);
         // SAFETY: `page` is a live interior page of `segment` exclusively
         // owned by this allocator; the field writes are unaliased.
@@ -62,7 +87,6 @@ impl<B: HasSegmentPool> ThreadAllocator<B> {
                     "size class index is outside the class table",
                 ),
             };
-            let page_start = Page::page_start_in_segment(segment, page_index);
             Page::initialize_free_list_in_segment_dynamic(
                 segment,
                 page_index,
@@ -73,5 +97,6 @@ impl<B: HasSegmentPool> ThreadAllocator<B> {
             );
             self.push_active_page(NonNull::new_unchecked(page), class);
         }
+        true
     }
 }

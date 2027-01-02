@@ -1,6 +1,8 @@
 //! Event primitives driving the background decay worker.
 //!
-//! Two `OnceLock<(Mutex, Condvar)>` pairs coordinate the decay lifecycle:
+//! Two lazily initialized `AtomicPtr<(Mutex, Condvar)>` pairs coordinate the
+//! decay lifecycle and can be reset atomically in a post-`fork()` child without
+//! touching parent `pthread_mutex_t`/`pthread_cond_t` state:
 //!
 //! - **`DECAY_EVENT`** — signals completed sweeps and worker shutdown to
 //!   external observers ([`wait_for_decay_step`][super::wait_for_decay_step],
@@ -8,7 +10,7 @@
 //! - **`DECAY_WAKE_EVENT`** — wakes the worker thread out of its sleep when an
 //!   immediate sweep is requested ([`super::request_decay_step`]).
 
-use core::sync::atomic::Ordering;
+use core::sync::atomic::{AtomicPtr, Ordering};
 use mnemosyne_core::options::load_purge_cadence;
 use std::sync::{Condvar, Mutex};
 use std::time::Duration;
@@ -17,14 +19,43 @@ use crate::state::{
     DECAY_EVENT, DECAY_FINAL_EXIT_GENERATION, DECAY_STEP_GENERATION, DECAY_WAKE_EVENT,
 };
 
+fn get_or_init_event<T>(slot: &AtomicPtr<T>, init: fn() -> T) -> &'static T {
+    let ptr = slot.load(Ordering::Acquire);
+    if !ptr.is_null() {
+        // SAFETY: once installed via CAS, event boxes are never freed in the
+        // process that reads them (and `fork_child` resets `slot` to null
+        // while all threads are quiesced in the child).
+        return unsafe { &*ptr };
+    }
+    let candidate = Box::into_raw(Box::new(init()));
+    match slot.compare_exchange(
+        core::ptr::null_mut(),
+        candidate,
+        Ordering::AcqRel,
+        Ordering::Acquire,
+    ) {
+        Ok(_) => {
+            // SAFETY: `candidate` was just installed and is permanently leaked
+            // for the lifetime of this process.
+            unsafe { &*candidate }
+        }
+        Err(existing) => {
+            // SAFETY: `candidate` lost the CAS and was never published.
+            unsafe { drop(Box::from_raw(candidate)) };
+            // SAFETY: `existing` is the non-null published event box.
+            unsafe { &*existing }
+        }
+    }
+}
+
 /// Returns the shared (Mutex, Condvar) used for step and shutdown signals.
 pub(super) fn decay_step_event() -> &'static (Mutex<()>, Condvar) {
-    DECAY_EVENT.get_or_init(|| (Mutex::new(()), Condvar::new()))
+    get_or_init_event(&DECAY_EVENT, || (Mutex::new(()), Condvar::new()))
 }
 
 /// Returns the shared (Mutex<bool>, Condvar) used for worker wake-ups.
 pub(super) fn decay_wake_event() -> &'static (Mutex<bool>, Condvar) {
-    DECAY_WAKE_EVENT.get_or_init(|| (Mutex::new(false), Condvar::new()))
+    get_or_init_event(&DECAY_WAKE_EVENT, || (Mutex::new(false), Condvar::new()))
 }
 
 /// Signals the background worker to wake from its timed sleep immediately.
@@ -39,7 +70,10 @@ pub(super) fn wake_decay_worker() {
 }
 
 pub(super) fn notify_decay_configuration() {
-    if let Some((lock, event)) = DECAY_WAKE_EVENT.get() {
+    let ptr = DECAY_WAKE_EVENT.load(Ordering::Acquire);
+    if !ptr.is_null() {
+        // SAFETY: non-null published event box (never freed outside fork reset).
+        let (lock, event) = unsafe { &*ptr };
         let _guard = lock.lock().unwrap_or_else(|p| p.into_inner());
         event.notify_one();
     }

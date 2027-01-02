@@ -10,11 +10,13 @@ use mnemosyne_core::constants::{
 mod allocate;
 #[cfg(any(feature = "segment-tail-guards", feature = "segment-header-guards"))]
 pub(super) mod guard;
+mod page_reset;
 mod release;
 
 pub(crate) use allocate::decommit_mapping_slack;
 use allocate::try_return_to_pool;
 pub use allocate::{AcquiredSegment, acquire_segment, allocate_segment};
+pub use page_reset::reset_empty_pages_in_segment;
 pub use release::{
     deallocate_segment, deallocate_segment_counted, decay_two_tier_segment_pool,
     purge_segment_pool, purge_segment_pool_counted, purge_segment_pool_with_warm,

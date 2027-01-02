@@ -95,4 +95,20 @@ impl GlobalHugePool {
             .value
             .load(core::sync::atomic::Ordering::Acquire)
     }
+
+    pub(crate) fn lock_all_for_fork(&self) {
+        for node in &self.nodes {
+            node.lock_all_for_fork();
+        }
+    }
+
+    /// # Safety
+    ///
+    /// Caller must hold all node locks via [`Self::lock_all_for_fork`].
+    pub(crate) unsafe fn unlock_all_for_fork(&self) {
+        for node in self.nodes.iter().rev() {
+            // SAFETY: exact reverse order of `lock_all_for_fork`.
+            unsafe { node.unlock_all_for_fork() };
+        }
+    }
 }
