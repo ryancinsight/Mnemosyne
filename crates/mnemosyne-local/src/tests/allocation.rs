@@ -462,3 +462,146 @@ fn interleaving_standard_and_secure_on_same_thread_preserves_isolation_and_rando
         unsafe { thread_free::<SecurePolicy, MemoryBackendWrapper>(p) };
     }
 }
+
+/// Regression test for #503 orphan-adoption + realloc: when a `StandardPolicy`
+/// thread adopts an unencrypted orphan segment created by `SecurePolicy`, the
+/// adopted page must retain `Segment::page_randomized == true`, while growing a
+/// block from that adopted page via `thread_realloc::<StandardPolicy>` must
+/// carve the destination size-class page under `StandardPolicy` (unrandomized)
+/// rather than polluting `StandardPolicy`'s TLS slot with a randomized page.
+#[test]
+fn standard_adopting_secure_orphan_preserves_page_randomization_without_polluting_realloc() {
+    use core::alloc::Layout;
+    use mnemosyne_arena::HasSegmentPool;
+    use mnemosyne_core::policy::SecurePolicy;
+    use mnemosyne_core::types::{Segment, locate_page, locate_segment};
+
+    let _guard = crate::local_alloc::TEST_LOCK.acquire();
+
+    // Clear retained free segments so a fresh `StandardPolicy` thread adopts
+    // the unencrypted orphan segment produced by the `SecurePolicy` thread.
+    // SAFETY: `TEST_LOCK` serializes pool manipulation across tests.
+    unsafe {
+        mnemosyne_arena::purge_segment_pool::<MemoryBackendWrapper>();
+        while let Some(seg) = <MemoryBackendWrapper as HasSegmentPool>::global_orphan_pool().pop() {
+            // Re-push live orphans from earlier tests only if occupied; drain empty ones.
+            if (*seg).page_occupied_mask == 0 {
+                mnemosyne_arena::deallocate_segment::<MemoryBackendWrapper>(seg);
+            } else {
+                // Keep test hermetic by not disturbing unrelated live orphans.
+                <MemoryBackendWrapper as HasSegmentPool>::global_orphan_pool().push_unbounded(seg);
+                break;
+            }
+        }
+    }
+
+    const SMALL_SIZE: usize = 4096;
+    const GROW_SIZE: usize = 8192;
+    const ALIGN: usize = 16;
+
+    struct SendPtr(*mut u8);
+    // SAFETY: exclusive ownership of allocated blocks transfers across threads.
+    unsafe impl Send for SendPtr {}
+
+    // 1. `SecurePolicy` thread allocates and drains a randomized page, then
+    //    exits with live blocks so its segment is pushed to the top of the
+    //    unencrypted orphan pool.
+    let (sec_seg_addr, sec_page_idx, sec_ptrs) = std::thread::spawn(|| {
+        let first =
+            unsafe { thread_alloc::<SecurePolicy, MemoryBackendWrapper>(SMALL_SIZE, ALIGN) };
+        assert!(!first.is_null());
+        let (seg, page_idx) = unsafe { locate_segment(first) };
+        let page = unsafe { locate_page(seg, page_idx) };
+        assert!(unsafe { Segment::page_randomized(seg, page_idx) });
+        let mut ptrs = std::vec::Vec::new();
+        ptrs.push(SendPtr(first));
+        while unsafe { (*page).free.is_some() || (*page).secondary_free.is_some() } {
+            let p =
+                unsafe { thread_alloc::<SecurePolicy, MemoryBackendWrapper>(SMALL_SIZE, ALIGN) };
+            assert!(!p.is_null());
+            ptrs.push(SendPtr(p));
+        }
+        (seg as usize, page_idx, ptrs)
+    })
+    .join()
+    .expect("SecurePolicy producer thread panicked");
+
+    // 2. A fresh `StandardPolicy` thread adopts that unencrypted orphan segment.
+    std::thread::spawn(move || {
+        // Purge free segments right before adoption so the orphan is popped first.
+        unsafe { mnemosyne_arena::purge_segment_pool::<MemoryBackendWrapper>() };
+
+        // Trigger segment acquisition under `StandardPolicy` in an unused size
+        // class (2048) or `SMALL_SIZE` so `sec_seg` is adopted into this thread's
+        // `StandardPolicy` TLS slot.
+        let trigger = unsafe { thread_alloc::<StandardPolicy, MemoryBackendWrapper>(2048, ALIGN) };
+        assert!(!trigger.is_null());
+        let (adopted_seg, trigger_page_idx) = unsafe { locate_segment(trigger) };
+        assert_eq!(
+            adopted_seg as usize, sec_seg_addr,
+            "fresh StandardPolicy thread must adopt the SecurePolicy orphan segment"
+        );
+        // Newly carved page on the adopted segment must be unrandomized.
+        assert!(
+            unsafe { !Segment::page_randomized(adopted_seg, trigger_page_idx) },
+            "new page carved by StandardPolicy on adopted segment must be unrandomized"
+        );
+        // Adopted `SecurePolicy` page must remain randomized.
+        assert!(
+            unsafe { Segment::page_randomized(adopted_seg, sec_page_idx) },
+            "adopted SecurePolicy page must retain page_randomized = true"
+        );
+
+        let mut sec_ptrs = sec_ptrs;
+        let to_grow = sec_ptrs.pop().expect("live block on adopted page");
+
+        // 3. Reallocating a block from the adopted randomized page into a new
+        //    size class (`GROW_SIZE`) under `StandardPolicy` must allocate the
+        //    new page under `StandardPolicy` (`page_randomized == false`), NOT
+        //    pollute `StandardPolicy`'s TLS slot with a `SecurePolicy` page!
+        let old_layout = Layout::from_size_align(SMALL_SIZE, ALIGN).expect("valid layout");
+        let grown = unsafe {
+            crate::thread_realloc::<StandardPolicy, MemoryBackendWrapper>(
+                to_grow.0, old_layout, GROW_SIZE,
+            )
+        };
+        assert!(!grown.is_null());
+        let (grown_seg, grown_idx) = unsafe { locate_segment(grown) };
+        let grown_page = unsafe { locate_page(grown_seg, grown_idx) };
+        assert!(
+            unsafe { !Segment::page_randomized(grown_seg, grown_idx) },
+            "StandardPolicy realloc from an adopted SecurePolicy orphan page must NOT carve a randomized destination page"
+        );
+        assert!(
+            unsafe { (*grown_page).secondary_free.is_none() },
+            "StandardPolicy destination page must not populate secondary_free"
+        );
+
+        // 4. Freeing additional blocks back to the adopted page still preserves
+        //    its randomization and re-populates `secondary_free`.
+        let sec_page = unsafe { locate_page(adopted_seg, sec_page_idx) };
+        for _ in 0..4 {
+            let p = sec_ptrs.pop().expect("adopted block");
+            unsafe { thread_free::<StandardPolicy, MemoryBackendWrapper>(p.0) };
+        }
+        assert!(
+            unsafe { Segment::page_randomized(adopted_seg, sec_page_idx) },
+            "adopted page must retain page_randomized after StandardPolicy frees"
+        );
+        assert!(
+            unsafe { (*sec_page).secondary_free.is_some() },
+            "adopted randomized page must continue populating secondary_free"
+        );
+
+        // Clean up all live blocks.
+        unsafe {
+            thread_free::<StandardPolicy, MemoryBackendWrapper>(grown);
+            thread_free::<StandardPolicy, MemoryBackendWrapper>(trigger);
+        }
+        for p in sec_ptrs {
+            unsafe { thread_free::<StandardPolicy, MemoryBackendWrapper>(p.0) };
+        }
+    })
+    .join()
+    .expect("StandardPolicy adopter thread panicked");
+}
