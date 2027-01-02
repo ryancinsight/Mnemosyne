@@ -1,7 +1,6 @@
 //! Retrieval path for the huge pool: [`GlobalHugePool::pop`] serves a request
 //! from the local NUMA node first and then steals, bounded by the
-//! over-provision cap, walking undersized bucket heads and restoring rejects
-//! in a single splice.
+//! over-provision cap. Fit checks and removal share one band lock.
 
 use super::super::node_huge_bucket::{HUGE_BUCKET_BANDS, HugeBucketBand, band_bit};
 use super::super::numa_bucket::{bucket_index as numa_bucket, bucket_slot, steal_from_masked};
@@ -27,14 +26,14 @@ impl GlobalHugePool {
     pub unsafe fn pop(&self, size: usize, numa_node: NumaNodeId) -> Option<*mut Segment> {
         // SAFETY: forwarded; the predicate reads a segment this walk owns.
         unsafe {
-            self.pop_fitting(size, numa_node, &|segment: *mut Segment| {
+            self.lookup::<0, false>(size, numa_node, &|segment: *mut Segment| {
                 (*segment).huge_mapping_bytes.get() >= size
             })
         }
     }
 
     /// As [`pop`](Self::pop), with the caller deciding whether a block from
-    /// the request's own bucket fits.
+    /// the request's own or a shorter bucket fits.
     ///
     /// `size` is the mapping length a fresh allocation would need and selects
     /// the bucket. That length reserves room for the worst alignment, so a
@@ -55,33 +54,8 @@ impl GlobalHugePool {
         numa_node: NumaNodeId,
         fits: &impl Fn(*mut Segment) -> bool,
     ) -> Option<*mut Segment> {
-        // No cached block is longer than `MAX_CACHED_HUGE_SIZE`, and alignment
-        // room lets a block fall short of `size` by at most `SEGMENT_ALIGN`.
-        // Without this a larger request would walk the whole last bucket.
-        if size > Self::MAX_CACHED_HUGE_SIZE + SEGMENT_ALIGN {
-            return None;
-        }
-        let start_node = numa_bucket(numa_node);
-        let bucket_idx = huge_bucket_index(size);
-
-        // `pop_from_node` early-returns on an empty node/suffix via a single
-        // `non_empty_bands` Acquire load. Local node first, then steal only
-        // from currently non-empty remote nodes.
-        // SAFETY: `pop_from_node` returns an exclusively-owned segment on
-        // success, matching this function's ownership contract.
-        if let Some(res) = unsafe { self.pop_from_node(size, start_node, bucket_idx, fits) } {
-            return Some(res);
-        }
-
-        let active_nodes = self
-            .non_empty_nodes
-            .value
-            .load(core::sync::atomic::Ordering::Acquire);
-        steal_from_masked(start_node, active_nodes, |other_node| {
-            // SAFETY: `pop_from_node` returns an exclusively-owned segment on
-            // success; this closure only chooses the NUMA node traversal order.
-            unsafe { self.pop_from_node(size, other_node, bucket_idx, fits) }
-        })
+        // SAFETY: payload lookup can recover at most the reserved alignment slack.
+        unsafe { self.lookup::<SEGMENT_ALIGN, false>(size, numa_node, fits) }
     }
 
     /// Pops a cached huge segment strictly from `numa_node`'s bucket without
@@ -89,7 +63,8 @@ impl GlobalHugePool {
     ///
     /// # Safety
     ///
-    /// Same ownership contract as [`Self::pop_fitting`].
+    /// As in [`Self::pop_fitting`], except `fits` must also reject mappings
+    /// on other nodes sharing this NUMA bucket, regardless of length.
     #[inline]
     pub(crate) unsafe fn pop_fitting_on_node(
         &self,
@@ -97,40 +72,85 @@ impl GlobalHugePool {
         numa_node: NumaNodeId,
         fits: &impl Fn(*mut Segment) -> bool,
     ) -> Option<*mut Segment> {
-        if size > Self::MAX_CACHED_HUGE_SIZE + SEGMENT_ALIGN {
-            return None;
-        }
-        // SAFETY: `pop_from_node` returns an exclusively-owned segment on
-        // success, matching this function's ownership contract.
-        unsafe { self.pop_from_node(size, numa_bucket(numa_node), huge_bucket_index(size), fits) }
+        // SAFETY: enforce the node predicate even on longer mappings.
+        unsafe { self.lookup::<SEGMENT_ALIGN, true>(size, numa_node, fits) }
     }
 
     #[inline]
-    unsafe fn pop_from_node(
+    unsafe fn lookup<const SLACK: usize, const LOCAL: bool>(
+        &self,
+        size: usize,
+        numa_node: NumaNodeId,
+        fits: &impl Fn(*mut Segment) -> bool,
+    ) -> Option<*mut Segment> {
+        if size > Self::MAX_CACHED_HUGE_SIZE + SLACK {
+            return None;
+        }
+        let start_node = numa_bucket(numa_node);
+        let start_bucket = huge_bucket_index(size);
+        // A known base saves at most one segment of alignment padding. Both
+        // mapping lengths are page multiples, so rounding preserves this bound.
+        // Strict byte requests admit no shortfall and skip all lower buckets.
+        let first = huge_bucket_index(size.saturating_sub(SLACK));
+        let eligible = usize::MAX << (first * HUGE_BUCKET_BANDS);
+        let probe = |node| {
+            // SAFETY: the caller supplies the fit predicate for this request.
+            // A successful unlink transfers exclusive ownership exactly once.
+            unsafe { self.pop_from_node::<LOCAL>(size, node, start_bucket, eligible, fits) }
+        };
+        let local = probe(start_node);
+        if LOCAL || local.is_some() {
+            return local;
+        }
+        let active_nodes = self
+            .non_empty_nodes
+            .value
+            .load(core::sync::atomic::Ordering::Acquire);
+        steal_from_masked(start_node, active_nodes, probe)
+    }
+
+    #[inline]
+    unsafe fn pop_from_node<const LOCAL: bool>(
         &self,
         size: usize,
         node: usize,
         start_bucket: usize,
+        eligible: usize,
         fits: &impl Fn(*mut Segment) -> bool,
     ) -> Option<*mut Segment> {
         let node_slot = bucket_slot(node);
         let node_bit = 1usize << node_slot;
         let pool_node = &self.nodes[node_slot];
-
-        let mut candidate_bands = pool_node
+        let bands = pool_node
             .non_empty_bands
             .value
             .load(core::sync::atomic::Ordering::Acquire)
-            >> (start_bucket * HUGE_BUCKET_BANDS);
-        if candidate_bands == 0 {
+            & eligible;
+        if bands == 0 {
             return None;
         }
+        let take = |index: usize, band: HugeBucketBand| {
+            let bucket = &pool_node.buckets[index];
+            let bit = band_bit(index, band);
+            let drained = || pool_node.mark_band_empty(bit, &self.non_empty_nodes, node_bit);
+            // NUMA buckets can alias. Only unconstrained lookup may infer
+            // a fit from a strictly larger bucket without inspecting its head.
+            let segment = if !LOCAL && index > start_bucket {
+                bucket.pop_head_with(band, drained)
+            } else {
+                // SAFETY: fits reads a live segment under this band's lock.
+                unsafe { bucket.pop_first_matching_with(band, fits, drained) }
+            }?;
+            // SAFETY: the unlink under the lock returned exclusive ownership.
+            Some(unsafe { Self::finish_pop(pool_node, segment) })
+        };
+        let shift = start_bucket * HUGE_BUCKET_BANDS;
+        let mut candidate_bands = bands >> shift;
 
         // 1. Probe the request's own bucket first, checking only bands marked
         //    non-empty in `non_empty_bands`.
         let exact_band_bits = candidate_bands & ((1usize << HUGE_BUCKET_BANDS) - 1);
         if exact_band_bits != 0 {
-            let bucket = &pool_node.buckets[start_bucket];
             let (own, other) = match huge_bucket_band(size, start_bucket) {
                 HugeBucketBand::Lower => (HugeBucketBand::Lower, HugeBucketBand::Upper),
                 HugeBucketBand::Upper => (HugeBucketBand::Upper, HugeBucketBand::Lower),
@@ -139,20 +159,25 @@ impl GlobalHugePool {
                 if (exact_band_bits & (1usize << band.index())) == 0 {
                     continue;
                 }
-                let bit = band_bit(start_bucket, band);
-                // SAFETY: single-lock walk unlinks the first matching segment
-                // in place and clears the exact band/node bit if drained.
-                if let Some(segment) = unsafe {
-                    bucket.pop_first_matching_with(band, fits, || {
-                        pool_node.mark_band_empty(bit, &self.non_empty_nodes, node_bit);
-                    })
-                } {
-                    return Some(unsafe { Self::finish_pop(pool_node, segment) });
+                if let Some(segment) = take(start_bucket, band) {
+                    return Some(segment);
                 }
             }
         }
 
-        // 2. Scan only non-empty bands in higher buckets within the fit cap.
+        // 2. Probe eligible shorter bands from largest to smallest. Only
+        // the actual payload address proves a cached mapping fits.
+        let mut lower = bands & ((1usize << shift) - 1);
+        while lower != 0 {
+            let bit = lower.ilog2() as usize;
+            lower ^= 1usize << bit;
+            let band = HugeBucketBand::from_index(bit % HUGE_BUCKET_BANDS);
+            if let Some(segment) = take(bit / HUGE_BUCKET_BANDS, band) {
+                return Some(segment);
+            }
+        }
+
+        // 3. Scan only non-empty bands in higher buckets within the fit cap.
         candidate_bands >>= HUGE_BUCKET_BANDS;
         let base_band = (start_bucket + 1) * HUGE_BUCKET_BANDS;
         while candidate_bands != 0 {
@@ -170,13 +195,8 @@ impl GlobalHugePool {
                 break;
             }
             let band = HugeBucketBand::from_index(abs_band % HUGE_BUCKET_BANDS);
-            let bit = 1usize << abs_band;
-            let bucket = &pool_node.buckets[bucket_idx];
-            if let Some(segment) = bucket.pop_head_with(band, || {
-                pool_node.mark_band_empty(bit, &self.non_empty_nodes, node_bit);
-            }) {
-                // SAFETY: `segment` was popped exclusively above.
-                return Some(unsafe { Self::finish_pop(pool_node, segment) });
+            if let Some(segment) = take(bucket_idx, band) {
+                return Some(segment);
             }
         }
         None

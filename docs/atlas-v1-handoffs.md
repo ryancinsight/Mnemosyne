@@ -4,6 +4,13 @@ Atlas audited [`789168ac`](https://github.com/ryancinsight/mnemosyne/commit/7891
 
 [Atlas provider and consumer contracts](https://github.com/ryancinsight/atlas/blob/a126c0e81cb5838f98be61808035f0dcd23b8423/docs/coordination/v1-release/README.md#provider-changes-and-consumer-acceptance) · [Atlas patch sprint checklist](https://github.com/ryancinsight/atlas/blob/a126c0e81cb5838f98be61808035f0dcd23b8423/docs/coordination/v1-release/sprints.md) · [Full crate dependency inventory](https://github.com/ryancinsight/atlas/blob/a126c0e81cb5838f98be61808035f0dcd23b8423/docs/coordination/v1-release/dependencies.tsv)
 
+## Arena 0.14.5 [patch]
+
+- [x] [patch] #462 verify cache hits through the last payload byte,
+  fresh allocation one byte beyond, NUMA identity and retained counts.
+- [ ] [patch] Recheck Linux ARM native tests and qualify the Arena
+  package independently before promotion.
+
 ## Dependency backlog
 
 - Incoming gates **F01, F03**. Inspect the actual dependency version, source and activated feature before changing a product path.

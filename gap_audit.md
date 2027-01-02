@@ -1,5 +1,22 @@
 # Gap Audit
 
+## Arena huge mapping reuse (#462) [patch]
+
+On 133671db the fresh reservation can cross a size bucket even when
+the cached mapping holds the payload. For segment alignment S the
+aligned header consumes less than S bytes of padding. The payload
+prefix after that header is fixed because each supported alignment
+divides S. Rounding to pages therefore makes fresh length minus S a
+safe lower bound. The lookup tests actual capacity under the band lock
+and retains strict byte lookup and the upper fit cap.
+
+The node-local path from #529 also skipped the node predicate above
+the requested bucket. Nodes 0 and 16 share a bucket. A real mapping
+retained by 0 must remain available to 0 after a request for 16.
+Both public-entry tests in `huge_alignment` fail on 133671db and pass
+locally with this change. The three capacity and locality tests pass
+64 guarded iterations. Linux ARM verification remains open.
+
 ## Core topology dependency (#482) [patch]
 
 The pinned artifact guard rejected 5ab4429 because Arena, Local and
