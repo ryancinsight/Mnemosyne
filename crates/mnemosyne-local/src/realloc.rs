@@ -256,11 +256,13 @@ pub unsafe fn thread_realloc<
                 // at offset 0.
                 let alloc = unsafe { &mut *(owner_slot as *mut ThreadAllocator<B>) };
                 // SAFETY: `segment` owns the free-list encoding and page
-                // randomization bits, so a standard-policy caller may still
-                // need to allocate/free under the owning hardened mode.
+                // randomization bits, so a cross-policy caller allocates under
+                // the owning slot's mode.
                 let encrypted = unsafe { Segment::free_list_encrypted(segment) };
-                let allocated =
-                    unsafe { alloc.alloc_class_for_mode::<P>(class, encrypted, owner_slot) };
+                let page_randomized = unsafe { Segment::page_randomized(segment, page_index) };
+                let allocated = unsafe {
+                    alloc.alloc_class_for_mode::<P>(class, encrypted, page_randomized, owner_slot)
+                };
                 new_ptr = allocated;
                 if !new_ptr.is_null() {
                     crate::bin_stats::record_alloc_with_size(class, new_adjusted);
@@ -308,8 +310,7 @@ pub unsafe fn thread_realloc<
                         let block = ptr as *mut Block;
                         let page_free = (*page).free;
                         let page_alloc_count = (*page).alloc_count;
-                        let randomized = (P::RANDOMIZE_ALLOCATION && encrypted)
-                            || (*page).secondary_free.is_some();
+                        let randomized = page_randomized || (*page).secondary_free.is_some();
                         if page_alloc_count == 0 {
                             mnemosyne_core::abort::abort_on_corruption(
                                 "realloc: page has no live allocations (double free)",

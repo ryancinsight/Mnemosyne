@@ -160,7 +160,7 @@ impl<P: AllocPolicy, B: HasSegmentPool + LocalAllocatorSelector<B>> RawHeap<P, B
             }
             // SAFETY: `page` is the live page projection owned exclusively by
             // this heap per the `# Safety` contract.
-            let randomized = (P::RANDOMIZE_ALLOCATION && encrypted)
+            let randomized = unsafe { Segment::page_randomized(segment, page_index) }
                 || unsafe { (*page).secondary_free.is_some() };
             // SAFETY: `block` is a live non-null block of `page` (allocator
             // invariant); `commit_in_place_free` checks the canary before
@@ -325,6 +325,46 @@ mod tests {
         assert!(
             saw_secondary_free,
             "HardenedPolicy in-place frees must populate page.secondary_free"
+        );
+        // SAFETY: `ptrs[0]` is the final live block owned by `heap`.
+        unsafe { heap.free_owned_unchecked(ptrs[0]) };
+    }
+
+    #[test]
+    fn secure_in_place_free_populates_secondary_free_past_exhaustion() {
+        use mnemosyne_core::policy::SecurePolicy;
+
+        let heap = RawHeap::<SecurePolicy, Backend>::new();
+        let layout = Layout::from_size_align(4096, 16).expect("layout");
+        let first = heap.alloc(layout);
+        assert!(!first.is_null());
+        // SAFETY: `first` is a live block returned by `heap`.
+        let (segment, page_index) = unsafe { mnemosyne_core::types::locate_segment(first) };
+        // SAFETY: matching live segment/page_index triple.
+        let page = unsafe { mnemosyne_core::types::locate_page(segment, page_index) };
+
+        let mut ptrs = crate::std_alloc::vec::Vec::new();
+        ptrs.push(first);
+        while unsafe { (*page).free.is_some() || (*page).secondary_free.is_some() } {
+            let p = heap.alloc(layout);
+            assert!(!p.is_null());
+            ptrs.push(p);
+        }
+        assert!(unsafe { (*page).secondary_free.is_none() });
+
+        // Keep `ptrs[0]` pinned so subsequent frees stay on the active page.
+        let mut saw_secondary_free = false;
+        for &p in &ptrs[1..] {
+            // SAFETY: each `p` is a live block owned by `heap`.
+            unsafe { heap.free_owned_unchecked(p) };
+            // SAFETY: `page` is live while `ptrs[0]` remains allocated.
+            if unsafe { (*page).secondary_free }.is_some() {
+                saw_secondary_free = true;
+            }
+        }
+        assert!(
+            saw_secondary_free,
+            "SecurePolicy RawHeap frees past exhaustion must re-populate page.secondary_free"
         );
         // SAFETY: `ptrs[0]` is the final live block owned by `heap`.
         unsafe { heap.free_owned_unchecked(ptrs[0]) };

@@ -264,3 +264,201 @@ fn in_place_small_free_and_realloc_under_standard_and_hardened() {
     exercise::<SecurePolicy>();
     exercise::<HardenedPolicy>();
 }
+
+/// Regression test for #503 (criterion a): exhausting `secondary_free` on a
+/// `SecurePolicy` page (`RANDOMIZE_ALLOCATION = true`,
+/// `ENABLE_FREE_LIST_ENCRYPTION = false`) must NOT degrade it to deterministic
+/// LIFO; subsequent local frees must re-populate `secondary_free`, and remote
+/// cross-thread reclaims must split across both `free` and `secondary_free`.
+#[test]
+fn secure_policy_repopulates_secondary_free_and_splits_remote_reclaims_past_exhaustion() {
+    use mnemosyne_core::policy::SecurePolicy;
+    use mnemosyne_core::types::{Segment, locate_page, locate_segment};
+
+    let _guard = crate::local_alloc::TEST_LOCK.acquire();
+
+    // 4096-byte small class => 16 blocks per 64 KiB page (fast under Miri).
+    const SIZE: usize = 4096;
+    const ALIGN: usize = 16;
+
+    // Allocate the first block to locate the `SecurePolicy` page.
+    let first = unsafe { thread_alloc::<SecurePolicy, MemoryBackendWrapper>(SIZE, ALIGN) };
+    assert!(!first.is_null());
+    let (segment, page_index) = unsafe { locate_segment(first) };
+    let page = unsafe { locate_page(segment, page_index) };
+    assert!(
+        unsafe { !Segment::free_list_encrypted(segment) },
+        "SecurePolicy segment must remain unencrypted"
+    );
+    assert!(
+        unsafe { Segment::page_randomized(segment, page_index) },
+        "SecurePolicy page must record page_randomized = true"
+    );
+
+    // Drain every remaining block on this page so both `free` and
+    // `secondary_free` reach `None` (past initial `secondary_free` exhaustion).
+    let max_blocks = unsafe { (*page).max_blocks() };
+    let mut ptrs = std::vec::Vec::with_capacity(max_blocks);
+    ptrs.push(first);
+    while unsafe { (*page).free.is_some() || (*page).secondary_free.is_some() } {
+        let p = unsafe { thread_alloc::<SecurePolicy, MemoryBackendWrapper>(SIZE, ALIGN) };
+        assert!(!p.is_null());
+        ptrs.push(p);
+    }
+    assert!(unsafe { (*page).free.is_none() && (*page).secondary_free.is_none() });
+    assert!(ptrs.len() >= 6, "need enough blocks on page for split test");
+
+    // 1. Local frees past initial `secondary_free` exhaustion must re-populate
+    //    `secondary_free` as well as `free`.
+    let mut local_freed = std::vec::Vec::new();
+    for _ in 0..4 {
+        let p = ptrs.pop().expect("block available");
+        unsafe { thread_free::<SecurePolicy, MemoryBackendWrapper>(p) };
+        local_freed.push(p);
+    }
+    assert!(
+        unsafe { (*page).secondary_free.is_some() },
+        "SecurePolicy local frees past secondary_free exhaustion must re-populate secondary_free"
+    );
+    assert!(
+        unsafe { (*page).free.is_some() },
+        "SecurePolicy local frees must populate both free and secondary_free"
+    );
+
+    // Re-allocate those 4 blocks so both `free` and `secondary_free` are empty again.
+    for _ in 0..local_freed.len() {
+        let p = unsafe { thread_alloc::<SecurePolicy, MemoryBackendWrapper>(SIZE, ALIGN) };
+        assert!(!p.is_null());
+        ptrs.push(p);
+    }
+    assert!(unsafe { (*page).free.is_none() && (*page).secondary_free.is_none() });
+
+    // 2. Remote cross-thread frees reclaimed on the next allocation must split
+    //    across both `free` and `secondary_free`.
+    struct SendPtr(*mut u8);
+    // SAFETY: ownership of the allocated block transfers exclusively to the
+    // worker thread for cross-thread deallocation while preserving provenance.
+    unsafe impl Send for SendPtr {}
+
+    let mut remote_batch = std::vec::Vec::new();
+    for _ in 0..4 {
+        let p = ptrs.pop().expect("block available");
+        remote_batch.push(SendPtr(p));
+    }
+    std::thread::spawn(move || {
+        for ptr in remote_batch {
+            unsafe { thread_free::<SecurePolicy, MemoryBackendWrapper>(ptr.0) };
+        }
+    })
+    .join()
+    .expect("remote free thread panicked");
+
+    // One allocation triggers `try_reclaim_and_allocate` on `page`, draining
+    // the 4 remote frees (2 into `free`, 2 into `secondary_free`) and popping 1.
+    let reclaimed = unsafe { thread_alloc::<SecurePolicy, MemoryBackendWrapper>(SIZE, ALIGN) };
+    assert!(!reclaimed.is_null());
+    ptrs.push(reclaimed);
+    assert!(
+        unsafe { (*page).secondary_free.is_some() && (*page).free.is_some() },
+        "SecurePolicy remote reclaim must split across both free and secondary_free"
+    );
+
+    // Clean up all live blocks.
+    for p in ptrs {
+        unsafe { thread_free::<SecurePolicy, MemoryBackendWrapper>(p) };
+    }
+}
+
+/// Regression test for #503 (criterion b): interleaving `StandardPolicy` and
+/// `SecurePolicy` on the same thread must use isolated TLS slots, keep
+/// `StandardPolicy` unrandomized, never strip randomization from `SecurePolicy`
+/// pages, and never leak blocks (including cross-policy frees).
+#[test]
+fn interleaving_standard_and_secure_on_same_thread_preserves_isolation_and_randomization() {
+    use crate::LocalAllocatorSelector;
+    use mnemosyne_core::policy::SecurePolicy;
+    use mnemosyne_core::types::{Segment, locate_page, locate_segment};
+
+    let _guard = crate::local_alloc::TEST_LOCK.acquire();
+
+    let std_slot =
+        <MemoryBackendWrapper as LocalAllocatorSelector<MemoryBackendWrapper>>::get_allocator_ptr_for_policy::<StandardPolicy>();
+    let sec_slot =
+        <MemoryBackendWrapper as LocalAllocatorSelector<MemoryBackendWrapper>>::get_allocator_ptr_for_policy::<SecurePolicy>();
+    assert_ne!(
+        std_slot, sec_slot,
+        "StandardPolicy and SecurePolicy must occupy distinct TLS slots"
+    );
+
+    const SIZE: usize = 4096;
+    const ALIGN: usize = 16;
+
+    let mut std_ptrs = std::vec::Vec::new();
+    let mut sec_ptrs = std::vec::Vec::new();
+    for _ in 0..8 {
+        let sp = unsafe { thread_alloc::<StandardPolicy, MemoryBackendWrapper>(SIZE, ALIGN) };
+        let cp = unsafe { thread_alloc::<SecurePolicy, MemoryBackendWrapper>(SIZE, ALIGN) };
+        assert!(!sp.is_null() && !cp.is_null());
+        std_ptrs.push(sp);
+        sec_ptrs.push(cp);
+    }
+
+    let (std_seg, std_idx) = unsafe { locate_segment(std_ptrs[0]) };
+    let std_page = unsafe { locate_page(std_seg, std_idx) };
+    let (sec_seg, sec_idx) = unsafe { locate_segment(sec_ptrs[0]) };
+    let sec_page = unsafe { locate_page(sec_seg, sec_idx) };
+
+    assert_ne!(
+        std_page, sec_page,
+        "StandardPolicy and SecurePolicy must not share active pages"
+    );
+    assert!(unsafe { !Segment::page_randomized(std_seg, std_idx) });
+    assert!(unsafe { Segment::page_randomized(sec_seg, sec_idx) });
+
+    // Exhaust the rest of `sec_page` so `secondary_free` drains to `None`.
+    while unsafe { (*sec_page).free.is_some() || (*sec_page).secondary_free.is_some() } {
+        let cp = unsafe { thread_alloc::<SecurePolicy, MemoryBackendWrapper>(SIZE, ALIGN) };
+        assert!(!cp.is_null());
+        sec_ptrs.push(cp);
+    }
+
+    // Cross-policy frees on the same thread must neither corrupt nor strip
+    // randomization from `sec_page`.
+    let cross_sec_a = sec_ptrs.pop().expect("sec block");
+    let cross_sec_b = sec_ptrs.pop().expect("sec block");
+    let cross_sec_c = sec_ptrs.pop().expect("sec block");
+    let cross_sec_d = sec_ptrs.pop().expect("sec block");
+    let cross_std = std_ptrs.pop().expect("std block");
+    unsafe {
+        thread_free::<StandardPolicy, MemoryBackendWrapper>(cross_sec_a);
+        thread_free::<StandardPolicy, MemoryBackendWrapper>(cross_sec_b);
+        thread_free::<StandardPolicy, MemoryBackendWrapper>(cross_sec_c);
+        thread_free::<StandardPolicy, MemoryBackendWrapper>(cross_sec_d);
+        thread_free::<SecurePolicy, MemoryBackendWrapper>(cross_std);
+    }
+
+    // Next SecurePolicy alloc reclaims the cross-policy frees and must still
+    // keep `sec_page` randomized (`secondary_free` populated).
+    let reclaimed_sec = unsafe { thread_alloc::<SecurePolicy, MemoryBackendWrapper>(SIZE, ALIGN) };
+    assert!(!reclaimed_sec.is_null());
+    sec_ptrs.push(reclaimed_sec);
+    assert!(unsafe { Segment::page_randomized(sec_seg, sec_idx) });
+    assert!(
+        unsafe { (*sec_page).secondary_free.is_some() },
+        "interleaved StandardPolicy frees must not strip randomization from SecurePolicy page"
+    );
+    assert!(
+        unsafe {
+            !Segment::page_randomized(std_seg, std_idx) && (*std_page).secondary_free.is_none()
+        },
+        "StandardPolicy page must remain unrandomized"
+    );
+
+    // Free everything cleanly.
+    for p in std_ptrs {
+        unsafe { thread_free::<StandardPolicy, MemoryBackendWrapper>(p) };
+    }
+    for p in sec_ptrs {
+        unsafe { thread_free::<SecurePolicy, MemoryBackendWrapper>(p) };
+    }
+}

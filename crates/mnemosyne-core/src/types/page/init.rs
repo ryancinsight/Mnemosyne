@@ -304,7 +304,10 @@ impl Page {
         let page = unsafe { Self::page_in_segment(segment, page_index) };
 
         // SAFETY: valid header and in-range index, forwarded unchanged.
-        unsafe { Self::set_alloc_count_in_segment(segment, page_index, 0) };
+        unsafe {
+            Self::set_alloc_count_in_segment(segment, page_index, 0);
+            Segment::set_page_randomized(segment, page_index, randomize);
+        }
         if randomize {
             // SAFETY: `page` addresses initialized page metadata in `segment`.
             let n = unsafe { (*page).max_blocks() };

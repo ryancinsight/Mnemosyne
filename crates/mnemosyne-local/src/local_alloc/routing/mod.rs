@@ -31,8 +31,9 @@ impl<B: HasSegmentPool> ThreadAllocator<B> {
         unsafe { self.alloc_class_with_owner_slot::<P>(class, core::ptr::null_mut()) }
     }
 
-    /// Like [`Self::alloc_class_with_owner_slot`], selecting `HardenedPolicy`
-    /// or `StandardPolicy` when the segment's encryption mode differs from `P`.
+    /// Like [`Self::alloc_class_with_owner_slot`], selecting `HardenedPolicy`,
+    /// `SecurePolicy`, or `StandardPolicy` when the segment/page mode differs
+    /// from `P`.
     ///
     /// # Safety
     ///
@@ -42,15 +43,19 @@ impl<B: HasSegmentPool> ThreadAllocator<B> {
         &mut self,
         class: usize,
         encrypted: bool,
+        randomized: bool,
         owner_slot_ptr: *mut c_void,
     ) -> *mut u8 {
-        use mnemosyne_core::policy::{HardenedPolicy, StandardPolicy};
-        if encrypted == P::ENABLE_FREE_LIST_ENCRYPTION {
+        use mnemosyne_core::policy::{HardenedPolicy, SecurePolicy, StandardPolicy};
+        if encrypted == P::ENABLE_FREE_LIST_ENCRYPTION && randomized == P::RANDOMIZE_ALLOCATION {
             // SAFETY: forwarded from caller.
             unsafe { self.alloc_class_with_owner_slot::<P>(class, owner_slot_ptr) }
         } else if encrypted {
             // SAFETY: forwarded from caller.
             unsafe { self.alloc_class_with_owner_slot::<HardenedPolicy>(class, owner_slot_ptr) }
+        } else if randomized {
+            // SAFETY: forwarded from caller.
+            unsafe { self.alloc_class_with_owner_slot::<SecurePolicy>(class, owner_slot_ptr) }
         } else {
             // SAFETY: forwarded from caller.
             unsafe { self.alloc_class_with_owner_slot::<StandardPolicy>(class, owner_slot_ptr) }

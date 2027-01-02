@@ -158,7 +158,7 @@ unsafe fn thread_free_located<
             // SAFETY: `page_ptr` is live (above), this thread owns the segment,
             // and `!is_allocating` guarantees no outer borrow or cached local
             // state is live on this thread.
-            let randomized = (P::RANDOMIZE_ALLOCATION && encrypted)
+            let randomized = unsafe { Segment::page_randomized(segment, page_index) }
                 || unsafe { (*page_ptr).secondary_free.is_some() };
             let page_alloc_count = unsafe { (*page_ptr).alloc_count };
             if page_alloc_count == 0 {

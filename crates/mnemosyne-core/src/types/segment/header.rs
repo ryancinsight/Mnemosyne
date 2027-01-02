@@ -145,6 +145,17 @@ pub struct Segment {
     pub keys: [usize; PAGES_PER_SEGMENT],
     /// The pages metadata array. Page 0 is reserved for segment metadata.
     pub pages: [Page; PAGES_PER_SEGMENT],
+    /// Mask tracking pages initialized with `RANDOMIZE_ALLOCATION`.
+    ///
+    /// Appended after `pages` so every existing `#[repr(C)]` field retains
+    /// both its exact offset and field position. Owner-only metadata (same
+    /// protocol as `page_occupied_mask` and `page_linked_mask`): written
+    /// during `Page::initialize_free_list_in_segment_dynamic` and read on
+    /// owner-side free, realloc, and reclaim paths so randomized unencrypted
+    /// pages (`SecurePolicy`) continue populating `secondary_free` and
+    /// splitting remote reclaims after the initial `secondary_free` chain
+    /// drains to `None`.
+    pub(super) page_randomized_mask: u32,
 }
 
 #[cfg(not(mnemosyne_loom))]
@@ -220,6 +231,7 @@ impl Default for Segment {
             // constructor), and this is a cold constructor used only by the
             // test fixture -- real segments are built by `initialize`.
             pages: core::array::from_fn(|_| Page::new()),
+            page_randomized_mask: 0,
         }
     }
 }
@@ -253,6 +265,7 @@ impl Segment {
             segment.requested_bytes = RequestedBytes::ZERO;
             segment.page_occupied_mask = 0;
             segment.page_linked_mask = 0;
+            segment.page_randomized_mask = 0;
             // Page 0 holds segment metadata and is never allocated from;
             // only pages 1..PAGES_PER_SEGMENT need explicit free-list state.
             // We still initialize page 0 with `Page::new()` so debugging and
