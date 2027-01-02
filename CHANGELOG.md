@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- [patch] Arena 0.14.5 (#462) reuses shorter huge mappings when the
+  aligned payload fits. Explicit NUMA requests also check the stored
+  node in larger size buckets shared by multiple nodes.
+
 - [patch] local (#484): Initialize the per-CPU cache directly in aligned
   storage without calling the global allocator. A failed first free can
   fall back to the page-local list. Direct handle dereference keeps its
