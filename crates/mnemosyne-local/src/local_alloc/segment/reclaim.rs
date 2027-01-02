@@ -40,10 +40,11 @@ impl<B: HasSegmentPool> ThreadAllocator<B> {
         // `current_segment`/`is_current` state; no segment pointer is read.
         unsafe { self.set_current_segment(None) };
 
-        // Segments no sink would take without waiting, linked through
-        // `next_free_segment` (free of the owned-chain links cleared below) and
-        // placed in one acquisition after the walk.
-        let mut deferred = DeferredChain::new();
+        // Segments no sink would take without waiting, partitioned by recorded
+        // `free_list_encrypted` mode and linked through `next_free_segment`
+        // (free of the owned-chain links cleared below) for one batched
+        // placement per non-empty partition after the walk.
+        let mut deferred = [DeferredChain::new(), DeferredChain::new()];
 
         let mut curr = self.owned_segments_head;
         while !curr.is_null() {
@@ -86,17 +87,21 @@ impl<B: HasSegmentPool> ThreadAllocator<B> {
                 // orphan pool is its only sink and it goes straight to the
                 // deferred chain.
                 if total_allocations > 0 || !try_deallocate_segment::<B>(curr) {
-                    deferred.push(curr);
+                    deferred[usize::from(dynamic_encrypted)].push(curr);
                 }
 
                 curr = next;
             }
         }
 
+        let [plain_deferred, encrypted_deferred] = deferred;
         // SAFETY: every deferred node was detached from this thread's owned
-        // chain and had its owner identity cleared above, so the chain is
-        // exclusively owned here and transfers wholesale to the orphan pool.
-        unsafe { deferred.place_in_orphan_pool::<B>() };
+        // chain, had its owner identity cleared above, and was routed to the
+        // chain matching its recorded `free_list_encrypted` mode.
+        unsafe {
+            plain_deferred.place_in_orphan_pool_for::<B>(false);
+            encrypted_deferred.place_in_orphan_pool_for::<B>(true);
+        }
 
         self.next_page_index = 0;
         self.owned_segments_head = core::ptr::null_mut();

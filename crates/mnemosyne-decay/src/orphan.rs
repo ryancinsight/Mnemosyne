@@ -11,20 +11,26 @@ use core::sync::atomic::Ordering;
 use mnemosyne_arena::HasSegmentPool;
 use mnemosyne_core::types::{OccupiedPageBits, Page, Segment};
 
-/// Drains the orphan pool for backend `B`.
+/// Drains both encryption-mode partitions of the orphan pool for backend `B`.
 ///
-/// Pops every segment, reclaims cross-thread frees into each page's local
-/// list, and either returns the segment to the OS (if empty) or re-enqueues
-/// it in the orphan pool (if live allocations remain).
+/// Pops every segment from both the unencrypted (`false`) and encrypted
+/// (`true`) orphan partitions, reclaims cross-thread frees into each page's
+/// local list, and either returns the segment to the OS (if empty) or
+/// re-enqueues it in its matching orphan partition (if live allocations
+/// remain).
 pub(super) fn drain_orphan_pool<B: HasSegmentPool>() -> usize {
+    drain_orphan_partition::<B>(false).saturating_add(drain_orphan_partition::<B>(true))
+}
+
+fn drain_orphan_partition<B: HasSegmentPool>(encrypted_partition: bool) -> usize {
     let mut released_bytes = 0usize;
-    let pool = B::global_orphan_pool();
+    let pool = B::global_orphan_pool_for(encrypted_partition);
     if pool.retained_count() == 0 {
         return 0;
     }
-    let mut retained_head = core::ptr::null_mut::<Segment>();
-    let mut retained_tail = core::ptr::null_mut::<Segment>();
-    let mut retained_len = 0usize;
+    let mut retained_head = [core::ptr::null_mut::<Segment>(); 2];
+    let mut retained_tail = [core::ptr::null_mut::<Segment>(); 2];
+    let mut retained_len = [0usize; 2];
 
     while let Some(segment) = pool.pop() {
         // SAFETY: segment was exclusively obtained by popping from the pool.
@@ -63,28 +69,39 @@ pub(super) fn drain_orphan_pool<B: HasSegmentPool>() -> usize {
                     .saturating_add(mnemosyne_arena::deallocate_segment_counted::<B>(segment));
             }
         } else {
-            // Live allocations remain — link into the local retain chain.
+            // Live allocations remain — link into the local retain chain keyed
+            // by the segment's recorded encryption mode so any misfiled orphan
+            // self-heals into its matching partition.
+            let bucket = usize::from(dynamic_encrypted);
             // SAFETY: `segment` is exclusively owned; `store` links it into
             // the private retain chain for a single batch re-push below.
             unsafe {
                 (*segment)
                     .next_free_segment
-                    .store(retained_head, Ordering::Relaxed);
+                    .store(retained_head[bucket], Ordering::Relaxed);
             }
-            if retained_tail.is_null() {
-                retained_tail = segment;
+            if retained_tail[bucket].is_null() {
+                retained_tail[bucket] = segment;
             }
-            retained_head = segment;
-            retained_len += 1;
+            retained_head[bucket] = segment;
+            retained_len[bucket] += 1;
         }
     }
 
-    // Re-enqueue all retained live orphans in a single lock acquisition.
-    if !retained_head.is_null() {
-        // SAFETY: `retained_head..=retained_tail` is a private null-terminated
-        // chain of exactly `retained_len` exclusively-owned segments.
-        unsafe {
-            pool.push_chain_unbounded(retained_head, retained_tail, retained_len);
+    // Re-enqueue retained live orphans in a single lock acquisition per mode.
+    for encrypted in [false, true] {
+        let bucket = usize::from(encrypted);
+        if !retained_head[bucket].is_null() {
+            // SAFETY: `retained_head..=retained_tail` is a private
+            // null-terminated chain of `retained_len` exclusively-owned
+            // segments matching `encrypted`.
+            unsafe {
+                B::global_orphan_pool_for(encrypted).push_chain_unbounded(
+                    retained_head[bucket],
+                    retained_tail[bucket],
+                    retained_len[bucket],
+                );
+            }
         }
     }
     released_bytes

@@ -14,7 +14,7 @@ mod release;
 
 pub(crate) use allocate::decommit_mapping_slack;
 use allocate::try_return_to_pool;
-pub use allocate::{AcquiredSegment, acquire_segment, allocate_segment};
+pub use allocate::{AcquiredSegment, acquire_segment, acquire_segment_for_mode, allocate_segment};
 pub use release::{
     deallocate_segment, deallocate_segment_counted, purge_segment_pool, purge_segment_pool_counted,
     purge_segment_pool_with_warm, release_segment_mapping, reset_segment_pool,

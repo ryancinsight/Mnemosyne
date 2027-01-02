@@ -54,18 +54,20 @@ impl DeferredChain {
         self.len += 1;
     }
 
-    /// Hands the whole chain to `B`'s orphan pool in one acquisition.
+    /// Hands the whole chain to `B`'s orphan pool partition for `encrypted` in
+    /// one acquisition.
     ///
     /// # Safety
     ///
     /// Every node must still be exclusively owned by the caller with its owner
-    /// identity cleared; ownership transfers to the pool.
+    /// identity cleared and `free_list_encrypted == encrypted`; ownership
+    /// transfers to the pool.
     #[inline]
-    pub(crate) unsafe fn place_in_orphan_pool<B: HasSegmentPool>(self) {
+    pub(crate) unsafe fn place_in_orphan_pool_for<B: HasSegmentPool>(self, encrypted: bool) {
         if self.head.is_null() {
             return;
         }
-        let pool = B::global_orphan_pool();
+        let pool = B::global_orphan_pool_for(encrypted);
         // SAFETY: `push` built a `len`-node chain from `head` to `tail` through
         // `next_free_segment`, exclusively owned here per the contract, which is
         // exactly the pool's chain-push contract.

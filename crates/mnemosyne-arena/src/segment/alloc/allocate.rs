@@ -200,7 +200,10 @@ pub unsafe fn allocate_segment<B: HasSegmentPool>() -> Option<*mut Segment> {
 }
 
 /// Acquires a segment for a thread cache: a retained free segment first, then
-/// an orphan to adopt, then a fresh OS mapping.
+/// an orphan matching the unencrypted mode, then a fresh OS mapping.
+///
+/// Callers with a dynamic free-list encryption mode should prefer
+/// [`acquire_segment_for_mode`].
 ///
 /// # Safety
 ///
@@ -211,11 +214,31 @@ pub unsafe fn allocate_segment<B: HasSegmentPool>() -> Option<*mut Segment> {
 /// its pages holds a live allocation.
 #[inline]
 pub unsafe fn acquire_segment<B: HasSegmentPool>() -> Option<AcquiredSegment> {
+    // SAFETY: forwarded to the caller.
+    unsafe { acquire_segment_for_mode::<B>(false) }
+}
+
+/// Acquires a segment for a thread cache matching `enable_encryption`: a
+/// retained free segment first, then an orphan from
+/// [`HasSegmentPool::global_orphan_pool_for`]`(enable_encryption)`, then a
+/// fresh OS mapping.
+///
+/// Partitioning the orphan pool by encryption mode guarantees that acquiring a
+/// segment under one policy never pops or hides incompatible orphans across
+/// fresh OS segment mappings.
+///
+/// # Safety
+///
+/// Same contract as [`acquire_segment`].
+#[inline]
+pub unsafe fn acquire_segment_for_mode<B: HasSegmentPool>(
+    enable_encryption: bool,
+) -> Option<AcquiredSegment> {
     // SAFETY: forwarded to the caller — the free pool holds valid segments.
     if let Some(segment) = unsafe { pop_free_segment::<B>() } {
         return Some(AcquiredSegment::Free(segment));
     }
-    if let Some(segment) = B::global_orphan_pool().pop() {
+    if let Some(segment) = B::global_orphan_pool_for(enable_encryption).pop() {
         return Some(AcquiredSegment::Orphan(segment));
     }
     // SAFETY: forwarded to the caller.

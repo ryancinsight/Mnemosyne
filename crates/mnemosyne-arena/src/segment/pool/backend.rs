@@ -59,7 +59,10 @@ pub mod private {
 /// accessor methods.
 pub struct BackendPools {
     segment: GlobalSegmentPool,
-    orphan: GlobalSegmentPool,
+    /// Orphan pools partitioned by free-list encryption mode:
+    /// index `0` holds unencrypted orphans (`false`), index `1` holds
+    /// encrypted orphans (`true`).
+    orphan: [GlobalSegmentPool; 2],
     huge: GlobalHugePool,
 }
 
@@ -72,7 +75,7 @@ impl BackendPools {
     pub const fn new() -> Self {
         Self {
             segment: GlobalSegmentPool::new(),
-            orphan: GlobalSegmentPool::new(),
+            orphan: [GlobalSegmentPool::new(), GlobalSegmentPool::new()],
             huge: GlobalHugePool::new(),
         }
     }
@@ -118,10 +121,19 @@ pub trait HasSegmentPool: mnemosyne_core::MemoryBackend + private::Sealed {
         &Self::pools().segment
     }
 
-    /// Returns the global orphan pool for this backend.
+    /// Returns the unencrypted global orphan pool for this backend
+    /// (equivalent to [`Self::global_orphan_pool_for`]`(false)`).
     #[inline(always)]
     fn global_orphan_pool() -> &'static GlobalSegmentPool {
-        &Self::pools().orphan
+        Self::global_orphan_pool_for(false)
+    }
+
+    /// Returns the global orphan pool partition for this backend matching the
+    /// given free-list encryption mode (`false` = unencrypted,
+    /// `true` = encrypted).
+    #[inline(always)]
+    fn global_orphan_pool_for(encrypted: bool) -> &'static GlobalSegmentPool {
+        &Self::pools().orphan[usize::from(encrypted)]
     }
 
     /// Returns the global huge allocation pool for this backend.

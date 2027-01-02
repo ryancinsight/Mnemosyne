@@ -357,6 +357,65 @@ fn decay_step_returns_segment_bytes_to_os() {
 }
 
 #[test]
+fn decay_step_drains_both_unencrypted_and_encrypted_orphan_partitions() {
+    use mnemosyne_core::policy::HardenedPolicy;
+
+    let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    reset_options_for_testing();
+    // Ensure a clean baseline in both partitions.
+    mnemosyne_decay::decay_step();
+
+    // 1. Spawn a StandardPolicy (unencrypted) thread and a HardenedPolicy
+    //    (encrypted) thread; each allocates and exits, seeding both orphan
+    //    pool partitions.
+    let plain_ptr = thread::spawn(|| {
+        let ptr = unsafe { thread_alloc::<Policy, Backend>(32, 16) };
+        assert!(!ptr.is_null(), "StandardPolicy orphan alloc failed");
+        ptr as usize
+    })
+    .join()
+    .expect("StandardPolicy thread panicked") as *mut u8;
+
+    let hardened_ptr = thread::spawn(|| {
+        let ptr = unsafe { thread_alloc::<HardenedPolicy, Backend>(32, 16) };
+        assert!(!ptr.is_null(), "HardenedPolicy orphan alloc failed");
+        ptr as usize
+    })
+    .join()
+    .expect("HardenedPolicy thread panicked") as *mut u8;
+
+    let plain_pool = <Backend as HasSegmentPool>::global_orphan_pool_for(false);
+    let encrypted_pool = <Backend as HasSegmentPool>::global_orphan_pool_for(true);
+    assert!(
+        plain_pool.retained_count() > 0,
+        "StandardPolicy segment must land in unencrypted orphan partition"
+    );
+    assert!(
+        encrypted_pool.retained_count() > 0,
+        "HardenedPolicy segment must land in encrypted orphan partition"
+    );
+
+    // 2. Cross-thread free both allocations so both orphaned segments become empty.
+    unsafe {
+        thread_free::<Policy, Backend>(plain_ptr);
+        thread_free::<HardenedPolicy, Backend>(hardened_ptr);
+    }
+
+    // 3. Deterministic decay_step() must drain BOTH partitions to zero.
+    mnemosyne_decay::decay_step();
+    assert_eq!(
+        plain_pool.retained_count(),
+        0,
+        "decay_step must reclaim empty unencrypted orphans"
+    );
+    assert_eq!(
+        encrypted_pool.retained_count(),
+        0,
+        "decay_step must reclaim empty encrypted orphans"
+    );
+}
+
+#[test]
 fn alternating_size_classes_converge_with_pinned_survivors() {
     struct ResetOptionsOnDrop;
 
